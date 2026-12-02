@@ -1,0 +1,545 @@
+//! TUI application state, filtering, nucleo-matcher search, and confirmation workflow.
+
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+
+use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
+
+use crate::config::Manifest;
+use crate::engine::exec::{CommitOutcome, FaultHook, commit_mutation_with_hook};
+use crate::engine::plan::{MutationIntent, PlannedMutation, plan_mutation_with_protected};
+use crate::engine::{ProjectState, SkillStatus, evaluate_project};
+use crate::error::{AppError, ConfirmableBlocker, HardBlocker};
+use crate::hash::{SkillDoc, parse_skill_md};
+use crate::ledger::StateLedger;
+use crate::skills_manager::{Catalog, load_catalog};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    List,
+    AgentsStrip,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusFilter {
+    All,
+    ProjectEnabled,
+    DriftedOrNeedRepair,
+    Global,
+    Available,
+}
+
+impl StatusFilter {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::ProjectEnabled,
+            Self::ProjectEnabled => Self::DriftedOrNeedRepair,
+            Self::DriftedOrNeedRepair => Self::Global,
+            Self::Global => Self::Available,
+            Self::Available => Self::All,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::ProjectEnabled => "Project Enabled",
+            Self::DriftedOrNeedRepair => "Drifted / NeedRepair",
+            Self::Global => "Global",
+            Self::Available => "Available",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FacetFilter {
+    None,
+    Preset(String),
+    Tag(String),
+}
+
+impl FacetFilter {
+    pub fn label(&self) -> String {
+        match self {
+            Self::None => "All Presets/Tags".to_string(),
+            Self::Preset(p) => format!("Preset: {p}"),
+            Self::Tag(t) => format!("Tag: {t}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListItem {
+    Preset { name: String, missing: bool },
+    Skill { name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModalState {
+    None,
+    Confirm {
+        intent: MutationIntent,
+        plan: Box<PlannedMutation>,
+        blockers: Vec<ConfirmableBlocker>,
+        revised: bool,
+    },
+    HardError {
+        title: String,
+        blockers: Vec<HardBlocker>,
+    },
+    Help,
+}
+
+pub struct AppState {
+    pub project_root: PathBuf,
+    pub cli_override: Option<PathBuf>,
+    pub protected_paths: Vec<PathBuf>,
+    pub catalog: Catalog,
+    pub manifest: Manifest,
+    pub state: ProjectState,
+    pub focus: Focus,
+    pub agent_cursor: usize,
+    pub search_mode: bool,
+    pub search_query: String,
+    pub status_filter: StatusFilter,
+    pub facet_filter: FacetFilter,
+    pub filtered_items: Vec<ListItem>,
+    pub selected_idx: usize,
+    pub preview_scroll: u16,
+    pub cached_skill_doc: Option<(String, SkillDoc)>,
+    pub modal: ModalState,
+    pub toast: Option<String>,
+    pub should_quit: bool,
+    matcher: Matcher,
+}
+
+impl AppState {
+    /// Initializes TUI state from `project_root` and `catalog`.
+    pub fn new(
+        project_root: &Path,
+        catalog: Catalog,
+        cli_override: Option<PathBuf>,
+    ) -> Result<Self, AppError> {
+        let home = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let protected = catalog.protected_paths(home.as_deref());
+        Self::new_with_protected(project_root, catalog, cli_override, protected)
+    }
+
+    /// Initializes TUI state with explicit `protected_paths` (for deterministic tests).
+    pub fn new_with_protected(
+        project_root: &Path,
+        catalog: Catalog,
+        cli_override: Option<PathBuf>,
+        protected_paths: Vec<PathBuf>,
+    ) -> Result<Self, AppError> {
+        let manifest = Manifest::load(project_root)?;
+        let ledger = StateLedger::load(project_root)?;
+        let state = evaluate_project(project_root, &catalog, &manifest, &ledger)?;
+
+        let mut app = Self {
+            project_root: project_root.to_path_buf(),
+            cli_override,
+            protected_paths,
+            catalog,
+            manifest,
+            state,
+            focus: Focus::List,
+            agent_cursor: 0,
+            search_mode: false,
+            search_query: String::new(),
+            status_filter: StatusFilter::All,
+            facet_filter: FacetFilter::None,
+            filtered_items: Vec::new(),
+            selected_idx: 0,
+            preview_scroll: 0,
+            cached_skill_doc: None,
+            modal: ModalState::None,
+            toast: None,
+            should_quit: false,
+            matcher: Matcher::new(MatcherConfig::DEFAULT),
+        };
+        app.rebuild_filtered_items();
+        Ok(app)
+    }
+
+    /// Re-evaluates manifest, ledger, and filesystem state without spawning Skills Manager CLI.
+    pub fn refresh_local(&mut self) -> Result<(), AppError> {
+        self.manifest = Manifest::load(&self.project_root)?;
+        let ledger = StateLedger::load(&self.project_root)?;
+        self.state = evaluate_project(&self.project_root, &self.catalog, &self.manifest, &ledger)?;
+        if !self.state.agents.is_empty() && self.agent_cursor >= self.state.agents.len() {
+            self.agent_cursor = self.state.agents.len() - 1;
+        }
+        self.cached_skill_doc = None;
+        self.rebuild_filtered_items();
+        Ok(())
+    }
+
+    /// Refreshes catalog sequentially from `skills-manager-cli` and re-evaluates local state.
+    pub fn refresh_from_skills_manager(&mut self) -> Result<(), AppError> {
+        let catalog = load_catalog(self.cli_override.as_deref())?;
+        let home = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        self.protected_paths = catalog.protected_paths(home.as_deref());
+        self.catalog = catalog;
+        self.refresh_local()?;
+        self.toast = Some("Refreshed catalog and project state".to_string());
+        Ok(())
+    }
+
+    /// Recomputes `filtered_items` using `status_filter`, `facet_filter`, and `nucleo-matcher`.
+    pub fn rebuild_filtered_items(&mut self) {
+        let prev_selected = self.selected_item().cloned();
+        let mut items = Vec::new();
+
+        let pattern = if self.search_query.is_empty() {
+            None
+        } else {
+            Some(Pattern::new(
+                &self.search_query,
+                CaseMatching::Ignore,
+                Normalization::Smart,
+                AtomKind::Fuzzy,
+            ))
+        };
+        let mut scratch = Vec::new();
+
+        // Presets first (shown when status filter is All or ProjectEnabled and no tag filter).
+        if matches!(
+            self.status_filter,
+            StatusFilter::All | StatusFilter::ProjectEnabled
+        ) && !matches!(self.facet_filter, FacetFilter::Tag(_))
+        {
+            let mut preset_names: Vec<(String, bool)> = self
+                .catalog
+                .presets
+                .iter()
+                .map(|p| (p.name.clone(), false))
+                .collect();
+            for missing in &self.state.missing_presets {
+                preset_names.push((missing.clone(), true));
+            }
+            for (name, missing) in preset_names {
+                if self.status_filter == StatusFilter::ProjectEnabled
+                    && !self.manifest.presets.enabled.contains(&name)
+                {
+                    continue;
+                }
+                if let FacetFilter::Preset(ref f) = self.facet_filter
+                    && f != &name
+                {
+                    continue;
+                }
+                if let Some(ref pat) = pattern {
+                    let desc = self
+                        .catalog
+                        .find_preset(&name)
+                        .and_then(|p| p.description.as_deref())
+                        .unwrap_or("");
+                    let hay = format!("{name} {desc}");
+                    if pat
+                        .score(Utf32Str::new(&hay, &mut scratch), &mut self.matcher)
+                        .is_none()
+                    {
+                        continue;
+                    }
+                }
+                items.push(ListItem::Preset { name, missing });
+            }
+        }
+
+        // Skills
+        for (name, skill) in &self.state.skills {
+            let status_ok = match self.status_filter {
+                StatusFilter::All => true,
+                StatusFilter::ProjectEnabled => skill.status.is_effectively_enabled(),
+                StatusFilter::DriftedOrNeedRepair => skill.status.is_drifted_or_repair(),
+                StatusFilter::Global => skill.is_global,
+                StatusFilter::Available => matches!(
+                    skill.status,
+                    SkillStatus::LibraryOnly | SkillStatus::GlobalOnly
+                ),
+            };
+            if !status_ok {
+                continue;
+            }
+
+            let facet_ok = match &self.facet_filter {
+                FacetFilter::None => true,
+                FacetFilter::Preset(p) => skill
+                    .catalog_entry
+                    .as_ref()
+                    .is_some_and(|c| c.presets.contains(p)),
+                FacetFilter::Tag(t) => skill
+                    .catalog_entry
+                    .as_ref()
+                    .is_some_and(|c| c.tags.contains(t)),
+            };
+            if !facet_ok {
+                continue;
+            }
+
+            if let Some(ref pat) = pattern {
+                let hay = if let Some(entry) = &skill.catalog_entry {
+                    format!(
+                        "{name} {} {} {}",
+                        entry.description.as_deref().unwrap_or(""),
+                        entry.tags.join(" "),
+                        entry.presets.join(" ")
+                    )
+                } else {
+                    name.clone()
+                };
+                if pat
+                    .score(Utf32Str::new(&hay, &mut scratch), &mut self.matcher)
+                    .is_none()
+                {
+                    continue;
+                }
+            }
+
+            items.push(ListItem::Skill { name: name.clone() });
+        }
+
+        self.filtered_items = items;
+        if self.filtered_items.is_empty() {
+            self.selected_idx = 0;
+        } else if let Some(prev) = prev_selected
+            && let Some(pos) = self.filtered_items.iter().position(|x| x == &prev)
+        {
+            self.selected_idx = pos;
+        } else if self.selected_idx >= self.filtered_items.len() {
+            self.selected_idx = self.filtered_items.len() - 1;
+        }
+        self.refresh_selected_doc_cache();
+    }
+
+    pub fn selected_item(&self) -> Option<&ListItem> {
+        self.filtered_items.get(self.selected_idx)
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.filtered_items.is_empty() {
+            self.selected_idx = 0;
+            return;
+        }
+        let len = self.filtered_items.len() as isize;
+        let next = (self.selected_idx as isize + delta).clamp(0, len - 1) as usize;
+        if next != self.selected_idx {
+            self.selected_idx = next;
+            self.preview_scroll = 0;
+            self.refresh_selected_doc_cache();
+        }
+    }
+
+    pub fn jump_top(&mut self) {
+        if !self.filtered_items.is_empty() {
+            self.selected_idx = 0;
+            self.preview_scroll = 0;
+            self.refresh_selected_doc_cache();
+        }
+    }
+
+    pub fn jump_bottom(&mut self) {
+        if !self.filtered_items.is_empty() {
+            self.selected_idx = self.filtered_items.len() - 1;
+            self.preview_scroll = 0;
+            self.refresh_selected_doc_cache();
+        }
+    }
+
+    pub fn cycle_facet_filter(&mut self) {
+        let mut options = vec![FacetFilter::None];
+        for p in &self.catalog.presets {
+            options.push(FacetFilter::Preset(p.name.clone()));
+        }
+        let mut tags = BTreeSet::new();
+        for s in &self.catalog.skills {
+            for t in &s.tags {
+                tags.insert(t.clone());
+            }
+        }
+        for t in tags {
+            options.push(FacetFilter::Tag(t));
+        }
+
+        let pos = options
+            .iter()
+            .position(|x| x == &self.facet_filter)
+            .unwrap_or(0);
+        self.facet_filter = options[(pos + 1) % options.len()].clone();
+        self.rebuild_filtered_items();
+    }
+
+    pub fn refresh_selected_doc_cache(&mut self) {
+        let Some(ListItem::Skill { name }) = self.selected_item() else {
+            return;
+        };
+        if self
+            .cached_skill_doc
+            .as_ref()
+            .is_some_and(|(cached_name, _)| cached_name == name)
+        {
+            return;
+        }
+        let project_skill = self.project_root.join(".agents/skills").join(name);
+        let doc = if project_skill.join("SKILL.md").is_file() {
+            parse_skill_md(&project_skill)
+        } else if let Some(skill) = self.state.skills.get(name)
+            && let Some(cat) = &skill.catalog_entry
+        {
+            parse_skill_md(&cat.path)
+        } else {
+            SkillDoc::default()
+        };
+        self.cached_skill_doc = Some((name.clone(), doc));
+    }
+
+    /// Runs Phase 1 planning for `intent`, opening a modal on blockers or committing immediately.
+    pub fn begin_mutation(&mut self, intent: MutationIntent) {
+        let mut hook = FaultHook::None;
+        self.begin_mutation_with_hook(intent, &mut hook);
+    }
+
+    #[doc(hidden)]
+    pub fn begin_mutation_with_hook(&mut self, intent: MutationIntent, hook: &mut FaultHook) {
+        let plan = match plan_mutation_with_protected(
+            &self.project_root,
+            &self.catalog,
+            &intent,
+            &self.protected_paths,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                self.toast = Some(format!("Error: {e}"));
+                return;
+            }
+        };
+
+        if !plan.hard_blockers.is_empty() {
+            self.modal = ModalState::HardError {
+                title: "Blocked (Cannot Proceed)".to_string(),
+                blockers: plan.hard_blockers,
+            };
+            return;
+        }
+
+        if !plan.confirmable_blockers.is_empty() {
+            let blockers = plan.confirmable_blockers.clone();
+            self.modal = ModalState::Confirm {
+                intent,
+                plan: Box::new(plan),
+                blockers,
+                revised: false,
+            };
+            return;
+        }
+
+        self.execute_commit(intent, &plan, None, hook);
+    }
+
+    /// Confirms the active [`ModalState::Confirm`] dialog and runs Phase 3 under lock.
+    pub fn confirm_modal(&mut self) {
+        let mut hook = FaultHook::None;
+        self.confirm_modal_with_hook(&mut hook);
+    }
+
+    #[doc(hidden)]
+    pub fn confirm_modal_with_hook(&mut self, hook: &mut FaultHook) {
+        let ModalState::Confirm {
+            intent,
+            plan,
+            blockers,
+            ..
+        } = std::mem::replace(&mut self.modal, ModalState::None)
+        else {
+            return;
+        };
+
+        let confirmed: HashSet<ConfirmableBlocker> = blockers.into_iter().collect();
+        self.execute_commit(intent, &plan, Some(&confirmed), hook);
+    }
+
+    /// Cancels an active confirmation/error/help modal with zero disk writes.
+    pub fn cancel_modal(&mut self) {
+        self.modal = ModalState::None;
+        self.toast = Some("Cancelled (no changes written)".to_string());
+    }
+
+    fn execute_commit(
+        &mut self,
+        intent: MutationIntent,
+        plan: &PlannedMutation,
+        confirmed: Option<&HashSet<ConfirmableBlocker>>,
+        hook: &mut FaultHook,
+    ) {
+        match commit_mutation_with_hook(
+            &self.project_root,
+            &self.catalog,
+            plan,
+            confirmed,
+            false,
+            &self.protected_paths,
+            hook,
+        ) {
+            Ok(CommitOutcome::Applied(summary)) => {
+                if let Err(e) = self.refresh_local() {
+                    self.toast = Some(format!("Applied, but refresh failed: {e}"));
+                    return;
+                }
+                let count = summary.copied_or_updated.len()
+                    + summary.adopted.len()
+                    + summary.repaired_links.len()
+                    + summary.removed.len();
+                let msg = if summary.gitignore_updated {
+                    "Updated .gitignore".to_string()
+                } else if count > 0 {
+                    format!("Applied changes to {count} skill(s)")
+                } else if summary.manifest_written {
+                    "Updated .skills-companion.toml".to_string()
+                } else {
+                    "Already in sync".to_string()
+                };
+                self.toast = Some(msg);
+            }
+            Ok(CommitOutcome::HardBlocked(blockers)) => {
+                let stale = blockers
+                    .iter()
+                    .any(|b| matches!(b, HardBlocker::StaleSnapshot { .. }));
+                if stale {
+                    let _ = self.refresh_local();
+                }
+                self.modal = ModalState::HardError {
+                    title: "Blocked (Cannot Proceed)".to_string(),
+                    blockers,
+                };
+            }
+            Ok(CommitOutcome::NeedsConfirmation {
+                plan: new_plan,
+                blockers: new_blockers,
+                revised,
+            }) => {
+                self.modal = ModalState::Confirm {
+                    intent,
+                    plan: new_plan,
+                    blockers: new_blockers,
+                    revised,
+                };
+                if revised {
+                    self.toast = Some(
+                        "Disk changed during confirmation; review revised warnings before confirming"
+                            .to_string(),
+                    );
+                }
+            }
+            Err(e) => {
+                self.toast = Some(format!("Commit failed: {e}"));
+                let _ = self.refresh_local();
+            }
+        }
+    }
+}

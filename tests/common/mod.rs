@@ -1,0 +1,179 @@
+//! Shared test harness for acceptance tests (#1–#12).
+
+#![allow(dead_code)]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use tempfile::TempDir;
+
+use skills_companion::skills_manager::{AgentInfo, Catalog, PresetInfo, SkillInfo};
+
+pub fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_skills-companion")
+}
+
+pub fn git_exec(dir: &Path, args: &[&str]) -> Output {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git {:?} failed in {}: {}",
+        args,
+        dir.display(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out
+}
+
+pub fn init_git_repo(dir: &Path) {
+    git_exec(dir, &["init", "-q"]);
+    git_exec(dir, &["config", "user.email", "test@example.com"]);
+    git_exec(dir, &["config", "user.name", "Test User"]);
+}
+
+pub fn git_status_porcelain(dir: &Path) -> String {
+    let out = git_exec(dir, &["status", "--porcelain"]);
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+pub struct TestWorkspace {
+    pub _tmp: TempDir,
+    pub home: PathBuf,
+    pub project: PathBuf,
+    pub central_lib: PathBuf,
+    pub cli_script: PathBuf,
+}
+
+impl TestWorkspace {
+    pub fn new() -> Self {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let project = tmp.path().join("project");
+        let central_lib = tmp.path().join("central-lib");
+        fs::create_dir_all(home.join(".skills-manager/bin")).unwrap();
+        fs::write(home.join(".skills-manager/skills-manager.db"), b"fixture-db").unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&central_lib).unwrap();
+        let cli_script = tmp.path().join("fixture-skills-manager-cli");
+
+        Self {
+            _tmp: tmp,
+            home,
+            project,
+            central_lib,
+            cli_script,
+        }
+    }
+
+    pub fn add_central_skill(&self, name: &str, skill_md: &str, presets: &[&str]) -> SkillInfo {
+        let dir = self.central_lib.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), skill_md).unwrap();
+        SkillInfo {
+            id: format!("id-{name}"),
+            name: name.to_string(),
+            description: Some(format!("Description for {name}")),
+            path: dir,
+            enabled: true,
+            tags: vec![],
+            source_type: Some("local".to_string()),
+            source_ref: None,
+            preset_ids: vec![],
+            presets: presets.iter().map(|s| s.to_string()).collect(),
+            deployed_to: vec![],
+        }
+    }
+
+    pub fn default_agents(&self) -> Vec<AgentInfo> {
+        vec![
+            AgentInfo {
+                key: "agents".into(),
+                display_name: "Universal".into(),
+                installed: true,
+                enabled: true,
+                skills_dir: Some(self.home.join(".agents/skills")),
+                project_relative_skills_dir: Some(".agents/skills".into()),
+                is_custom: false,
+                category: Some("universal".into()),
+            },
+            AgentInfo {
+                key: "codex".into(),
+                display_name: "Codex".into(),
+                installed: true,
+                enabled: true,
+                skills_dir: Some(self.home.join(".codex/skills")),
+                project_relative_skills_dir: Some(".codex/skills".into()),
+                is_custom: false,
+                category: Some("coding".into()),
+            },
+            AgentInfo {
+                key: "claude_code".into(),
+                display_name: "Claude Code".into(),
+                installed: true,
+                enabled: true,
+                skills_dir: Some(self.home.join(".claude/skills")),
+                project_relative_skills_dir: Some(".claude/skills".into()),
+                is_custom: false,
+                category: Some("coding".into()),
+            },
+        ]
+    }
+
+    /// Writes an executable shell fixture serving `catalog` to `self.cli_script`.
+    pub fn write_catalog_cli(&self, catalog: &Catalog) {
+        let agents_json = serde_json::to_string(&catalog.agents).unwrap();
+        let skills_json = serde_json::to_string(&catalog.skills).unwrap();
+        let presets_json = serde_json::to_string(&catalog.presets).unwrap();
+
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in\n  \"--json agents list\")\n    cat <<'EOF'\n{agents_json}\nEOF\n    ;;\n  \"--json skills list\")\n    cat <<'EOF'\n{skills_json}\nEOF\n    ;;\n  \"--json presets list\")\n    cat <<'EOF'\n{presets_json}\nEOF\n    ;;\n  *)\n    echo \"unexpected args: $*\" >&2\n    exit 1\n    ;;\nesac\n"
+        );
+        fs::write(&self.cli_script, script).unwrap();
+        fs::set_permissions(&self.cli_script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    pub fn run_cli(&self, args: &[&str]) -> Output {
+        Command::new(bin())
+            .env("HOME", &self.home)
+            .arg("--project")
+            .arg(&self.project)
+            .arg("--skills-manager-cli")
+            .arg(&self.cli_script)
+            .args(args)
+            .output()
+            .expect("spawn skills-companion")
+    }
+
+    pub fn spawn_cli(&self, args: &[&str]) -> std::process::Child {
+        Command::new(bin())
+            .env("HOME", &self.home)
+            .arg("--project")
+            .arg(&self.project)
+            .arg("--skills-manager-cli")
+            .arg(&self.cli_script)
+            .args(args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn skills-companion")
+    }
+}
+
+pub fn preset(name: &str, skill_count: usize) -> PresetInfo {
+    PresetInfo {
+        id: format!("preset-{name}"),
+        name: name.to_string(),
+        description: Some(format!("{name} preset")),
+        icon: None,
+        sort_order: 0,
+        skill_count,
+        active: true,
+    }
+}

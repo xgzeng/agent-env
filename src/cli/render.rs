@@ -1,0 +1,363 @@
+//! Human-readable CLI output and error rendering.
+
+use crate::config::Manifest;
+use crate::engine::{CommitOutcome, ExecutionSummary, ProjectState, SkillProvenance, SkillStatus};
+use crate::error::{ConfirmableBlocker, HardBlocker};
+use crate::git::GitAwareness;
+use crate::skills_manager::Catalog;
+
+/// Formats `skc status` output.
+pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("Project: {}\n", state.project_root.display()));
+    out.push_str(&format!(
+        "Git awareness: {}\n",
+        format_git_awareness(&state.git_awareness)
+    ));
+    out.push_str(&format!("Auto-gitignore: {}\n", manifest.gitignore));
+
+    if !state.missing_presets.is_empty() {
+        let missing: Vec<_> = state.missing_presets.iter().cloned().collect();
+        out.push_str(&format!("Missing Preset(s): {}\n", missing.join(", ")));
+    }
+
+    let enabled_count = state
+        .skills
+        .values()
+        .filter(|s| s.status.is_effectively_enabled())
+        .count();
+    let drifted_count = state
+        .skills
+        .values()
+        .filter(|s| s.status.is_drifted_or_repair())
+        .count();
+    let global_count = state.skills.values().filter(|s| s.is_global).count();
+
+    out.push_str(&format!(
+        "Summary: {enabled_count} enabled · {drifted_count} drifted/repair · {global_count} global\n"
+    ));
+
+    out.push_str("\nPresets:\n");
+    if manifest.presets.enabled.is_empty() {
+        out.push_str("  (none enabled)\n");
+    } else {
+        for p in &manifest.presets.enabled {
+            if state.missing_presets.contains(p) {
+                out.push_str(&format!("  [!] {p} (Missing Preset)\n"));
+            } else {
+                let members = state
+                    .preset_members
+                    .get(p)
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let active = state
+                    .preset_members
+                    .get(p)
+                    .map(|m| {
+                        m.iter()
+                            .filter(|s| state.effective_enabled.contains(*s))
+                            .count()
+                    })
+                    .unwrap_or(0);
+                out.push_str(&format!("  [x] {p} ({active}/{members} active)\n"));
+            }
+        }
+    }
+
+    out.push_str("\nAgents:\n");
+    out.push_str("  [canonical] .agents/skills (always deployed)\n");
+    for agent in &state.agents {
+        let mark = if agent.project_disabled { "[ ]" } else { "[x]" };
+        let note = agent_shared_note(agent);
+        out.push_str(&format!(
+            "  {mark} {} ({}) — {}{}\n",
+            agent.info.display_name,
+            agent.info.key,
+            agent.target_dir,
+            note
+        ));
+    }
+
+    out.push_str("\nSkills:\n");
+    let relevant: Vec<_> = state
+        .skills
+        .values()
+        .filter(|s| {
+            s.status.is_effectively_enabled()
+                || matches!(
+                    s.status,
+                    SkillStatus::Stale { .. }
+                        | SkillStatus::DisabledOverride
+                        | SkillStatus::Unmanaged
+                )
+        })
+        .collect();
+
+    if relevant.is_empty() {
+        out.push_str("  (no project-configured or local skills)\n");
+    } else {
+        for skill in relevant {
+            let prov = format_provenance(&skill.provenance);
+            let global = if skill.is_global { " [Global]" } else { "" };
+            out.push_str(&format!(
+                "  - {}: {}{prov}{global}\n",
+                skill.name,
+                skill.status.label()
+            ));
+        }
+    }
+
+    out
+}
+
+/// Formats `skc list` output.
+pub fn format_skill_list(
+    state: &ProjectState,
+    enabled_only: bool,
+    global_only: bool,
+    drifted_only: bool,
+    preset_filter: Option<&str>,
+    tag_filter: Option<&str>,
+) -> String {
+    let mut rows = Vec::new();
+    for skill in state.skills.values() {
+        if enabled_only && !skill.status.is_effectively_enabled() {
+            continue;
+        }
+        if global_only && !skill.is_global {
+            continue;
+        }
+        if drifted_only && !skill.status.is_drifted_or_repair() {
+            continue;
+        }
+        if let Some(p) = preset_filter {
+            let in_preset = skill
+                .catalog_entry
+                .as_ref()
+                .is_some_and(|c| c.presets.iter().any(|x| x == p));
+            if !in_preset {
+                continue;
+            }
+        }
+        if let Some(t) = tag_filter {
+            let has_tag = skill
+                .catalog_entry
+                .as_ref()
+                .is_some_and(|c| c.tags.iter().any(|x| x == t));
+            if !has_tag {
+                continue;
+            }
+        }
+        rows.push(skill);
+    }
+
+    if rows.is_empty() {
+        return "No matching skills.\n".to_string();
+    }
+
+    let mut out = String::new();
+    for skill in rows {
+        let mark = if skill.status.is_effectively_enabled() {
+            "[x]"
+        } else {
+            "[ ]"
+        };
+        let prov = format_provenance(&skill.provenance);
+        let global = if skill.is_global { " · Global" } else { "" };
+        out.push_str(&format!(
+            "{mark} {:<24} {}{prov}{global}\n",
+            skill.name,
+            skill.status.label()
+        ));
+    }
+    out
+}
+
+/// Formats `skc preset list` output.
+pub fn format_preset_list(state: &ProjectState, catalog: &Catalog, manifest: &Manifest) -> String {
+    let mut out = String::new();
+    for preset in &catalog.presets {
+        let enabled = manifest.presets.enabled.contains(&preset.name);
+        let mark = if enabled { "[x]" } else { "[ ]" };
+        let members = state.preset_members.get(&preset.name);
+        let total = members.map(|m| m.len()).unwrap_or(0);
+        let active = members
+            .map(|m| {
+                m.iter()
+                    .filter(|s| state.effective_enabled.contains(*s))
+                    .count()
+            })
+            .unwrap_or(0);
+        let overridden = members
+            .map(|m| {
+                m.iter()
+                    .filter(|s| manifest.skills.disabled.contains(*s))
+                    .count()
+            })
+            .unwrap_or(0);
+        let override_note = if overridden > 0 {
+            format!(" · {overridden} overridden")
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "{mark} {} ({active}/{total} active{override_note})\n",
+            preset.name
+        ));
+    }
+    for missing in &state.missing_presets {
+        out.push_str(&format!("[!] {missing} (Missing Preset)\n"));
+    }
+    if out.is_empty() {
+        out.push_str("No presets found.\n");
+    }
+    out
+}
+
+/// Formats `skc agents list` output, including shared-directory notes.
+pub fn format_agents_list(state: &ProjectState) -> String {
+    let mut out = String::new();
+    out.push_str("Canonical directory: .agents/skills (always deployed)\n");
+    if state.agents.is_empty() {
+        out.push_str("No installed & globally-enabled non-canonical agents.\n");
+        return out;
+    }
+    for agent in &state.agents {
+        let status = if agent.project_disabled {
+            "disabled"
+        } else {
+            "active"
+        };
+        let note = agent_shared_note(agent);
+        out.push_str(&format!(
+            "- {} ({}) [{}]: {}{}\n",
+            agent.info.key, agent.info.display_name, status, agent.target_dir, note
+        ));
+    }
+    out
+}
+
+/// Formats an [`ExecutionSummary`] after a successful commit.
+pub fn format_summary(summary: &ExecutionSummary, state_after: Option<&ProjectState>) -> String {
+    let mut lines = Vec::new();
+    if summary.manifest_written {
+        lines.push("Updated .skills-companion.toml".to_string());
+    }
+    if !summary.copied_or_updated.is_empty() {
+        lines.push(format!(
+            "Deployed/updated: {}",
+            summary.copied_or_updated.join(", ")
+        ));
+    }
+    if !summary.adopted.is_empty() {
+        lines.push(format!("Adopted: {}", summary.adopted.join(", ")));
+    }
+    if !summary.repaired_links.is_empty() {
+        lines.push(format!(
+            "Repaired links: {}",
+            summary.repaired_links.join(", ")
+        ));
+    }
+    if !summary.removed.is_empty() {
+        lines.push(format!("Removed: {}", summary.removed.join(", ")));
+    }
+    if !summary.unlinked_dangling.is_empty() {
+        lines.push(format!(
+            "Unlinked dangling symlinks: {}",
+            summary.unlinked_dangling.join(", ")
+        ));
+    }
+    if summary.gitignore_updated {
+        lines.push("Updated managed block in .gitignore".to_string());
+    }
+    if summary.gitignore_removed {
+        lines.push("Removed managed block from .gitignore".to_string());
+    }
+    if let Some(st) = state_after {
+        for agent in &st.agents {
+            if agent.project_disabled && agent.dir_actively_linked {
+                lines.push(format!(
+                    "Note: {} disabled (shared dir {} still linked via {})",
+                    agent.info.key,
+                    agent.target_dir,
+                    agent.shared_active_peers.join(", ")
+                ));
+            }
+        }
+    }
+    for warning in &summary.warnings {
+        lines.push(format!("Warning: {warning}"));
+    }
+    if lines.is_empty() {
+        lines.push("Already in sync (no changes).".to_string());
+    }
+    format!("{}\n", lines.join("\n"))
+}
+
+/// Formats Class A hard blockers without ever mentioning `--force`.
+pub fn format_hard_blockers(blockers: &[HardBlocker]) -> String {
+    let mut out = String::from("Aborted due to hard blocker(s) (cannot proceed):\n");
+    for b in blockers {
+        out.push_str(&format!("  - {b}\n"));
+    }
+    out
+}
+
+/// Formats Class B confirmable blockers with explicit `--force` guidance.
+pub fn format_confirmable_blockers(blockers: &[ConfirmableBlocker]) -> String {
+    let mut out = String::from("Confirmation required before overwriting/deleting:\n");
+    for b in blockers {
+        out.push_str(&format!("  - {b}\n"));
+    }
+    out.push_str("Re-run with --force to confirm and apply these changes.\n");
+    out
+}
+
+/// Renders a [`CommitOutcome`] to stdout/stderr or returns an error exit message.
+pub fn render_outcome(outcome: &CommitOutcome, state_after: Option<&ProjectState>) -> Result<String, String> {
+    match outcome {
+        CommitOutcome::Applied(summary) => Ok(format_summary(summary, state_after)),
+        CommitOutcome::HardBlocked(blockers) => Err(format_hard_blockers(blockers)),
+        CommitOutcome::NeedsConfirmation { blockers, .. } => {
+            Err(format_confirmable_blockers(blockers))
+        }
+    }
+}
+
+fn agent_shared_note(agent: &crate::engine::AgentState) -> String {
+    if agent.project_disabled && agent.dir_actively_linked {
+        format!(
+            " — disabled (shared dir {} still linked via {})",
+            agent.target_dir,
+            agent.shared_active_peers.join(", ")
+        )
+    } else if !agent.shared_active_peers.is_empty() {
+        format!(
+            " (shared dir with {})",
+            agent.shared_active_peers.join(", ")
+        )
+    } else {
+        String::new()
+    }
+}
+
+fn format_provenance(prov: &SkillProvenance) -> String {
+    match prov {
+        SkillProvenance::ViaPresets(ps) => format!(" (via {})", ps.join(", ")),
+        SkillProvenance::Explicit => " (explicit)".to_string(),
+        SkillProvenance::OverrideOff => " (override off)".to_string(),
+        SkillProvenance::None => String::new(),
+    }
+}
+
+fn format_git_awareness(git: &GitAwareness) -> String {
+    match git {
+        GitAwareness::NotARepo => "not a git repo".to_string(),
+        GitAwareness::NoManagedSkills => "no managed skills".to_string(),
+        GitAwareness::Ignored => "ignored".to_string(),
+        GitAwareness::Tracked => "tracked".to_string(),
+        GitAwareness::UntrackedOrMixed { untracked, tracked } => {
+            format!("untracked/mixed ({untracked} untracked, {tracked} tracked)")
+        }
+    }
+}

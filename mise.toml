@@ -1,0 +1,5 @@
+[tools]
+"rust" = "latest"
+
+"github:dicklesworthstone/beads_rust" = "latest"
+"github:dicklesworthstone/beads_viewer" = "latest"

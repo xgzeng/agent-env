@@ -1,0 +1,960 @@
+//! Phase 1 lock-free mutation planner, toggle set-algebra, and preflight blocker collection.
+
+use std::collections::{BTreeSet, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::config::{self, Manifest};
+use crate::engine::state::{EvaluatedSkill, ProjectState, RepairReason, SkillStatus, evaluate_project};
+use crate::error::{AppError, ConfirmableBlocker, HardBlocker};
+use crate::fs_ops::{
+    canonicalize_project_root, check_containment, is_managed_symlink, validate_relative_path,
+    validate_skill_name,
+};
+use crate::hash::hash_skill_dir;
+use crate::ledger::{self, StateLedger};
+use crate::skills_manager::Catalog;
+
+/// High-level user or TUI mutation intent executed through the 3-phase transaction engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MutationIntent {
+    Init,
+    EnableSkills(Vec<String>),
+    DisableSkills(Vec<String>),
+    EnablePresets(Vec<String>),
+    DisablePresets(Vec<String>),
+    Sync { update: bool },
+    UpdateSkills(Vec<String>),
+    DisableAgents(Vec<String>),
+    EnableAgents(Vec<String>),
+    ResetAgents,
+    UpdateGitignore { remove: bool },
+}
+
+/// Concrete per-skill operation to execute in Phase 3c.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillOpKind {
+    CopyAndRecord {
+        src_dir: PathBuf,
+        central_hash: String,
+    },
+    AdoptAndRecord {
+        central_hash: String,
+    },
+    RepairHashAndLinks {
+        central_hash: String,
+    },
+    ReconcileLinksOnly,
+    GuardedRemove {
+        on_disk: bool,
+        links_to_unlink: BTreeSet<String>,
+    },
+    UnlinkDanglingOnly {
+        links_to_unlink: BTreeSet<String>,
+    },
+}
+
+/// Planned per-skill mutation step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedSkillOp {
+    pub skill: String,
+    pub kind: SkillOpKind,
+    pub desired_links: BTreeSet<String>,
+    pub obsolete_links: BTreeSet<String>,
+    pub foreign_links_to_replace: BTreeSet<String>,
+}
+
+/// Planned `.gitignore` action at the end of Phase 3c.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitignorePlan {
+    None,
+    Sync,
+    Remove,
+}
+
+/// Complete Phase 1 plan, concurrency snapshots, and collected blockers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedMutation {
+    pub intent: MutationIntent,
+    pub toml_snapshot: Option<[u8; 32]>,
+    pub ledger_snapshot: Option<[u8; 32]>,
+    pub initial_manifest: Manifest,
+    pub target_manifest: Manifest,
+    pub manifest_changed: bool,
+    pub target_state: ProjectState,
+    pub skill_ops: Vec<PlannedSkillOp>,
+    pub gitignore_plan: GitignorePlan,
+    pub hard_blockers: Vec<HardBlocker>,
+    pub confirmable_blockers: Vec<ConfirmableBlocker>,
+    pub warnings: Vec<String>,
+}
+
+impl PlannedMutation {
+    /// Returns `true` if any operation in the plan mutates disk state.
+    pub fn has_changes(&self) -> bool {
+        self.manifest_changed
+            || !self.skill_ops.is_empty()
+            || self.gitignore_plan != GitignorePlan::None
+    }
+}
+
+/// Plans a mutation purely in memory with zero disk writes (Phase 1).
+pub fn plan_mutation(
+    project_root: &Path,
+    catalog: &Catalog,
+    intent: &MutationIntent,
+) -> Result<PlannedMutation, AppError> {
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let protected = catalog.protected_paths(home.as_deref());
+    plan_mutation_with_protected(project_root, catalog, intent, &protected)
+}
+
+/// Pure testable variant of [`plan_mutation`] with explicit protected paths.
+pub fn plan_mutation_with_protected(
+    project_root: &Path,
+    catalog: &Catalog,
+    intent: &MutationIntent,
+    protected: &[PathBuf],
+) -> Result<PlannedMutation, AppError> {
+    let canonical_root = canonicalize_project_root(project_root)?;
+    let toml_path = Manifest::path_in(project_root);
+    let ledger_path = StateLedger::path_in(project_root);
+
+    let toml_snapshot = config::snapshot_hash(&toml_path)?;
+    let ledger_snapshot = ledger::snapshot_hash(&ledger_path)?;
+
+    let initial_manifest = Manifest::load(project_root)?;
+    let ledger = StateLedger::load(project_root)?;
+
+    let mut hard_blockers = Vec::new();
+    let mut confirmable_blockers = Vec::new();
+    let mut warnings = Vec::new();
+
+    // Validate all persisted pending_cleanup records up front before touching disk.
+    for rec in &ledger.pending_cleanup {
+        if let Err(hb) = rec.resolve_path(project_root, protected) {
+            hard_blockers.push(hb);
+        }
+    }
+
+    // Validate core metadata path containment up front.
+    for meta_path in [
+        toml_path.clone(),
+        ledger_path,
+        project_root.join(".agents/.skills-companion.lock"),
+        project_root.join(".gitignore"),
+    ] {
+        if let Err(hb) = check_containment(&meta_path, &canonical_root, protected) {
+            hard_blockers.push(hb);
+        }
+    }
+
+    let initial_state = evaluate_project(project_root, catalog, &initial_manifest, &ledger)?;
+
+    let mut target_manifest = initial_manifest.clone();
+    let mut explicit_disable_targets: BTreeSet<String> = BTreeSet::new();
+
+    match intent {
+        MutationIntent::Init => {}
+        MutationIntent::EnableSkills(names) => {
+            for name in names {
+                if let Err(hb) = validate_skill_name(name) {
+                    hard_blockers.push(hb);
+                    continue;
+                }
+                if catalog.find_skill(name).is_none() {
+                    hard_blockers.push(HardBlocker::MissingSkill { name: name.clone() });
+                    continue;
+                }
+                if !initial_state.effective_enabled.contains(name) {
+                    target_manifest.skills.disabled.retain(|s| s != name);
+                    if !initial_state.covered_by_enabled_preset(name)
+                        && !target_manifest.skills.enabled.contains(name)
+                    {
+                        target_manifest.skills.enabled.push(name.clone());
+                    }
+                }
+            }
+        }
+        MutationIntent::DisableSkills(names) => {
+            for name in names {
+                if let Err(hb) = validate_skill_name(name) {
+                    hard_blockers.push(hb);
+                    continue;
+                }
+                explicit_disable_targets.insert(name.clone());
+
+                let in_eff = initial_state.effective_enabled.contains(name);
+                let in_ledger = ledger.deployed.contains_key(name);
+                let covered = initial_state.covered_by_enabled_preset(name);
+                let any_missing = initial_state.any_missing_preset;
+
+                if in_eff || (in_ledger && any_missing) {
+                    target_manifest.skills.enabled.retain(|s| s != name);
+                    if (covered || any_missing) && !target_manifest.skills.disabled.contains(name)
+                    {
+                        target_manifest.skills.disabled.push(name.clone());
+                    }
+                } else {
+                    // Branch B: prune override only when safe (!any_missing && !covered).
+                    if !any_missing && !covered {
+                        target_manifest.skills.disabled.retain(|s| s != name);
+                    }
+                }
+            }
+        }
+        MutationIntent::EnablePresets(names) => {
+            for preset_name in names {
+                if catalog.find_preset(preset_name).is_none() {
+                    hard_blockers.push(HardBlocker::MissingPreset {
+                        name: preset_name.clone(),
+                    });
+                    continue;
+                }
+                if !target_manifest.presets.enabled.contains(preset_name) {
+                    target_manifest.presets.enabled.push(preset_name.clone());
+                }
+            }
+        }
+        MutationIntent::DisablePresets(names) => {
+            let remove_set: HashSet<&str> = names.iter().map(String::as_str).collect();
+            target_manifest
+                .presets
+                .enabled
+                .retain(|p| !remove_set.contains(p.as_str()));
+
+            // Recompute missing-preset safeguard on remaining enabled presets before pruning overrides.
+            let remaining_missing = target_manifest
+                .presets
+                .enabled
+                .iter()
+                .any(|p| catalog.find_preset(p).is_none());
+
+            if !remaining_missing {
+                let mut remaining_covered = BTreeSet::new();
+                for preset_name in &target_manifest.presets.enabled {
+                    if let Some(members) = initial_state.preset_members.get(preset_name) {
+                        remaining_covered.extend(members.iter().cloned());
+                    }
+                }
+                target_manifest
+                    .skills
+                    .disabled
+                    .retain(|s| remaining_covered.contains(s));
+            }
+        }
+        MutationIntent::Sync { .. } | MutationIntent::UpdateSkills(_) => {
+            if let MutationIntent::UpdateSkills(names) = intent {
+                for name in names {
+                    if let Err(hb) = validate_skill_name(name) {
+                        hard_blockers.push(hb);
+                    }
+                }
+            }
+        }
+        MutationIntent::DisableAgents(keys) => {
+            for key in keys {
+                ensure_agent_eligible(catalog, key)?;
+                if !target_manifest.agents.disabled.contains(key) {
+                    target_manifest.agents.disabled.push(key.clone());
+                }
+            }
+        }
+        MutationIntent::EnableAgents(keys) => {
+            for key in keys {
+                ensure_agent_eligible(catalog, key)?;
+                target_manifest.agents.disabled.retain(|k| k != key);
+            }
+        }
+        MutationIntent::ResetAgents => {
+            target_manifest.agents.disabled.clear();
+        }
+        MutationIntent::UpdateGitignore { remove } => {
+            if *remove && toml_path.exists() {
+                target_manifest.gitignore = false;
+            }
+        }
+    }
+
+    let mut normalized_initial = initial_manifest.clone();
+    normalized_initial.normalize();
+    target_manifest.normalize();
+
+    let manifest_changed = match intent {
+        MutationIntent::Init => !toml_path.exists() || normalized_initial != target_manifest,
+        _ => normalized_initial != target_manifest,
+    };
+
+    let target_state = evaluate_project(project_root, catalog, &target_manifest, &ledger)?;
+
+    // Validate all active target directories and recorded ledger links before planning ops.
+    for dir in &target_state.active_target_dirs {
+        if let Err(hb) = validate_relative_path(Path::new(dir)) {
+            hard_blockers.push(hb);
+        }
+    }
+    for (skill_name, dep) in &ledger.deployed {
+        if let Err(hb) = validate_skill_name(skill_name) {
+            hard_blockers.push(hb);
+        }
+        for link in &dep.links {
+            if let Err(hb) = validate_relative_path(Path::new(link)) {
+                hard_blockers.push(hb);
+                continue;
+            }
+            if let Err(hb) = check_containment(&project_root.join(link), &canonical_root, protected)
+            {
+                hard_blockers.push(hb);
+            }
+        }
+    }
+
+    if !target_state.missing_presets.is_empty() {
+        let missing_list: Vec<_> = target_state.missing_presets.iter().cloned().collect();
+        warnings.push(format!(
+            "Missing Preset(s) in local Skills Manager catalog: {}; passive stale cleanup and override pruning are deferred",
+            missing_list.join(", ")
+        ));
+    }
+
+    let update_set: HashSet<&str> = match intent {
+        MutationIntent::UpdateSkills(names) => names.iter().map(String::as_str).collect(),
+        _ => HashSet::new(),
+    };
+    let update_all = matches!(intent, MutationIntent::Sync { update: true });
+
+    let mut skill_ops = Vec::new();
+    let all_eligible_dirs: BTreeSet<String> = target_state
+        .agents
+        .iter()
+        .map(|a| a.target_dir.clone())
+        .collect();
+
+    for (name, skill) in &target_state.skills {
+        if let Err(hb) = validate_skill_name(name) {
+            hard_blockers.push(hb);
+            continue;
+        }
+        let canonical_dest = project_root.join(".agents/skills").join(name);
+
+        match &skill.status {
+            SkillStatus::MissingFromLibrary => {
+                warnings.push(format!(
+                    "Skill '{name}' is enabled in manifest but missing from Skills Manager library (preserved)"
+                ));
+            }
+            SkillStatus::EnabledInSync => {}
+            SkillStatus::EnabledNeedRepair(reasons) => {
+                check_enabled_paths(
+                    project_root,
+                    &canonical_root,
+                    protected,
+                    &canonical_dest,
+                    skill,
+                    &mut hard_blockers,
+                    &mut confirmable_blockers,
+                )?;
+
+                let kind = if reasons.contains(&RepairReason::MissingCanonicalDir) {
+                    let lib = skill.catalog_entry.as_ref().expect("in_lib");
+                    let central_hash = compute_central_hash(skill, &lib.path)?;
+                    SkillOpKind::CopyAndRecord {
+                        src_dir: lib.path.clone(),
+                        central_hash,
+                    }
+                } else if reasons.contains(&RepairReason::AdoptFreshClone) {
+                    let central_hash = skill.central_hash.clone().expect("central_hash");
+                    SkillOpKind::AdoptAndRecord { central_hash }
+                } else if reasons.contains(&RepairReason::LedgerHashRepair) {
+                    let central_hash = skill.central_hash.clone().expect("central_hash");
+                    SkillOpKind::RepairHashAndLinks { central_hash }
+                } else {
+                    SkillOpKind::ReconcileLinksOnly
+                };
+
+                skill_ops.push(PlannedSkillOp {
+                    skill: name.clone(),
+                    kind,
+                    desired_links: skill.desired_links.clone(),
+                    obsolete_links: skill.obsolete_links.iter().cloned().collect(),
+                    foreign_links_to_replace: skill.foreign_links.iter().cloned().collect(),
+                });
+            }
+            SkillStatus::ConflictUnmanaged => {
+                check_enabled_paths(
+                    project_root,
+                    &canonical_root,
+                    protected,
+                    &canonical_dest,
+                    skill,
+                    &mut hard_blockers,
+                    &mut confirmable_blockers,
+                )?;
+                confirmable_blockers.push(ConfirmableBlocker::UnmanagedCanonicalCollision {
+                    skill: name.clone(),
+                    path: canonical_dest.clone(),
+                    live_hash: skill.live_hash.clone().unwrap_or_default(),
+                });
+                if let Some(git_path) = &skill.embedded_git {
+                    confirmable_blockers.push(ConfirmableBlocker::EmbeddedGitRepo {
+                        skill: name.clone(),
+                        path: canonical_dest,
+                        git_path: git_path.clone(),
+                    });
+                }
+
+                let lib = skill.catalog_entry.as_ref().expect("in_lib");
+                let central_hash = compute_central_hash(skill, &lib.path)?;
+                skill_ops.push(PlannedSkillOp {
+                    skill: name.clone(),
+                    kind: SkillOpKind::CopyAndRecord {
+                        src_dir: lib.path.clone(),
+                        central_hash,
+                    },
+                    desired_links: skill.desired_links.clone(),
+                    obsolete_links: skill.obsolete_links.iter().cloned().collect(),
+                    foreign_links_to_replace: skill.foreign_links.iter().cloned().collect(),
+                });
+            }
+            SkillStatus::EnabledOutdated | SkillStatus::EnabledModified => {
+                let should_update = update_all || update_set.contains(name.as_str());
+                let links_need_sync = !skill.missing_links.is_empty()
+                    || !skill.foreign_links.is_empty()
+                    || !skill.obsolete_links.is_empty()
+                    || skill.recorded_links != skill.desired_links;
+
+                if should_update {
+                    check_enabled_paths(
+                        project_root,
+                        &canonical_root,
+                        protected,
+                        &canonical_dest,
+                        skill,
+                        &mut hard_blockers,
+                        &mut confirmable_blockers,
+                    )?;
+                    if matches!(skill.status, SkillStatus::EnabledModified) {
+                        confirmable_blockers.push(ConfirmableBlocker::LocalEditLoss {
+                            skill: name.clone(),
+                            path: canonical_dest.clone(),
+                            live_hash: skill.live_hash.clone().unwrap_or_default(),
+                        });
+                    }
+                    if let Some(git_path) = &skill.embedded_git {
+                        confirmable_blockers.push(ConfirmableBlocker::EmbeddedGitRepo {
+                            skill: name.clone(),
+                            path: canonical_dest,
+                            git_path: git_path.clone(),
+                        });
+                    }
+                    let lib = skill.catalog_entry.as_ref().expect("in_lib");
+                    let central_hash = compute_central_hash(skill, &lib.path)?;
+                    skill_ops.push(PlannedSkillOp {
+                        skill: name.clone(),
+                        kind: SkillOpKind::CopyAndRecord {
+                            src_dir: lib.path.clone(),
+                            central_hash,
+                        },
+                        desired_links: skill.desired_links.clone(),
+                        obsolete_links: skill.obsolete_links.iter().cloned().collect(),
+                        foreign_links_to_replace: skill.foreign_links.iter().cloned().collect(),
+                    });
+                } else if links_need_sync {
+                    check_enabled_paths(
+                        project_root,
+                        &canonical_root,
+                        protected,
+                        &canonical_dest,
+                        skill,
+                        &mut hard_blockers,
+                        &mut confirmable_blockers,
+                    )?;
+                    skill_ops.push(PlannedSkillOp {
+                        skill: name.clone(),
+                        kind: SkillOpKind::ReconcileLinksOnly,
+                        desired_links: skill.desired_links.clone(),
+                        obsolete_links: skill.obsolete_links.iter().cloned().collect(),
+                        foreign_links_to_replace: skill.foreign_links.iter().cloned().collect(),
+                    });
+                }
+            }
+            SkillStatus::Stale { on_disk } => {
+                let explicit_disable = explicit_disable_targets.contains(name);
+                if target_state.any_missing_preset && !explicit_disable {
+                    warnings.push(format!(
+                        "Deferred stale cleanup for '{name}' because enabled preset(s) are missing from catalog"
+                    ));
+                } else {
+                    if let Err(hb) = check_containment(&canonical_dest, &canonical_root, protected) {
+                        hard_blockers.push(hb);
+                    }
+                    let mut links_to_unlink = skill.recorded_links.clone();
+                    for dir in &target_state.active_target_dirs {
+                        let rel = format!("{dir}/{name}");
+                        if let Err(hb) = check_containment(&project_root.join(&rel), &canonical_root, protected) {
+                            hard_blockers.push(hb);
+                        }
+                        links_to_unlink.insert(rel);
+                    }
+
+                    if *on_disk {
+                        let live = skill.live_hash.as_deref().unwrap_or("");
+                        let dep = skill.deployed_hash.as_deref().unwrap_or("");
+                        let matches_central = skill
+                            .central_hash
+                            .as_deref()
+                            .is_some_and(|c| c == live);
+                        if live != dep && !matches_central {
+                            confirmable_blockers.push(ConfirmableBlocker::LocalEditLoss {
+                                skill: name.clone(),
+                                path: canonical_dest.clone(),
+                                live_hash: live.to_string(),
+                            });
+                        }
+                        if let Some(git_path) = &skill.embedded_git {
+                            confirmable_blockers.push(ConfirmableBlocker::EmbeddedGitRepo {
+                                skill: name.clone(),
+                                path: canonical_dest,
+                                git_path: git_path.clone(),
+                            });
+                        }
+                    }
+
+                    skill_ops.push(PlannedSkillOp {
+                        skill: name.clone(),
+                        kind: SkillOpKind::GuardedRemove {
+                            on_disk: *on_disk,
+                            links_to_unlink,
+                        },
+                        desired_links: BTreeSet::new(),
+                        obsolete_links: BTreeSet::new(),
+                        foreign_links_to_replace: BTreeSet::new(),
+                    });
+                }
+            }
+            SkillStatus::DisabledOverride
+            | SkillStatus::Unmanaged
+            | SkillStatus::GlobalOnly
+            | SkillStatus::LibraryOnly => {}
+        }
+    }
+
+    // Disable Branch B dangling managed symlink cleanup for explicitly disabled skills not in ledger.
+    for name in &explicit_disable_targets {
+        if !ledger.deployed.contains_key(name)
+            && !target_state.effective_enabled.contains(name)
+            && validate_skill_name(name).is_ok()
+        {
+            let mut dangling = BTreeSet::new();
+            for dir in &all_eligible_dirs {
+                let rel = format!("{dir}/{name}");
+                let abs = project_root.join(&rel);
+                if let Err(hb) = check_containment(&abs, &canonical_root, protected) {
+                    hard_blockers.push(hb);
+                    continue;
+                }
+                if is_managed_symlink(&abs, project_root, name)? {
+                    dangling.insert(rel);
+                }
+            }
+            if !dangling.is_empty() {
+                skill_ops.push(PlannedSkillOp {
+                    skill: name.clone(),
+                    kind: SkillOpKind::UnlinkDanglingOnly {
+                        links_to_unlink: dangling,
+                    },
+                    desired_links: BTreeSet::new(),
+                    obsolete_links: BTreeSet::new(),
+                    foreign_links_to_replace: BTreeSet::new(),
+                });
+            }
+        }
+    }
+
+    let gitignore_plan = match intent {
+        MutationIntent::UpdateGitignore { remove: true } => GitignorePlan::Remove,
+        MutationIntent::UpdateGitignore { remove: false } => GitignorePlan::Sync,
+        _ if target_manifest.gitignore => GitignorePlan::Sync,
+        _ => GitignorePlan::None,
+    };
+
+    dedup_preserve_order(&mut hard_blockers);
+    dedup_preserve_order(&mut confirmable_blockers);
+
+    Ok(PlannedMutation {
+        intent: intent.clone(),
+        toml_snapshot,
+        ledger_snapshot,
+        initial_manifest,
+        target_manifest,
+        manifest_changed,
+        target_state,
+        skill_ops,
+        gitignore_plan,
+        hard_blockers,
+        confirmable_blockers,
+        warnings,
+    })
+}
+
+fn ensure_agent_eligible(catalog: &Catalog, key: &str) -> Result<(), AppError> {
+    let Some(agent) = catalog.find_agent(key) else {
+        return Err(AppError::AgentNotEligible {
+            agent: key.to_string(),
+            reason: "agent key not found in Skills Manager catalog".to_string(),
+        });
+    };
+    if !agent.installed {
+        return Err(AppError::AgentNotEligible {
+            agent: key.to_string(),
+            reason: "agent is not installed".to_string(),
+        });
+    }
+    if !agent.enabled {
+        return Err(AppError::AgentNotEligible {
+            agent: key.to_string(),
+            reason: "agent is disabled globally in Skills Manager".to_string(),
+        });
+    }
+    let rel = agent
+        .project_relative_skills_dir
+        .as_deref()
+        .map(|s| s.trim_matches('/'));
+    match rel {
+        None | Some("") => Err(AppError::AgentNotEligible {
+            agent: key.to_string(),
+            reason: "agent has no project_relative_skills_dir".to_string(),
+        }),
+        Some(".agents/skills") => Err(AppError::AgentNotEligible {
+            agent: key.to_string(),
+            reason: "canonical '.agents/skills' agent cannot be disabled for symlinking".to_string(),
+        }),
+        Some(_) => Ok(()),
+    }
+}
+
+fn check_enabled_paths(
+    project_root: &Path,
+    canonical_root: &Path,
+    protected: &[PathBuf],
+    canonical_dest: &Path,
+    skill: &EvaluatedSkill,
+    hard_blockers: &mut Vec<HardBlocker>,
+    confirmable_blockers: &mut Vec<ConfirmableBlocker>,
+) -> Result<(), AppError> {
+    if let Err(hb) = check_containment(canonical_dest, canonical_root, protected) {
+        hard_blockers.push(hb);
+    }
+    for rel in &skill.desired_links {
+        if let Err(hb) = check_containment(&project_root.join(rel), canonical_root, protected) {
+            hard_blockers.push(hb);
+        }
+    }
+    for rel in &skill.foreign_links {
+        let abs = project_root.join(rel);
+        let fp = fingerprint_foreign_entry(&abs)?;
+        confirmable_blockers.push(ConfirmableBlocker::ForeignSymlinkTarget {
+            skill: skill.name.clone(),
+            path: abs,
+            entry_fingerprint: fp,
+        });
+    }
+    Ok(())
+}
+
+fn compute_central_hash(skill: &EvaluatedSkill, lib_path: &Path) -> Result<String, AppError> {
+    if let Some(h) = &skill.central_hash {
+        return Ok(h.clone());
+    }
+    hash_skill_dir(lib_path)
+}
+
+/// Computes a deterministic fingerprint for a foreign entry occupying a symlink target.
+pub fn fingerprint_foreign_entry(path: &Path) -> Result<String, AppError> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| AppError::io(format!("inspecting foreign entry '{}'", path.display()), e))?;
+    if meta.file_type().is_symlink() {
+        let target = fs::read_link(path)
+            .map_err(|e| AppError::io(format!("reading foreign symlink '{}'", path.display()), e))?;
+        Ok(format!("symlink:{}", target.to_string_lossy()))
+    } else if meta.is_dir() {
+        let h = hash_skill_dir(path)?;
+        Ok(format!("dir:{h}"))
+    } else {
+        let bytes = fs::read(path)
+            .map_err(|e| AppError::io(format!("reading foreign file '{}'", path.display()), e))?;
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(&bytes);
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            hex.push_str(&format!("{b:02x}"));
+        }
+        Ok(format!("file:sha256:{hex}"))
+    }
+}
+
+fn dedup_preserve_order<T: Eq + std::hash::Hash + Clone>(items: &mut Vec<T>) {
+    let mut seen = HashSet::new();
+    items.retain(|x| seen.insert(x.clone()));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    use tempfile::TempDir;
+
+    use crate::config::Manifest;
+    use crate::error::{AppError, ConfirmableBlocker, HardBlocker};
+    use crate::fs_ops::relative_symlink_target;
+    use crate::hash::hash_skill_dir;
+    use crate::ledger::{DeployedSkill, StateLedger};
+    use crate::skills_manager::{AgentInfo, Catalog, PresetInfo, SkillInfo};
+
+    use super::{MutationIntent, SkillOpKind, plan_mutation_with_protected};
+
+    fn setup_catalog(lib: &Path) -> Catalog {
+        let make = |name: &str, body: &str, presets: &[&str]| {
+            let dir = lib.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("SKILL.md"), body).unwrap();
+            SkillInfo {
+                id: format!("id-{name}"),
+                name: name.into(),
+                description: None,
+                path: dir,
+                enabled: true,
+                tags: vec![],
+                source_type: None,
+                source_ref: None,
+                preset_ids: vec![],
+                presets: presets.iter().map(|s| s.to_string()).collect(),
+                deployed_to: vec![],
+            }
+        };
+        Catalog {
+            agents: vec![AgentInfo {
+                key: "codex".into(),
+                display_name: "Codex".into(),
+                installed: true,
+                enabled: true,
+                skills_dir: None,
+                project_relative_skills_dir: Some(".codex/skills".into()),
+                is_custom: false,
+                category: None,
+            }],
+            presets: vec![PresetInfo {
+                id: "p-rust".into(),
+                name: "Rust".into(),
+                description: None,
+                icon: None,
+                sort_order: 0,
+                skill_count: 2,
+                active: true,
+            }],
+            skills: vec![
+                make("rust-best", "# Best\n", &["Rust"]),
+                make("rust-review", "# Review\n", &["Rust"]),
+                make("standalone", "# Standalone\n", &[]),
+            ],
+        }
+    }
+
+    #[test]
+    fn enable_and_disable_follow_idempotent_effective_set_and_branch_b_rules() {
+        let tmp = TempDir::new().unwrap();
+        let proj = tmp.path().join("proj");
+        let lib = tmp.path().join("lib");
+        fs::create_dir_all(&proj).unwrap();
+        let catalog = setup_catalog(&lib);
+
+        // Enable preset Rust
+        let mut m = Manifest::default();
+        m.presets.enabled = vec!["Rust".into()];
+        m.save(&proj, &[]).unwrap();
+
+        // Enable skill already covered by preset -> manifest no-op!
+        let plan = plan_mutation_with_protected(
+            &proj,
+            &catalog,
+            &MutationIntent::EnableSkills(vec!["rust-best".into()]),
+            &[],
+        )
+        .unwrap();
+        assert!(!plan.manifest_changed);
+        assert!(plan.target_manifest.skills.enabled.is_empty());
+        assert!(!proj.join(".agents").exists()); // zero disk writes!
+
+        // Disable skill covered by preset -> goes into skills.disabled
+        let plan_dis = plan_mutation_with_protected(
+            &proj,
+            &catalog,
+            &MutationIntent::DisableSkills(vec!["rust-review".into()]),
+            &[],
+        )
+        .unwrap();
+        assert!(plan_dis.manifest_changed);
+        assert_eq!(plan_dis.target_manifest.skills.disabled, vec!["rust-review"]);
+
+        // Disable Branch B: manifest already removed skill, but ledger + dangling symlink remain
+        let m2 = Manifest::default();
+        m2.save(&proj, &[]).unwrap();
+        let mut ledger = StateLedger::default();
+        ledger.deployed.insert(
+            "standalone".into(),
+            DeployedSkill {
+                content_hash: "sha256:abc".into(),
+                deployed_at: "2026-12-02T01:00:00Z".into(),
+                links: vec![".codex/skills/standalone".into()],
+            },
+        );
+        ledger.save(&proj, &[]).unwrap();
+        fs::create_dir_all(proj.join(".codex/skills")).unwrap();
+        let link = proj.join(".codex/skills/standalone");
+        symlink(
+            relative_symlink_target(&link, &proj.join(".agents/skills/standalone")),
+            &link,
+        )
+        .unwrap();
+
+        let branch_b = plan_mutation_with_protected(
+            &proj,
+            &catalog,
+            &MutationIntent::DisableSkills(vec!["standalone".into()]),
+            &[],
+        )
+        .unwrap();
+        assert!(matches!(
+            branch_b.skill_ops[0].kind,
+            SkillOpKind::GuardedRemove {
+                on_disk: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn missing_preset_safeguards_and_preflight_batch_collection() {
+        let tmp = TempDir::new().unwrap();
+        let proj = tmp.path().join("proj");
+        let lib = tmp.path().join("lib");
+        fs::create_dir_all(&proj).unwrap();
+        let catalog = setup_catalog(&lib);
+
+        // Manifest has MissingPreset + Rust + override on rust-review
+        let mut m = Manifest::default();
+        m.presets.enabled = vec!["MissingPreset".into(), "Rust".into()];
+        m.skills.disabled = vec!["rust-review".into()];
+        m.save(&proj, &[]).unwrap();
+
+        // Ledger has stale skill from MissingPreset
+        let mut ledger = StateLedger::default();
+        ledger.deployed.insert(
+            "from-missing".into(),
+            DeployedSkill {
+                content_hash: "sha256:11".into(),
+                deployed_at: "2026-12-02T01:00:00Z".into(),
+                links: vec![],
+            },
+        );
+        ledger.save(&proj, &[]).unwrap();
+
+        // Disabling Rust while MissingPreset remains preserves skills.disabled and defers stale cleanup!
+        let plan = plan_mutation_with_protected(
+            &proj,
+            &catalog,
+            &MutationIntent::DisablePresets(vec!["Rust".into()]),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(plan.target_manifest.skills.disabled, vec!["rust-review"]);
+        assert!(
+            !plan
+                .skill_ops
+                .iter()
+                .any(|op| matches!(op.kind, SkillOpKind::GuardedRemove { .. }))
+        );
+
+        // All-or-nothing batch preflight: enable preset Rust where 2nd skill has unmanaged collision
+        let m_clean = Manifest::default();
+        m_clean.save(&proj, &[]).unwrap();
+        let mut l_clean = StateLedger::default();
+        l_clean.save(&proj, &[]).unwrap();
+        let conflict_dir = proj.join(".agents/skills/rust-review");
+        fs::create_dir_all(&conflict_dir).unwrap();
+        fs::write(conflict_dir.join("SKILL.md"), "# Conflict!\n").unwrap();
+
+        let preset_plan = plan_mutation_with_protected(
+            &proj,
+            &catalog,
+            &MutationIntent::EnablePresets(vec!["Rust".into()]),
+            &[],
+        )
+        .unwrap();
+        assert!(preset_plan.confirmable_blockers.iter().any(|b| matches!(
+            b,
+            ConfirmableBlocker::UnmanagedCanonicalCollision { skill, .. } if skill == "rust-review"
+        )));
+
+        // Missing skill triggers Class A HardBlocker even in batch
+        let missing_plan = plan_mutation_with_protected(
+            &proj,
+            &catalog,
+            &MutationIntent::EnableSkills(vec!["standalone".into(), "ghost".into()]),
+            &[],
+        )
+        .unwrap();
+        assert!(missing_plan.hard_blockers.iter().any(|b| matches!(
+            b,
+            HardBlocker::MissingSkill { name } if name == "ghost"
+        )));
+
+        // UpdateSkills targets only requested outdated skill
+        let mut m_out = Manifest::default();
+        m_out.skills.enabled = vec!["rust-best".into(), "standalone".into()];
+        m_out.save(&proj, &[]).unwrap();
+        for (name, body) in [("rust-best", "# Old\n"), ("standalone", "# Old\n")] {
+            let d = proj.join(".agents/skills").join(name);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("SKILL.md"), body).unwrap();
+            let h = hash_skill_dir(&d).unwrap();
+            let link = proj.join(".codex/skills").join(name);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            symlink(relative_symlink_target(&link, &d), &link).unwrap();
+            l_clean.deployed.insert(
+                name.into(),
+                DeployedSkill {
+                    content_hash: h,
+                    deployed_at: "2026-12-02T01:00:00Z".into(),
+                    links: vec![format!(".codex/skills/{name}")],
+                },
+            );
+        }
+        l_clean.save(&proj, &[]).unwrap();
+
+        let upd = plan_mutation_with_protected(
+            &proj,
+            &catalog,
+            &MutationIntent::UpdateSkills(vec!["standalone".into()]),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(upd.skill_ops.len(), 1);
+        assert_eq!(upd.skill_ops[0].skill, "standalone");
+        assert!(matches!(upd.skill_ops[0].kind, SkillOpKind::CopyAndRecord { .. }));
+
+        // Canonical agent cannot be disabled
+        let err = plan_mutation_with_protected(
+            &proj,
+            &catalog,
+            &MutationIntent::DisableAgents(vec!["unknown-agent".into()]),
+            &[],
+        )
+        .unwrap_err();
+        assert!(matches!(err, AppError::AgentNotEligible { .. }));
+    }
+}
