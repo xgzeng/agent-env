@@ -154,7 +154,8 @@ Path: `<project-root>/.agents/.skills-companion-state.json`
         ".codex/skills/rust-best-practices"
       ]
     }
-  }
+  },
+  "pending_cleanup": []
 }
 ```
 
@@ -162,6 +163,7 @@ Path: `<project-root>/.agents/.skills-companion-state.json`
 - `content_hash`: `"sha256:<64-lower-hex>"` produced by Section 3.5 at copy/adoption time.
 - `deployed_at`: RFC 3339 UTC timestamp.
 - `links`: Sorted list of project-relative POSIX paths (e.g., `".codex/skills/rust-best-practices"`) of symlinks created by `skills-companion` for this skill. Recording `links` ensures obsolete symlinks can be located and removed if an agent is disabled or a custom/updated agent changes its `project_relative_skills_dir`.
+- `pending_cleanup` (defaults to `[]` when omitted): List of structured records `{ "op": "tmp" | "old" | "del", "skill": "<name>", "nonce": "<16-lower-hex>" }` persisted before an in-flight staged swap or delete. Recovery derives each target strictly as a direct child `<project-root>/.agents/skills/.{op}-{skill}-{nonce}` (validating `op`, single-segment `skill`, 16-char lowercase hex `nonce`, and containment under `.agents/skills/`). Any malformed record raises a **Class A hard blocker** and aborts recovery before any deletion, ensuring neither unrelated project directories (e.g., `docs/`) nor user-authored `.agents/skills/.old-review-notes/` can ever be deleted.
 - Written atomically via temp file in `<project-root>/.agents/` + `rename`.
 
 ### 3.4 Advisory Project Lock (`.agents/.skills-companion.lock`)
