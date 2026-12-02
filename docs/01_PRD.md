@@ -29,7 +29,7 @@ For developers who treat Skills Manager as their central library and curate skil
 ## 2. Scope & Non-Goals
 
 ### In Scope (v0.1)
-- **Declarative project manifest (`.skills-companion.toml`)**: stores enabled presets (`[presets] enabled`), per-skill overrides (`[skills] enabled` / `[skills] disabled`), project-level agent symlink exclusions (`[agents] disabled`), and optional `.gitignore` auto-sync (`gitignore = true`).
+- **Declarative project manifest (`.skills-companion.toml`)**: stores enabled presets (`[presets] enabled`), per-skill overrides (`[skills] enabled` / `[skills] disabled`), project-level agent symlink exclusions (`[agents] disabled`), and `.gitignore` auto-sync (`gitignore = true` by default).
 - **Read-only visibility** into Skills Manager's central skill library, agent registry, presets, tags, and global deployments.
 - **Single-copy project deployment**: copies enabled skills from the central library into `.agents/skills/<skill>` and creates relative symlinks in active non-canonical agent directories.
 - **Project-level agent configuration (disable-only subset)**: canonical `.agents/skills/` copies are always deployed for enabled skills; users can disable symlinking per project for any subset of non-canonical agents that are already installed and enabled in Skills Manager.
@@ -71,8 +71,8 @@ Within `<project-root>`:
    - Project agent toggles control **only** whether `skills-companion` creates symlinks in that agent's directory. The UI and CLI transparently note when an agent can still see skills via canonical `.agents/skills/` or via a directory shared with another active agent (e.g., `TRAE IDE` and `TRAE CN` sharing `.trae/skills`, which stays linked while either agent remains active).
 
 ### 4.2 Supported Team Git Workflows
-- **Manifest-Only Workflow**: Set `gitignore = true` in `.skills-companion.toml` (so future skill, preset, and agent changes stay covered automatically), run `skc gitignore` (or press `i` in TUI) once to populate the managed `.gitignore` block, and commit both `.skills-companion.toml` and `.gitignore`. Teammates pull and run `skc sync` (or press `S` in TUI) to hydrate skills from their local Skills Manager library.
-- **Vendored Workflow**: Commit `.skills-companion.toml` together with `.agents/skills/` and relative symlinks. On a fresh clone, `skc sync` recognizes matching vendored copies and adopts them cleanly without conflict prompts.
+- **Manifest-Only Workflow (Default)**: With `gitignore = true` by default, `skills-companion` automatically creates and keeps the managed `.gitignore` block synced on every skill, preset, and agent change. Commit both `.skills-companion.toml` and `.gitignore`; teammates pull and run `skc sync` (or press `S` in TUI) to hydrate skills from their local Skills Manager library.
+- **Vendored Workflow**: Opt out of managed ignoring via `skc gitignore --remove` (which strips the managed block and sets `gitignore = false`), then commit `.skills-companion.toml` together with `.agents/skills/` and relative symlinks. On a fresh clone, `skc sync` recognizes matching vendored copies and adopts them cleanly without conflict prompts.
 
 ---
 
@@ -88,8 +88,8 @@ Resolved in order: (1) `--project <PATH>`, (2) nearest ancestor containing `.ski
 # Project-level presets, skill overrides & agent exclusions for skills-companion.
 # Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.
 version = 1
-# Optional: when true, automatically keep the managed .gitignore block synced on changes.
-gitignore = false
+# Automatically keep the managed .gitignore block synced on changes (default: true).
+gitignore = true
 
 [presets]
 enabled = ["Rust"]
@@ -151,8 +151,9 @@ disabled = ["codex"]
 
 ### 6.3 Git-Awareness Badge & Managed `.gitignore`
 - **Git-awareness indicator**: In Git repositories, the TUI header and `skc status` report whether managed skills are **`Ignored`**, **`Tracked`**, or **`Untracked / Mixed ⚠`** (helping prevent accidental commits).
-- **Opt-in fenced `.gitignore` block**:
-  - Refreshed on demand as a one-shot update via `skc gitignore` / `i` in TUI (removable via `skc gitignore --remove`), or kept synced automatically on every skill, preset, or agent mutation when `gitignore = true` is set in `.skills-companion.toml`.
+- **Managed fenced `.gitignore` block**:
+  - Enabled by default (`gitignore = true` in `.skills-companion.toml`) and kept synced automatically on every skill, preset, or agent mutation (as well as whenever a managed block is already present in `.gitignore`).
+  - Refreshable on demand via `skc gitignore` / `i` in TUI (which also sets `gitignore = true` if `.skills-companion.toml` exists), and removable via `skc gitignore --remove` (which strips the block and sets `gitignore = false`).
   - Maintains only lines inside `# >>> skills-companion managed (do not edit) >>>` ... `# <<< skills-companion managed <<<`, listing per-skill managed copies, managed symlinks, preserved deployments, and `.agents/.skills-companion-*` local metadata files.
   - Never uses a blanket `.agents/skills/` ignore (keeping `Unmanaged` local skills trackable), never ignores `.skills-companion.toml`, never leaves lock/state metadata untracked after disabling the last skill, and never runs `git rm --cached` automatically (emitting a notice if paths are already tracked).
 
@@ -168,8 +169,8 @@ Running `skills-companion` (or `skc`) with no subcommand opens the interactive T
    - **Interactive Inline Agents Strip** directly in the main view (no separate modal/drawer):
      - Displays a read-only `.agents/skills (canonical)` badge plus interactive symlink toggles for each installed & enabled **non-canonical agent** in Skills Manager (e.g., `[x] Codex (.codex/skills)  [ ] Claude Code (.claude/skills)`).
      - Transparently notes symlink-only semantics when an agent also reads `.agents/skills/` natively or shares a target directory with another active agent.
-2. **Main Split View** (adapts gracefully to narrow terminals):
-   - **Left Pane — Unified Presets & Skills List + Filters**:
+2. **Main Single-Pane View** (List by default; full-pane Preview on `Enter`, `Esc` to return):
+   - **List View (Default) — Unified Presets & Skills List + Filters**:
      - Fuzzy search bar (`/`) matching preset/skill `name`, `description`, `tags`, and preset membership.
      - Displays **Presets** (`[Preset]`) alongside **Skills** in one navigable list.
      - Filter controls:
@@ -177,7 +178,7 @@ Running `skills-companion` (or `skc`) with no subcommand opens the interactive T
        - Preset / Tag filter (`f`): filter by specific preset or tag.
      - **Preset rows**: checkbox (`[x]` / `[ ]`), preset name, active/overridden member summary (e.g., `2/2 active` or `1/2 active · 1 overridden`), or `Missing Preset` badge.
      - **Skill rows**: checkbox (`[x]` / `[ ]`), skill name, provenance badge (`via Rust`, `explicit`, `override off`), status/drift badge, and global badge.
-   - **Right Pane — Contextual Preview & Metadata**:
+   - **Preview View (`Enter` to open, `Esc` to return to List) — Contextual Preview & Metadata**:
      - **Skill selected**: parsed `SKILL.md` frontmatter, provenance, source (`local` / `skillssh` / `git`), central & project paths, per-agent symlink health, global deployments, tags/presets, and scrollable `SKILL.md` body.
      - **Preset selected**: preset description, enabled state, and member list with each skill's effective status.
      - **Agent focused**: agent display name, target directory, shared-directory status, symlink count/health, and symlink-control note.
@@ -187,11 +188,12 @@ Running `skills-companion` (or `skc`) with no subcommand opens the interactive T
    - **Bottom Status Bar**: context-sensitive key hints and action feedback messages.
 
 ### 7.2 Keybindings
-- **Navigation**: `j`/`k` or `↑`/`↓` (list), `h`/`l` or `←`/`→` (Agents strip when focused), `g`/`G` (top/bottom), `J`/`K` or `PgUp`/`PgDn` (scroll preview)
+- **Navigation**: `j`/`k` or `↑`/`↓` (move in list / scroll in preview), `h`/`l` or `←`/`→` (Agents strip when focused), `g`/`G` (top/bottom), `J`/`K` or `PgUp`/`PgDn` (page scroll in preview)
+- **View switching**: `Enter` (switch to Preview of selected item), `Esc` (exit Preview back to List, clear search, or unfocus Agents strip)
 - **Focus**: `a` (toggle focus between main list and inline Agents strip)
 - **Search & Filter**: `/` (fuzzy search), `Esc` (clear/unfocus), `Tab` (cycle status filter), `f` (preset/tag filter)
 - **Actions**:
-  - `Space` / `Enter`: toggle selected agent (in Agents strip), preset, or skill
+  - `Space`: toggle selected agent (in Agents strip), preset, or skill
   - `R`: reset all project-disabled agents (`[agents] disabled = []`) when Agents strip is focused
   - `u`: update / re-sync selected drifted skill from central library
   - `S`: sync / materialize all effectively enabled skills and reconcile symlinks

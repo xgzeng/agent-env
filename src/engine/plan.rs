@@ -11,6 +11,7 @@ use crate::fs_ops::{
     canonicalize_project_root, check_containment, is_managed_symlink, validate_relative_path,
     validate_skill_name,
 };
+use crate::git::has_managed_gitignore_block;
 use crate::hash::hash_skill_dir;
 use crate::ledger::{self, StateLedger};
 use crate::skills_manager::Catalog;
@@ -272,8 +273,8 @@ pub fn plan_mutation_with_protected(
             target_manifest.agents.disabled.clear();
         }
         MutationIntent::UpdateGitignore { remove } => {
-            if *remove && toml_path.exists() {
-                target_manifest.gitignore = false;
+            if toml_path.exists() {
+                target_manifest.gitignore = !*remove;
             }
         }
     }
@@ -573,10 +574,19 @@ pub fn plan_mutation_with_protected(
         }
     }
 
+    let has_managed_block = has_managed_gitignore_block(project_root, protected);
+    let has_managed_state = !target_state.effective_enabled.is_empty()
+        || !ledger.deployed.is_empty()
+        || has_managed_block
+        || manifest_changed
+        || !skill_ops.is_empty();
+
     let gitignore_plan = match intent {
         MutationIntent::UpdateGitignore { remove: true } => GitignorePlan::Remove,
         MutationIntent::UpdateGitignore { remove: false } => GitignorePlan::Sync,
-        _ if target_manifest.gitignore => GitignorePlan::Sync,
+        _ if (target_manifest.gitignore || has_managed_block) && has_managed_state => {
+            GitignorePlan::Sync
+        }
         _ => GitignorePlan::None,
     };
 

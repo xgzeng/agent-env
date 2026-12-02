@@ -146,6 +146,20 @@ pub fn compute_managed_ignore_entries(
     entries.into_iter().collect()
 }
 
+/// Returns `true` if `<project_root>/.gitignore` exists within the project boundary and contains
+/// a managed marker-fenced block.
+pub fn has_managed_gitignore_block(project_root: &Path, protected: &[PathBuf]) -> bool {
+    let gitignore_path = project_root.join(".gitignore");
+    if validate_gitignore_path(project_root, &gitignore_path, protected).is_err() {
+        return false;
+    }
+    let Ok(content) = fs::read_to_string(&gitignore_path) else {
+        return false;
+    };
+    let lines: Vec<&str> = content.split('\n').collect();
+    find_marker_span(&lines).is_some()
+}
+
 /// Updates (or removes if `entries` is empty) the marker-fenced block in `<project_root>/.gitignore`.
 ///
 /// Never runs `git rm --cached`. Reports any currently tracked paths matching `entries` so the

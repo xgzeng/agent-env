@@ -108,7 +108,7 @@ mod tests {
     use crate::engine::MutationIntent;
     use crate::skills_manager::{AgentInfo, Catalog, PresetInfo, SkillInfo};
 
-    use super::app::{AppState, Focus, ListItem, ModalState, StatusFilter};
+    use super::app::{AppState, Focus, ListItem, ModalState, StatusFilter, ViewMode};
     use super::events::handle_key_event;
     use super::ui::render_to_test_buffer;
     use super::{TERMINAL_ACTIVE, restore_terminal_state};
@@ -213,6 +213,34 @@ mod tests {
         assert_eq!(app.agent_cursor, 1);
         handle_key_event(&mut app, key(KeyCode::Char('a')));
         assert_eq!(app.focus, Focus::List);
+
+        // Single-pane layout: List by default, Enter switches to Preview, Esc returns to List.
+        assert_eq!(app.view_mode, ViewMode::List);
+        let list_buf = render_to_test_buffer(&app, 120, 30);
+        let list_text: String = list_buf
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(list_text.contains("Presets & Skills"));
+        assert!(!list_text.contains("Preview (Esc: back)"));
+
+        handle_key_event(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.view_mode, ViewMode::Preview);
+        handle_key_event(&mut app, key(KeyCode::Char('j')));
+        assert_eq!(app.preview_scroll, 1);
+        let preview_buf = render_to_test_buffer(&app, 120, 30);
+        let preview_text: String = preview_buf
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(preview_text.contains("Preview (Esc: back)"));
+        assert!(!preview_text.contains("Presets & Skills"));
+
+        handle_key_event(&mut app, key(KeyCode::Esc));
+        assert_eq!(app.view_mode, ViewMode::List);
+        assert_eq!(app.preview_scroll, 0);
 
         // Enable skill-000, modify it, trigger UpdateSkills -> Confirm modal -> disk edit -> revised modal!
         app.begin_mutation(MutationIntent::EnableSkills(vec!["skill-000".into()]));

@@ -459,3 +459,60 @@ fn acceptance_12_obsolete_links_shared_dirs_and_final_skill_gitignore_cleanlines
         &ws.project.join(".agents/skills/alpha"),
     );
 }
+
+#[test]
+fn gitignore_stays_synced_with_subsequent_changes_until_removed() {
+    let ws = common::TestWorkspace::new();
+    let s1 = ws.add_central_skill("alpha", "alpha-v1", &[]);
+    let s2 = ws.add_central_skill("beta", "beta-v1", &[]);
+    let catalog = Catalog {
+        agents: ws.default_agents(),
+        skills: vec![s1, s2],
+        presets: vec![],
+    };
+    ws.write_catalog_cli(&catalog);
+
+    // Default `gitignore = true` automatically creates and populates `.gitignore` on first enable.
+    assert!(ws.run_cli(&["enable", "alpha"]).status.success());
+    assert!(Manifest::load(&ws.project).unwrap().gitignore);
+    let gi1 = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
+    assert!(gi1.contains("/.agents/skills/alpha/"));
+    assert!(!gi1.contains("/.agents/skills/beta/"));
+
+    // Subsequent enable automatically updates `.gitignore`.
+    assert!(ws.run_cli(&["enable", "beta"]).status.success());
+    let gi2 = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
+    assert!(gi2.contains("/.agents/skills/alpha/"));
+    assert!(gi2.contains("/.agents/skills/beta/"));
+    assert!(gi2.contains("/.codex/skills/beta"));
+
+    // Even if `gitignore = false` in `.skills-companion.toml` while a managed block exists,
+    // subsequent mutations keep the managed block in sync.
+    let mut m = Manifest::load(&ws.project).unwrap();
+    m.gitignore = false;
+    m.save(&ws.project, &[]).unwrap();
+
+    assert!(ws.run_cli(&["disable", "beta"]).status.success());
+    let gi3 = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
+    assert!(gi3.contains("/.agents/skills/alpha/"));
+    assert!(!gi3.contains("/.agents/skills/beta/"));
+
+    // `skc gitignore --remove` strips the block and sets `gitignore = false`;
+    // subsequent mutations no longer touch `.gitignore`.
+    assert!(ws.run_cli(&["gitignore", "--remove"]).status.success());
+    assert!(!Manifest::load(&ws.project).unwrap().gitignore);
+    let gi4 = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
+    assert!(!gi4.contains("skills-companion managed"));
+
+    assert!(ws.run_cli(&["enable", "beta"]).status.success());
+    let gi5 = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
+    assert!(!gi5.contains("skills-companion managed"));
+    assert!(!gi5.contains("/.agents/skills/beta/"));
+
+    // Running `skc gitignore` re-enables `gitignore = true` and repopulates `.gitignore`.
+    assert!(ws.run_cli(&["gitignore"]).status.success());
+    assert!(Manifest::load(&ws.project).unwrap().gitignore);
+    let gi6 = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
+    assert!(gi6.contains("/.agents/skills/alpha/"));
+    assert!(gi6.contains("/.agents/skills/beta/"));
+}

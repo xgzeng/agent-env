@@ -42,7 +42,7 @@ pub struct AgentsConfig {
 pub struct Manifest {
     #[serde(default = "default_version")]
     pub version: u32,
-    #[serde(default)]
+    #[serde(default = "default_gitignore")]
     pub gitignore: bool,
     #[serde(default)]
     pub presets: PresetsConfig,
@@ -56,7 +56,7 @@ impl Default for Manifest {
     fn default() -> Self {
         Self {
             version: CURRENT_MANIFEST_VERSION,
-            gitignore: false,
+            gitignore: true,
             presets: PresetsConfig::default(),
             skills: SkillsConfig::default(),
             agents: AgentsConfig::default(),
@@ -66,6 +66,10 @@ impl Default for Manifest {
 
 fn default_version() -> u32 {
     CURRENT_MANIFEST_VERSION
+}
+
+fn default_gitignore() -> bool {
+    true
 }
 
 impl Manifest {

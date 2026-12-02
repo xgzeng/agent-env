@@ -22,6 +22,12 @@ pub enum Focus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    List,
+    Preview,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusFilter {
     All,
     ProjectEnabled,
@@ -99,6 +105,7 @@ pub struct AppState {
     pub manifest: Manifest,
     pub state: ProjectState,
     pub focus: Focus,
+    pub view_mode: ViewMode,
     pub agent_cursor: usize,
     pub search_mode: bool,
     pub search_query: String,
@@ -147,6 +154,7 @@ impl AppState {
             manifest,
             state,
             focus: Focus::List,
+            view_mode: ViewMode::List,
             agent_cursor: 0,
             search_mode: false,
             search_query: String::new(),
@@ -495,10 +503,14 @@ impl AppState {
                     + summary.adopted.len()
                     + summary.repaired_links.len()
                     + summary.removed.len();
-                let msg = if summary.gitignore_updated {
-                    "Updated .gitignore".to_string()
+                let msg = if count > 0 && summary.gitignore_updated {
+                    format!("Applied changes to {count} skill(s) and updated .gitignore")
                 } else if count > 0 {
                     format!("Applied changes to {count} skill(s)")
+                } else if summary.gitignore_updated {
+                    "Updated .gitignore".to_string()
+                } else if summary.gitignore_removed {
+                    "Removed managed block from .gitignore".to_string()
                 } else if summary.manifest_written {
                     "Updated .skills-companion.toml".to_string()
                 } else {

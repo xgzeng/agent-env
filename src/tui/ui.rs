@@ -1,4 +1,4 @@
-//! `ratatui` UI rendering for header, inline Agents strip, split view, and overlays.
+//! `ratatui` UI rendering for header, inline Agents strip, single-pane list/preview views, and overlays.
 
 use ratatui::Frame;
 use ratatui::backend::TestBackend;
@@ -11,7 +11,7 @@ use ratatui::Terminal;
 
 use crate::engine::{SkillProvenance, SkillStatus};
 use crate::git::GitAwareness;
-use crate::tui::app::{AppState, Focus, ListItem, ModalState};
+use crate::tui::app::{AppState, Focus, ListItem, ModalState, ViewMode};
 
 /// Draws the complete TUI frame onto `frame`.
 pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
@@ -27,18 +27,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
 
     render_header_and_agents(frame, app, outer[0]);
 
-    let split_dir = if area.width >= 80 {
-        Direction::Horizontal
-    } else {
-        Direction::Vertical
-    };
-    let panes = Layout::default()
-        .direction(split_dir)
-        .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
-        .split(outer[1]);
+    match app.view_mode {
+        ViewMode::List => render_list_view(frame, app, outer[1]),
+        ViewMode::Preview => render_preview_view(frame, app, outer[1]),
+    }
 
-    render_left_list(frame, app, panes[0]);
-    render_right_preview(frame, app, panes[1]);
     render_footer(frame, app, outer[2]);
 
     match &app.modal {
@@ -158,7 +151,7 @@ fn render_header_and_agents(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
     frame.render_widget(widget, area);
 }
 
-fn render_left_list(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
+fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Min(3)])
@@ -283,7 +276,7 @@ fn render_left_list(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
     frame.render_stateful_widget(list_widget, chunks[1], &mut list_state);
 }
 
-fn render_right_preview(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
+fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
     let mut lines: Vec<Line<'_>> = Vec::new();
 
     if app.focus == Focus::AgentsStrip
@@ -410,17 +403,24 @@ fn render_right_preview(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
     }
 
     let preview = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title(" Preview "))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Preview (Esc: back) ")
+                .border_style(Style::default().fg(Color::Cyan)),
+        )
         .scroll((app.preview_scroll, 0))
         .wrap(Wrap { trim: false });
     frame.render_widget(preview, area);
 }
 
 fn render_footer(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
-    let hints = if app.focus == Focus::AgentsStrip {
-        "h/l: select agent · Space: toggle · R: reset all · a: list focus · ?: help · q: quit"
+    let hints = if app.view_mode == ViewMode::Preview {
+        "j/k: scroll · J/K: page · g: top · Space: toggle · u: update · Esc: back · ?: help · q: quit"
+    } else if app.focus == Focus::AgentsStrip {
+        "h/l: select agent · Space: toggle · Enter: preview · R: reset all · a: list · ?: help · q: quit"
     } else {
-        "j/k: move · Space: toggle · u: update · S: sync · i: .gitignore · /: search · Tab: status · f: facet · a: agents · ?: help · q: quit"
+        "j/k: move · Enter: preview · Space: toggle · u: update · S: sync · i: .gitignore · /: search · Tab: status · f: facet · a: agents · ?: help · q: quit"
     };
     let toast = app.toast.as_deref().unwrap_or("");
     let widget = Paragraph::new(vec![
@@ -494,10 +494,11 @@ fn render_help_modal(frame: &mut Frame<'_>) {
     let area = centered_rect(70, 65, frame.area());
     frame.render_widget(Clear, area);
     let help_lines = vec![
-        Line::from("Navigation: j/k or ↑/↓ · g/G top/bottom · J/K or PgUp/PgDn scroll preview"),
-        Line::from("Agents strip: a toggle focus · h/l select agent · Space toggle · R reset"),
+        Line::from("Navigation: j/k or ↑/↓ · g/G top/bottom · Enter open preview · Esc back"),
+        Line::from("Preview: j/k or ↑/↓ scroll · J/K or PgUp/PgDn page · g top · Esc return to list"),
+        Line::from("Agents strip: a toggle focus · h/l select agent · Space toggle · Enter preview · R reset"),
         Line::from("Search & Filter: / fuzzy search · Esc clear · Tab status filter · f preset/tag"),
-        Line::from("Actions: Space/Enter toggle · u update skill · S sync · i update .gitignore · r refresh"),
+        Line::from("Actions: Space toggle · u update skill · S sync · i update .gitignore · r refresh"),
         Line::from("General: ? close help · q or Ctrl+C quit"),
     ];
     let modal = Paragraph::new(help_lines)

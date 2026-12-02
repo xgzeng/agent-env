@@ -116,8 +116,8 @@ Empirically verified against `skills-manager-cli 1.44.0`:
 # Project-level presets, skill overrides & agent exclusions for skills-companion.
 # Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.
 version = 1
-# Optional: when true, automatically keep the managed .gitignore block synced on changes.
-gitignore = false
+# Automatically keep the managed .gitignore block synced on changes (default: true).
+gitignore = true
 
 [presets]
 enabled = ["Rust"]
@@ -134,7 +134,7 @@ disabled = ["codex"]
 ```
 
 **Serialization & default invariants**:
-- Missing file is valid and represents the empty default (`version = 1`, `gitignore = false`, all arrays `[]`). Created lazily on first mutating command or `skc init`.
+- Missing file is valid and represents the empty default (`version = 1`, `gitignore = true`, all arrays `[]`). Created lazily on first mutating command or `skc init`.
 - Unsupported `version` (> 1) fails fast with a clear upgrade error rather than misparsing.
 - All string arrays (`presets.enabled`, `skills.enabled`, `skills.disabled`, `agents.disabled`) are deduplicated and sorted lexicographically before writing for deterministic Git diffs.
 - Unknown/missing presets in `presets.enabled` and missing skills in `skills.enabled` are **preserved verbatim** on read/write (never silently dropped). Unknown or globally-disabled agent keys in `agents.disabled` are ignored during symlink calculation without erroring.
@@ -346,7 +346,7 @@ Every mutating operation (`enable`, `disable`, `preset enable`, `preset disable`
     3. Update `ledger.deployed[S]` via atomic write + `rename` immediately after each skill completes:
        - If files were copied/updated from the central library, adopted on fresh clone (`live_hash == central_hash`), or hash-repaired after an interrupted copy swap (`live_hash == central_hash && deployed_hash != central_hash`): set `content_hash = central_hash`, `deployed_at = now`, and `links = desired_links`.
        - If performing a **link-only reconciliation** without copying/verifying matching central content (e.g., plain `skc sync` or agent toggle on an `Enabled (Outdated)` or `Enabled (Modified)` skill): update **only `links = desired_links`** and **preserve the existing `content_hash` and `deployed_at`** unchanged (so an untouched `Outdated` copy stays `Outdated` rather than appearing `Modified`).
-  - **Managed `.gitignore`**: If `manifest.gitignore == true` (or running `skc gitignore`), update `.gitignore` atomically (Section 6.2).
+  - **Managed `.gitignore`**: If `manifest.gitignore == true` or `.gitignore` already contains a managed block (whenever managed state or changes exist), or when running `skc gitignore`, update `.gitignore` atomically (Section 6.2). On `skc gitignore --remove`, strip the managed block and set `gitignore = false`.
   - Release `.agents/.skills-companion.lock` (leaving the 0-byte lock file on disk).
 
 ### 5.4 Crash-Recovery & Convergence Matrix
@@ -396,6 +396,8 @@ Markers in `<project-root>/.gitignore`:
 2. **Never** emit a blanket `/.agents/skills/` ignore rule (which would hide `Unmanaged` project-local skills), and **never** emit `/.skills-companion.toml`.
 3. **Block update / removal rules**:
    - On `skc gitignore --remove`: strip the fenced block (and any single trailing blank line introduced with it) from `.gitignore`, preserving all user lines outside the markers verbatim, and set `gitignore = false` if `.skills-companion.toml` exists.
+   - On `skc gitignore` (or TUI `i`): set `gitignore = true` if `.skills-companion.toml` exists, and update `.gitignore` as below.
+   - On any other mutation (`init`, `enable`, `disable`, `preset`, `agents`, `sync`, `update`): automatically update `.gitignore` whenever (`manifest.gitignore == true` or `.gitignore` already contains a managed block) and managed state or changes exist (leaving untouched empty workspaces as pure no-ops on `sync`).
    - Otherwise, when updating `.gitignore`:
      - If `managed_ignore_entries` is non-empty: replace the existing fenced block in-place (or append after a newline if absent; create `.gitignore` if missing) via atomic temp-file write + `rename`.
      - Remove the fenced block automatically **only when `managed_ignore_entries` is completely empty** (i.e., `effective_enabled` is empty, `ledger.deployed` is empty, AND neither `.agents/.skills-companion-state.json` nor `.agents/.skills-companion.lock` exists on disk).
