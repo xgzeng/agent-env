@@ -181,8 +181,33 @@ mod tests {
         let lib = tmp.path().join("lib");
         fs::create_dir_all(&proj).unwrap();
 
-        let catalog = build_large_catalog(&lib, 3, 5);
+        let catalog = build_large_catalog(&lib, 3, 12);
         let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
+
+        // Preset member skills appear nested under their preset and never standalone;
+        // skills not covered by any preset appear standalone at top level.
+        assert_eq!(
+            app.filtered_items[0],
+            ListItem::Preset {
+                name: "Core".into(),
+                missing: false
+            }
+        );
+        assert_eq!(
+            app.filtered_items[1],
+            ListItem::Skill {
+                name: "skill-000".into(),
+                preset: Some("Core".into())
+            }
+        );
+        assert!(!app.filtered_items.contains(&ListItem::Skill {
+            name: "skill-000".into(),
+            preset: None
+        }));
+        assert!(app.filtered_items.contains(&ListItem::Skill {
+            name: "skill-010".into(),
+            preset: None
+        }));
 
         // Fuzzy search narrows list
         handle_key_event(&mut app, key(KeyCode::Char('/')));
@@ -193,7 +218,8 @@ mod tests {
         handle_key_event(&mut app, key(KeyCode::Enter));
         assert!(!app.search_mode);
         assert!(app.filtered_items.contains(&ListItem::Skill {
-            name: "skill-003".into()
+            name: "skill-003".into(),
+            preset: Some("Core".into())
         }));
 
         // Clear search and test filters + focus toggle
@@ -223,6 +249,12 @@ mod tests {
             .map(|c| c.symbol())
             .collect();
         assert!(list_text.contains("Presets & Skills"));
+        assert!(list_text.contains("Name"));
+        assert!(list_text.contains("On"));
+        assert!(list_text.contains("  |- skill-000"));
+        assert!(list_text.contains("Status"));
+        assert!(list_text.contains("Description"));
+        assert!(!list_text.contains("Provenance"));
         assert!(!list_text.contains("Preview (Esc: back)"));
 
         handle_key_event(&mut app, key(KeyCode::Enter));

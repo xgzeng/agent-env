@@ -77,8 +77,14 @@ impl FacetFilter {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListItem {
-    Preset { name: String, missing: bool },
-    Skill { name: String },
+    Preset {
+        name: String,
+        missing: bool,
+    },
+    Skill {
+        name: String,
+        preset: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,51 +222,8 @@ impl AppState {
         };
         let mut scratch = Vec::new();
 
-        // Presets first (shown when status filter is All or ProjectEnabled and no tag filter).
-        if matches!(
-            self.status_filter,
-            StatusFilter::All | StatusFilter::ProjectEnabled
-        ) && !matches!(self.facet_filter, FacetFilter::Tag(_))
-        {
-            let mut preset_names: Vec<(String, bool)> = self
-                .catalog
-                .presets
-                .iter()
-                .map(|p| (p.name.clone(), false))
-                .collect();
-            for missing in &self.state.missing_presets {
-                preset_names.push((missing.clone(), true));
-            }
-            for (name, missing) in preset_names {
-                if self.status_filter == StatusFilter::ProjectEnabled
-                    && !self.manifest.presets.enabled.contains(&name)
-                {
-                    continue;
-                }
-                if let FacetFilter::Preset(ref f) = self.facet_filter
-                    && f != &name
-                {
-                    continue;
-                }
-                if let Some(ref pat) = pattern {
-                    let desc = self
-                        .catalog
-                        .find_preset(&name)
-                        .and_then(|p| p.description.as_deref())
-                        .unwrap_or("");
-                    let hay = format!("{name} {desc}");
-                    if pat
-                        .score(Utf32Str::new(&hay, &mut scratch), &mut self.matcher)
-                        .is_none()
-                    {
-                        continue;
-                    }
-                }
-                items.push(ListItem::Preset { name, missing });
-            }
-        }
-
-        // Skills
+        // Determine which skills match the active status, facet, and search filters.
+        let mut matching_skills: BTreeSet<String> = BTreeSet::new();
         for (name, skill) in &self.state.skills {
             let status_ok = match self.status_filter {
                 StatusFilter::All => true,
@@ -310,7 +273,84 @@ impl AppState {
                 }
             }
 
-            items.push(ListItem::Skill { name: name.clone() });
+            matching_skills.insert(name.clone());
+        }
+
+        // Presets first, with each preset's matching member skills nested directly beneath it.
+        let mut preset_names: Vec<(String, bool)> = self
+            .catalog
+            .presets
+            .iter()
+            .map(|p| (p.name.clone(), false))
+            .collect();
+        for missing in &self.state.missing_presets {
+            preset_names.push((missing.clone(), true));
+        }
+
+        let mut covered_by_presets: HashSet<String> = HashSet::new();
+        for (name, missing) in preset_names {
+            if let FacetFilter::Preset(ref f) = self.facet_filter
+                && f != &name
+            {
+                continue;
+            }
+
+            let member_skills: Vec<String> = self
+                .state
+                .preset_members
+                .get(&name)
+                .map(|members| {
+                    members
+                        .iter()
+                        .filter(|s| matching_skills.contains(*s))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let preset_matches_directly = matches!(
+                self.status_filter,
+                StatusFilter::All | StatusFilter::ProjectEnabled
+            ) && !matches!(self.facet_filter, FacetFilter::Tag(_))
+                && (self.status_filter != StatusFilter::ProjectEnabled
+                    || self.manifest.presets.enabled.contains(&name))
+                && match pattern {
+                    None => true,
+                    Some(ref pat) => {
+                        let desc = self
+                            .catalog
+                            .find_preset(&name)
+                            .and_then(|p| p.description.as_deref())
+                            .unwrap_or("");
+                        let hay = format!("{name} {desc}");
+                        pat.score(Utf32Str::new(&hay, &mut scratch), &mut self.matcher)
+                            .is_some()
+                    }
+                };
+
+            if !preset_matches_directly && member_skills.is_empty() {
+                continue;
+            }
+
+            items.push(ListItem::Preset {
+                name: name.clone(),
+                missing,
+            });
+            for skill_name in member_skills {
+                covered_by_presets.insert(skill_name.clone());
+                items.push(ListItem::Skill {
+                    name: skill_name,
+                    preset: Some(name.clone()),
+                });
+            }
+        }
+
+        // Standalone skills not already covered by any preset.
+        for name in matching_skills {
+            if covered_by_presets.contains(&name) {
+                continue;
+            }
+            items.push(ListItem::Skill { name, preset: None });
         }
 
         self.filtered_items = items;
@@ -384,7 +424,7 @@ impl AppState {
     }
 
     pub fn refresh_selected_doc_cache(&mut self) {
-        let Some(ListItem::Skill { name }) = self.selected_item() else {
+        let Some(ListItem::Skill { name, .. }) = self.selected_item() else {
             return;
         };
         if self

@@ -170,14 +170,15 @@ Running `skills-companion` (or `skc`) with no subcommand opens the interactive T
      - Displays a read-only `.agents/skills (canonical)` badge plus interactive symlink toggles for each installed & enabled **non-canonical agent** in Skills Manager (e.g., `[x] Codex (.codex/skills)  [ ] Claude Code (.claude/skills)`).
      - Transparently notes symlink-only semantics when an agent also reads `.agents/skills/` natively or shares a target directory with another active agent.
 2. **Main Single-Pane View** (List by default; full-pane Preview on `Enter`, `Esc` to return):
-   - **List View (Default) — Unified Presets & Skills List + Filters**:
+   - **List View (Default) — Unified Presets & Skills Table + Filters**:
      - Fuzzy search bar (`/`) matching preset/skill `name`, `description`, `tags`, and preset membership.
-     - Displays **Presets** (`[Preset]`) alongside **Skills** in one navigable list.
+     - Displays **Presets** with their member skills nested beneath them (`  |- <skill>`), followed by standalone **Skills** not covered by any preset, in a single navigable table (`Name`, `On`, `Status`, `Global`, `Description`).
      - Filter controls:
        - Status filter (`Tab`): `All` | `Project Enabled` | `Drifted / NeedRepair` | `Global` | `Available`
        - Preset / Tag filter (`f`): filter by specific preset or tag.
-     - **Preset rows**: checkbox (`[x]` / `[ ]`), preset name, active/overridden member summary (e.g., `2/2 active` or `1/2 active · 1 overridden`), or `Missing Preset` badge.
-     - **Skill rows**: checkbox (`[x]` / `[ ]`), skill name, provenance badge (`via Rust`, `explicit`, `override off`), status/drift badge, and global badge.
+     - **`On` column**: single-character enabled indicator (`●` enabled, `◐` partially enabled preset, `○` disabled).
+     - **Preset rows**: preset name, enabled indicator (`●` / `◐` / `○`), blank `Status` (or `Missing` if unresolved), and description.
+     - **Skill rows**: skill name (prefixed with `  |- ` under its preset when applicable), enabled indicator (`●` / `○`), status/drift info (`In Sync`, `Outdated`, `Modified`, `NeedRepair`, `Conflict`, `Override`, etc.), global indicator, and description.
    - **Preview View (`Enter` to open, `Esc` to return to List) — Contextual Preview & Metadata**:
      - **Skill selected**: parsed `SKILL.md` frontmatter, provenance, source (`local` / `skillssh` / `git`), central & project paths, per-agent symlink health, global deployments, tags/presets, and scrollable `SKILL.md` body.
      - **Preset selected**: preset description, enabled state, and member list with each skill's effective status.

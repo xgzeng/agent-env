@@ -94,7 +94,7 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
             }
             KeyCode::Char(' ') => toggle_selected(app),
             KeyCode::Char('u') => {
-                if let Some(ListItem::Skill { name }) = app.selected_item().cloned() {
+                if let Some(ListItem::Skill { name, .. }) = app.selected_item().cloned() {
                     app.begin_mutation(MutationIntent::UpdateSkills(vec![name]));
                 }
             }
@@ -169,7 +169,7 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
         }
         KeyCode::Char(' ') => toggle_selected(app),
         KeyCode::Char('u') => {
-            if let Some(ListItem::Skill { name }) = app.selected_item().cloned() {
+            if let Some(ListItem::Skill { name, .. }) = app.selected_item().cloned() {
                 app.begin_mutation(MutationIntent::UpdateSkills(vec![name]));
             }
         }
@@ -210,7 +210,7 @@ fn toggle_selected(app: &mut AppState) {
                     };
                     app.begin_mutation(intent);
                 }
-                ListItem::Skill { name } => {
+                ListItem::Skill { name, .. } => {
                     let enabled = app.state.effective_enabled.contains(&name);
                     let intent = if enabled {
                         MutationIntent::DisableSkills(vec![name])

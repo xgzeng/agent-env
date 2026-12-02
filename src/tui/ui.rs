@@ -6,10 +6,12 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem as RatatuiListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap,
+};
 use ratatui::Terminal;
 
-use crate::engine::{SkillProvenance, SkillStatus};
+use crate::engine::SkillStatus;
 use crate::git::GitAwareness;
 use crate::tui::app::{AppState, Focus, ListItem, ModalState, ViewMode};
 
@@ -175,105 +177,144 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
     );
     frame.render_widget(search_bar, chunks[0]);
 
-    let rows: Vec<RatatuiListItem<'_>> = app
+    let mut max_name_width: usize = "Name".len();
+    let rows: Vec<Row<'_>> = app
         .filtered_items
         .iter()
         .map(|item| match item {
             ListItem::Preset { name, missing } => {
+                max_name_width = max_name_width.max(name.chars().count());
                 let enabled = app.manifest.presets.enabled.contains(name);
-                let mark = if enabled { "[x]" } else { "[ ]" };
-                let summary = if *missing {
-                    "Missing Preset".to_string()
+                let members = app.state.preset_members.get(name);
+                let total = members.map(|m| m.len()).unwrap_or(0);
+                let active = members
+                    .map(|m| {
+                        m.iter()
+                            .filter(|s| app.state.effective_enabled.contains(*s))
+                            .count()
+                    })
+                    .unwrap_or(0);
+                let (enabled_char, enabled_color) = if (total > 0 && active == total)
+                    || (total == 0 && enabled)
+                {
+                    ("●", Color::Green)
+                } else if active > 0 {
+                    ("◐", Color::Yellow)
                 } else {
-                    let members = app.state.preset_members.get(name);
-                    let total = members.map(|m| m.len()).unwrap_or(0);
-                    let active = members
-                        .map(|m| {
-                            m.iter()
-                                .filter(|s| app.state.effective_enabled.contains(*s))
-                                .count()
-                        })
-                        .unwrap_or(0);
-                    let overridden = members
-                        .map(|m| {
-                            m.iter()
-                                .filter(|s| app.manifest.skills.disabled.contains(*s))
-                                .count()
-                        })
-                        .unwrap_or(0);
-                    if overridden > 0 {
-                        format!("{active}/{total} active · {overridden} overridden")
-                    } else {
-                        format!("{active}/{total} active")
-                    }
+                    ("○", Color::DarkGray)
                 };
-                let style = if *missing {
+                let name_style = if *missing {
                     Style::default().fg(Color::Red)
                 } else {
                     Style::default().fg(Color::Magenta)
                 };
-                RatatuiListItem::new(Line::from(vec![
-                    Span::styled(format!("{mark} [Preset] {name} "), style),
-                    Span::styled(format!("({summary})"), Style::default().fg(Color::DarkGray)),
-                ]))
-            }
-            ListItem::Skill { name } => {
-                let skill = &app.state.skills[name];
-                let mark = if skill.status.is_effectively_enabled() {
-                    "[x]"
+                let (status_text, status_style) = if *missing {
+                    ("Missing", Style::default().fg(Color::Red))
                 } else {
-                    "[ ]"
+                    ("", Style::default())
                 };
-                let prov = match &skill.provenance {
-                    SkillProvenance::ViaPresets(ps) => format!(" via {}", ps.join(",")),
-                    SkillProvenance::Explicit => " explicit".to_string(),
-                    SkillProvenance::OverrideOff => " override off".to_string(),
-                    SkillProvenance::None => String::new(),
+                let desc = app
+                    .catalog
+                    .find_preset(name)
+                    .and_then(|p| p.description.as_deref())
+                    .unwrap_or("")
+                    .replace('\n', " ");
+                Row::new(vec![
+                    Cell::from(name.as_str()).style(name_style),
+                    Cell::from(enabled_char).style(Style::default().fg(enabled_color)),
+                    Cell::from(status_text).style(status_style),
+                    Cell::from("—").style(Style::default().fg(Color::DarkGray)),
+                    Cell::from(desc).style(Style::default().fg(Color::DarkGray)),
+                ])
+            }
+            ListItem::Skill { name, preset } => {
+                let skill = &app.state.skills[name];
+                let (enabled_char, enabled_color) = if skill.status.is_effectively_enabled() {
+                    ("●", Color::Green)
+                } else {
+                    ("○", Color::DarkGray)
                 };
-                let status_color = match skill.status {
-                    SkillStatus::EnabledInSync => Color::Green,
-                    SkillStatus::EnabledNeedRepair(_)
-                    | SkillStatus::EnabledOutdated
-                    | SkillStatus::EnabledModified => Color::Yellow,
-                    SkillStatus::ConflictUnmanaged
-                    | SkillStatus::MissingFromLibrary
-                    | SkillStatus::Stale { .. } => Color::Red,
-                    _ => Color::Gray,
+                let (status_text, status_color) = match skill.status {
+                    SkillStatus::EnabledInSync => ("In Sync", Color::Green),
+                    SkillStatus::EnabledNeedRepair(_) => ("NeedRepair", Color::Yellow),
+                    SkillStatus::EnabledOutdated => ("Outdated", Color::Yellow),
+                    SkillStatus::EnabledModified => ("Modified", Color::Yellow),
+                    SkillStatus::ConflictUnmanaged => ("Conflict", Color::Red),
+                    SkillStatus::MissingFromLibrary => ("Missing", Color::Red),
+                    SkillStatus::Stale { .. } => ("Stale", Color::Red),
+                    SkillStatus::DisabledOverride => ("Override", Color::DarkGray),
+                    SkillStatus::Unmanaged => ("Unmanaged", Color::Gray),
+                    SkillStatus::GlobalOnly | SkillStatus::LibraryOnly => ("", Color::DarkGray),
                 };
-                let global = if skill.is_global { " [Global]" } else { "" };
-                RatatuiListItem::new(Line::from(vec![
-                    Span::raw(format!("{mark} {name} ")),
-                    Span::styled(skill.status.label(), Style::default().fg(status_color)),
-                    Span::styled(format!("{prov}{global}"), Style::default().fg(Color::DarkGray)),
-                ]))
+                let (global_text, global_style) = if skill.is_global {
+                    ("Global", Style::default().fg(Color::Cyan))
+                } else {
+                    ("—", Style::default().fg(Color::DarkGray))
+                };
+                let desc = skill
+                    .catalog_entry
+                    .as_ref()
+                    .and_then(|i| i.description.as_deref())
+                    .unwrap_or("")
+                    .replace('\n', " ");
+                let display_name = if preset.is_some() {
+                    format!("  |- {name}")
+                } else {
+                    name.clone()
+                };
+                max_name_width = max_name_width.max(display_name.chars().count());
+                Row::new(vec![
+                    Cell::from(display_name),
+                    Cell::from(enabled_char).style(Style::default().fg(enabled_color)),
+                    Cell::from(status_text).style(Style::default().fg(status_color)),
+                    Cell::from(global_text).style(global_style),
+                    Cell::from(desc).style(Style::default().fg(Color::DarkGray)),
+                ])
             }
         })
         .collect();
+
+    let header = Row::new(["Name", "On", "Status", "Global", "Description"]).style(
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    );
+
+    let name_col_width = u16::try_from(max_name_width.clamp(4, 48)).unwrap_or(48);
+    let widths = [
+        Constraint::Length(name_col_width),
+        Constraint::Length(2),
+        Constraint::Length(11),
+        Constraint::Length(6),
+        Constraint::Fill(1),
+    ];
 
     let list_border = if app.focus == Focus::List {
         Style::default().fg(Color::Cyan)
     } else {
         Style::default().fg(Color::DarkGray)
     };
-    let list_widget = List::new(rows)
+    let table_widget = Table::new(rows, widths)
+        .header(header)
+        .column_spacing(1)
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .title(" Presets & Skills ")
                 .border_style(list_border),
         )
-        .highlight_style(
+        .row_highlight_style(
             Style::default()
                 .bg(Color::Blue)
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         );
 
-    let mut list_state = ListState::default();
+    let mut table_state = TableState::default();
     if !app.filtered_items.is_empty() {
-        list_state.select(Some(app.selected_idx));
+        table_state.select(Some(app.selected_idx));
     }
-    frame.render_stateful_widget(list_widget, chunks[1], &mut list_state);
+    frame.render_stateful_widget(table_widget, chunks[1], &mut table_state);
 }
 
 fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
@@ -340,7 +381,7 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                     }
                 }
             }
-            ListItem::Skill { name } => {
+            ListItem::Skill { name, .. } => {
                 let skill = &app.state.skills[name];
                 lines.push(Line::from(Span::styled(
                     format!("Skill: {name}"),
