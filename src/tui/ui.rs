@@ -9,7 +9,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 
-use crate::engine::SkillStatus;
+use crate::engine::{EvaluatedSkill, RepairReason, SkillProvenance, SkillStatus};
 use crate::git::GitAwareness;
 use crate::tui::app::{AppState, Focus, ListItem, ModalState, ViewMode};
 
@@ -21,6 +21,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
         .constraints([
             Constraint::Length(4),
             Constraint::Min(8),
+            Constraint::Length(1),
             Constraint::Length(2),
         ])
         .split(area);
@@ -32,7 +33,8 @@ pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
         ViewMode::Preview => render_preview_view(frame, app, outer[1]),
     }
 
-    render_footer(frame, app, outer[2]);
+    render_status_line(frame, app, outer[2]);
+    render_footer(frame, app, outer[3]);
 
     match &app.modal {
         ModalState::None => {}
@@ -461,6 +463,384 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
         .scroll((app.preview_scroll, 0))
         .wrap(Wrap { trim: false });
     frame.render_widget(preview, area);
+}
+
+struct SelectedStatusLine {
+    subject: String,
+    status_label: &'static str,
+    status_color: Color,
+    detail: String,
+}
+
+fn render_status_line(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
+    let info = describe_selected_status(app);
+    let mut spans = vec![Span::styled(
+        " Status: ",
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if !info.subject.is_empty() {
+        spans.push(Span::styled(
+            format!("{} · ", info.subject),
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+    }
+    spans.push(Span::styled(
+        info.status_label,
+        Style::default()
+            .fg(info.status_color)
+            .add_modifier(Modifier::BOLD),
+    ));
+    spans.push(Span::raw(format!(" — {}", info.detail)));
+
+    let widget = Paragraph::new(Line::from(spans));
+    frame.render_widget(widget, area);
+}
+
+fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
+    if app.focus == Focus::AgentsStrip {
+        if let Some(agent) = app.state.agents.get(app.agent_cursor) {
+            let subject = format!("{} ({})", agent.info.display_name, agent.info.key);
+            if !agent.project_disabled {
+                let detail = if !agent.shared_active_peers.is_empty() {
+                    format!(
+                        "symlinks enabled in {} (shared with {}); canonical .agents/skills/ always deployed",
+                        agent.target_dir,
+                        agent.shared_active_peers.join(", ")
+                    )
+                } else {
+                    format!(
+                        "symlinks enabled in {}; canonical .agents/skills/ always deployed",
+                        agent.target_dir
+                    )
+                };
+                return SelectedStatusLine {
+                    subject,
+                    status_label: "Active",
+                    status_color: Color::Green,
+                    detail,
+                };
+            }
+
+            let (status_color, detail) = if agent.dir_actively_linked {
+                (
+                    Color::Yellow,
+                    format!(
+                        "project symlinks excluded, but {} stays linked via {}",
+                        agent.target_dir,
+                        agent.shared_active_peers.join(", ")
+                    ),
+                )
+            } else {
+                (
+                    Color::DarkGray,
+                    format!(
+                        "symlinks excluded for {} (Space to enable, R to reset all)",
+                        agent.target_dir
+                    ),
+                )
+            };
+            return SelectedStatusLine {
+                subject,
+                status_label: "Disabled",
+                status_color,
+                detail,
+            };
+        }
+
+        return SelectedStatusLine {
+            subject: "Agents".to_string(),
+            status_label: "Canonical Only",
+            status_color: Color::Cyan,
+            detail:
+                "no non-canonical Skills Manager agents enabled; .agents/skills/ is used directly"
+                    .to_string(),
+        };
+    }
+
+    let Some(item) = app.selected_item() else {
+        return SelectedStatusLine {
+            subject: String::new(),
+            status_label: "No selection",
+            status_color: Color::DarkGray,
+            detail: "no items match the current search or filters (Esc to clear)".to_string(),
+        };
+    };
+
+    match item {
+        ListItem::Preset { name, missing } => {
+            let subject = format!("Preset {name}");
+            if *missing {
+                return SelectedStatusLine {
+                    subject,
+                    status_label: "Missing Preset",
+                    status_color: Color::Red,
+                    detail: "enabled in .skills-companion.toml, not found in local Skills Manager (stale cleanup paused)"
+                        .to_string(),
+                };
+            }
+
+            let enabled = app.manifest.presets.enabled.contains(name);
+            let members = app.state.preset_members.get(name);
+            let total = members.map(|m| m.len()).unwrap_or(0);
+            let active = members
+                .map(|m| {
+                    m.iter()
+                        .filter(|s| app.state.effective_enabled.contains(*s))
+                        .count()
+                })
+                .unwrap_or(0);
+            let overridden = members
+                .map(|m| {
+                    m.iter()
+                        .filter(|s| {
+                            app.state.skills.get(*s).is_some_and(|sk| {
+                                matches!(sk.status, SkillStatus::DisabledOverride)
+                            })
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
+            let drifted = members
+                .map(|m| {
+                    m.iter()
+                        .filter(|s| {
+                            app.state
+                                .skills
+                                .get(*s)
+                                .is_some_and(|sk| sk.status.is_drifted_or_repair())
+                        })
+                        .count()
+                })
+                .unwrap_or(0);
+
+            if enabled {
+                if total == 0 {
+                    SelectedStatusLine {
+                        subject,
+                        status_label: "Enabled",
+                        status_color: Color::Green,
+                        detail: "0 member skills in Skills Manager".to_string(),
+                    }
+                } else if active == total {
+                    let (status_color, detail) = if drifted > 0 {
+                        (
+                            Color::Yellow,
+                            format!(
+                                "{active}/{total} skills active, {drifted} drifted/need repair (S to sync)"
+                            ),
+                        )
+                    } else {
+                        (
+                            Color::Green,
+                            format!("{active}/{total} skills active and in sync"),
+                        )
+                    };
+                    SelectedStatusLine {
+                        subject,
+                        status_label: "Enabled",
+                        status_color,
+                        detail,
+                    }
+                } else {
+                    let mut notes = vec![format!("{active}/{total} skills active")];
+                    if overridden > 0 {
+                        notes.push(format!("{overridden} overridden off"));
+                    }
+                    if drifted > 0 {
+                        notes.push(format!("{drifted} drifted/need repair"));
+                    }
+                    SelectedStatusLine {
+                        subject,
+                        status_label: "Partial",
+                        status_color: Color::Yellow,
+                        detail: notes.join(", "),
+                    }
+                }
+            } else if active > 0 {
+                SelectedStatusLine {
+                    subject,
+                    status_label: "Disabled (Partial)",
+                    status_color: Color::Yellow,
+                    detail: format!(
+                        "{active}/{total} member skills enabled independently (Space to enable preset)"
+                    ),
+                }
+            } else {
+                SelectedStatusLine {
+                    subject,
+                    status_label: "Disabled",
+                    status_color: Color::DarkGray,
+                    detail: format!("{total} member skill(s) available (Space to enable)"),
+                }
+            }
+        }
+        ListItem::VirtualGroup { .. } => SelectedStatusLine {
+            subject: String::new(),
+            status_label: "No selection",
+            status_color: Color::DarkGray,
+            detail: "no items match the current search or filters (Esc to clear)".to_string(),
+        },
+        ListItem::Skill { name, .. } => {
+            describe_skill_status(&app.state.skills[name], app.state.any_missing_preset)
+        }
+    }
+}
+
+fn describe_skill_status(skill: &EvaluatedSkill, any_missing_preset: bool) -> SelectedStatusLine {
+    let status_color = match skill.status {
+        SkillStatus::EnabledInSync => Color::Green,
+        SkillStatus::EnabledNeedRepair(_)
+        | SkillStatus::EnabledOutdated
+        | SkillStatus::EnabledModified => Color::Yellow,
+        SkillStatus::ConflictUnmanaged
+        | SkillStatus::MissingFromLibrary
+        | SkillStatus::Stale { .. } => Color::Red,
+        SkillStatus::GlobalOnly => Color::Cyan,
+        SkillStatus::Unmanaged => Color::Gray,
+        SkillStatus::DisabledOverride | SkillStatus::LibraryOnly => Color::DarkGray,
+    };
+
+    let global_agents = skill
+        .catalog_entry
+        .as_ref()
+        .map(|c| c.deployed_to.join(", "))
+        .unwrap_or_default();
+
+    let primary = match &skill.status {
+        SkillStatus::EnabledInSync => {
+            if skill.desired_links.is_empty() {
+                "matches central library; canonical .agents/skills/ copy only".to_string()
+            } else {
+                format!(
+                    "matches central library; {} agent symlink(s) healthy",
+                    skill.desired_links.len()
+                )
+            }
+        }
+        SkillStatus::EnabledNeedRepair(reasons) => {
+            format!(
+                "{} (S to repair)",
+                format_repair_reasons(&skill.name, reasons)
+            )
+        }
+        SkillStatus::EnabledOutdated => {
+            let has_link_issues = !skill.missing_links.is_empty()
+                || !skill.foreign_links.is_empty()
+                || !skill.obsolete_links.is_empty();
+            if has_link_issues {
+                "central library has a newer version and links need sync (u to update, S to repair links)"
+                    .to_string()
+            } else {
+                "central library has a newer version; local copy unmodified (u to update)"
+                    .to_string()
+            }
+        }
+        SkillStatus::EnabledModified => {
+            "locally edited in .agents/skills/; protected from overwrite (u to overwrite from library)"
+                .to_string()
+        }
+        SkillStatus::ConflictUnmanaged => format!(
+            "differing unmanaged copy exists at .agents/skills/{} (S to confirm overwrite)",
+            skill.name
+        ),
+        SkillStatus::MissingFromLibrary => {
+            "enabled in .skills-companion.toml, not installed in local Skills Manager".to_string()
+        }
+        SkillStatus::Stale { on_disk } => {
+            if any_missing_preset {
+                "no longer enabled; cleanup paused due to missing preset".to_string()
+            } else if *on_disk {
+                "no longer enabled; deployed copy remains on disk (S to clean up)".to_string()
+            } else {
+                "no longer enabled; orphaned ledger/links remain (S to clean up)".to_string()
+            }
+        }
+        SkillStatus::DisabledOverride => {
+            "excluded via [skills] disabled overriding enabled preset (Space to re-enable)"
+                .to_string()
+        }
+        SkillStatus::Unmanaged => format!(
+            "project-local skill in .agents/skills/{} not managed by skills-companion (read-only)",
+            skill.name
+        ),
+        SkillStatus::GlobalOnly => format!(
+            "deployed globally ({global_agents}), not enabled in this project (Space to enable)"
+        ),
+        SkillStatus::LibraryOnly => {
+            "available in central library, not enabled in this project (Space to enable)".to_string()
+        }
+    };
+
+    let mut parts = vec![primary];
+    match &skill.provenance {
+        SkillProvenance::ViaPresets(presets) => {
+            parts.push(format!("via preset {}", presets.join(", ")));
+        }
+        SkillProvenance::Explicit => {
+            parts.push("explicitly enabled".to_string());
+        }
+        SkillProvenance::OverrideOff | SkillProvenance::None => {}
+    }
+    if skill.embedded_git.is_some() {
+        parts.push("embedded .git detected".to_string());
+    }
+    if skill.is_global && !matches!(skill.status, SkillStatus::GlobalOnly) {
+        parts.push(format!("also global ({global_agents})"));
+    }
+
+    SelectedStatusLine {
+        subject: skill.name.clone(),
+        status_label: skill.status.label(),
+        status_color,
+        detail: parts.join(" · "),
+    }
+}
+
+fn format_repair_reasons(skill_name: &str, reasons: &[RepairReason]) -> String {
+    let mut parts = Vec::new();
+    for reason in reasons {
+        match reason {
+            RepairReason::MissingCanonicalDir => {
+                parts.push(format!("missing .agents/skills/{skill_name}"));
+            }
+            RepairReason::AdoptFreshClone => {
+                parts.push("local copy matches library, ready to adopt".to_string());
+            }
+            RepairReason::LedgerHashRepair => {
+                parts.push("ledger hash out of date".to_string());
+            }
+            RepairReason::LinksOutOfSync {
+                missing_links,
+                foreign_links,
+                obsolete_links,
+            } => {
+                if !missing_links.is_empty() {
+                    parts.push(format_link_list("missing link", missing_links));
+                }
+                if !foreign_links.is_empty() {
+                    parts.push(format_link_list("foreign conflict", foreign_links));
+                }
+                if !obsolete_links.is_empty() {
+                    parts.push(format_link_list("obsolete link", obsolete_links));
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        "needs reconciliation".to_string()
+    } else {
+        parts.join("; ")
+    }
+}
+
+fn format_link_list(label: &str, links: &[String]) -> String {
+    if links.len() <= 2 {
+        format!("{label}: {}", links.join(", "))
+    } else {
+        format!("{} {label}s", links.len())
+    }
 }
 
 fn render_footer(frame: &mut Frame<'_>, app: &AppState, area: Rect) {

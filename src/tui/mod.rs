@@ -454,4 +454,135 @@ mod tests {
                 .any(|item| matches!(item, ListItem::VirtualGroup { .. }))
         );
     }
+
+    #[test]
+    fn status_line_explains_selected_preset_skill_agent_and_empty_state() {
+        let tmp = TempDir::new().unwrap();
+        let proj = tmp.path().join("proj");
+        let lib = tmp.path().join("lib");
+        fs::create_dir_all(&proj).unwrap();
+
+        let mut catalog = build_large_catalog(&lib, 2, 12);
+        // Add a second agent sharing agent_0's directory to verify shared-dir status explanation.
+        catalog.agents.push(AgentInfo {
+            key: "agent_0_peer".into(),
+            display_name: "Agent 0 Peer".into(),
+            installed: true,
+            enabled: true,
+            skills_dir: None,
+            project_relative_skills_dir: Some(".agent0/skills".into()),
+            is_custom: false,
+            category: Some("coding".into()),
+        });
+
+        let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
+
+        let status_row = |app: &AppState| -> String {
+            let buf = render_to_test_buffer(app, 200, 30);
+            // Layout: header(4) + main(23) + status_line(1) + footer(2) -> status line is at y = 27.
+            let y = buf.area.height - 3;
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        };
+
+        // 1. Preset selected (disabled initially)
+        assert_eq!(app.selected_idx, 0);
+        let row = status_row(&app);
+        assert!(row.contains("Status:"), "got: {row}");
+        assert!(row.contains("Preset Core"), "got: {row}");
+        assert!(row.contains("Disabled"), "got: {row}");
+        assert!(row.contains("10 member skill(s) available"), "got: {row}");
+
+        // 2. GlobalOnly skill selected (skill-000 has deployed_to = ["agent_0"])
+        handle_key_event(&mut app, key(KeyCode::Char('j')));
+        let row = status_row(&app);
+        assert!(row.contains("skill-000"), "got: {row}");
+        assert!(row.contains("Global Only"), "got: {row}");
+        assert!(row.contains("deployed globally (agent_0)"), "got: {row}");
+
+        // 3. LibraryOnly skill selected (skill-001)
+        handle_key_event(&mut app, key(KeyCode::Char('j')));
+        let row = status_row(&app);
+        assert!(row.contains("skill-001"), "got: {row}");
+        assert!(row.contains("Library Only"), "got: {row}");
+        assert!(row.contains("available in central library"), "got: {row}");
+
+        // 4. Enable Core preset -> Preset status shows Enabled, skill-000 shows Enabled (In Sync) + preset + global
+        app.begin_mutation(MutationIntent::EnablePresets(vec!["Core".into()]));
+        app.selected_idx = 0;
+        let row = status_row(&app);
+        assert!(row.contains("Preset Core"), "got: {row}");
+        assert!(row.contains("Enabled"), "got: {row}");
+        assert!(
+            row.contains("10/10 skills active and in sync"),
+            "got: {row}"
+        );
+
+        app.selected_idx = 1; // skill-000
+        let row = status_row(&app);
+        assert!(row.contains("Enabled (In Sync)"), "got: {row}");
+        assert!(row.contains("matches central library"), "got: {row}");
+        assert!(row.contains("via preset Core"), "got: {row}");
+        assert!(row.contains("also global (agent_0)"), "got: {row}");
+
+        // 5. Modify skill-000 locally -> Enabled (Modified)
+        fs::write(proj.join(".agents/skills/skill-000/SKILL.md"), "# Edited\n").unwrap();
+        app.refresh_local().unwrap();
+        let row = status_row(&app);
+        assert!(row.contains("Enabled (Modified)"), "got: {row}");
+        assert!(row.contains("locally edited"), "got: {row}");
+
+        // 6. Remove a symlink on skill-001 -> Enabled (NeedRepair) with missing link detail
+        fs::remove_file(proj.join(".agent1/skills/skill-001")).unwrap();
+        app.refresh_local().unwrap();
+        app.selected_idx = 2; // skill-001
+        let row = status_row(&app);
+        assert!(row.contains("Enabled (NeedRepair)"), "got: {row}");
+        assert!(
+            row.contains("missing link: .agent1/skills/skill-001"),
+            "got: {row}"
+        );
+
+        // 7. Disable skill-002 (override off) -> Disabled (Override) and Preset shows Partial
+        app.begin_mutation(MutationIntent::DisableSkills(vec!["skill-002".into()]));
+        app.selected_idx = 3; // skill-002
+        let row = status_row(&app);
+        assert!(row.contains("Disabled (Override)"), "got: {row}");
+        assert!(row.contains("excluded via [skills] disabled"), "got: {row}");
+
+        app.selected_idx = 0; // Core preset
+        let row = status_row(&app);
+        assert!(row.contains("Partial"), "got: {row}");
+        assert!(row.contains("9/10 skills active"), "got: {row}");
+        assert!(row.contains("1 overridden off"), "got: {row}");
+
+        // 8. Focus Agents strip -> Active, then disable shared agent -> Disabled with shared peer note
+        handle_key_event(&mut app, key(KeyCode::Char('a')));
+        assert_eq!(app.focus, Focus::AgentsStrip);
+        app.agent_cursor = 0; // agent_0 shares .agent0/skills with agent_0_peer
+        let row = status_row(&app);
+        assert!(row.contains("Agent 0 (agent_0)"), "got: {row}");
+        assert!(row.contains("Active"), "got: {row}");
+        assert!(row.contains("shared with agent_0_peer"), "got: {row}");
+
+        app.begin_mutation(MutationIntent::DisableAgents(vec!["agent_0".into()]));
+        let row = status_row(&app);
+        assert!(row.contains("Disabled"), "got: {row}");
+        assert!(
+            row.contains(".agent0/skills stays linked via agent_0_peer"),
+            "got: {row}"
+        );
+
+        // 9. Empty search results -> No selection message
+        handle_key_event(&mut app, key(KeyCode::Char('a')));
+        handle_key_event(&mut app, key(KeyCode::Char('/')));
+        for c in "zzz-no-match".chars() {
+            handle_key_event(&mut app, key(KeyCode::Char(c)));
+        }
+        handle_key_event(&mut app, key(KeyCode::Enter));
+        let row = status_row(&app);
+        assert!(row.contains("No selection"), "got: {row}");
+        assert!(row.contains("no items match"), "got: {row}");
+    }
 }

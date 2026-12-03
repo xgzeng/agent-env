@@ -187,6 +187,7 @@ Running `skills-companion` (or `skc`) with no subcommand opens the interactive T
 3. **Overlays & Footer**:
    - **Confirmation Dialog**: lists all confirmable warnings (local edits, unmanaged conflicts, embedded `.git`) before destructive/overwriting actions.
    - **Help Overlay (`?`)**: full keybinding reference.
+   - **Selected Item Status Line**: single-line contextual explanation above the footer detailing the status of the currently selected skill (including repair reasons, provenance, embedded `.git`, and global coexistence), preset (enabled/partial/override/drift counts or missing state), or focused agent (active/disabled and shared-directory linkage).
    - **Bottom Status Bar**: context-sensitive key hints and action feedback messages.
 
 ### 7.2 Keybindings
