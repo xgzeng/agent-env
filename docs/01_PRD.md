@@ -1,7 +1,7 @@
 # `skills-companion` — Product Requirements Document (PRD)
 
 > **Status:** Finalized v0.1  
-> **Companion Documents:** [02_DESIGN.md](file:///Users/zengxg/projects/skills-companion/docs/02_DESIGN.md) (Technical Design & Specification) · [v0.1_implementation_plan.md](file:///Users/zengxg/projects/skills-companion/docs/plans/v0.1_implementation_plan.md) (Implementation Plan)  
+> **Companion Documents:** [02_DESIGN.md](02_DESIGN.md) (Technical Design & Specification) · [v0.1_implementation_plan.md](plans/archive/v0.1_implementation_plan.md) (Archived Implementation Plan)\
 > **Project:** `skills-companion` (recommended symlink alias: `skc`)  
 > **Stack:** Rust + `ratatui`  
 > **Platforms:** macOS & Linux (Unix symlinks in v0.1; Windows deferred)
