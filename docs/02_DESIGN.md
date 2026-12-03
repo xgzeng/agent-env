@@ -326,6 +326,15 @@ Every mutating operation (`enable`, `disable`, `preset enable`, `preset disable`
 2. Compute the complete target `.skills-companion.toml`, per-skill copy/adopt/update/delete operations, symlink create/unlink operations (including `recorded_links \ desired_links`), target ledger updates, and managed `.gitignore` update.
 3. Evaluate Section 5.1 containment and scan **all** affected paths up front, collecting every Class A and Class B blocker across the entire batch (e.g., if the 2nd skill in a preset has a blocker, find it before touching the 1st skill).
 
+`sync --dry-run` uses this same planner with the requested `--update` setting
+and stops before the commit path. It reports planned skill and symlink work,
+manifest changes, pending cleanup, managed `.gitignore` reconciliation, warnings,
+and preflight blockers. It makes zero project writes and never acquires the
+project lock. The preview uses the usual Skills Manager catalog reads described
+in Section 2.3. Hard blockers cause a nonzero exit. Confirmable blockers also
+cause a nonzero exit unless `--force` is present, and are shown in either case.
+An applying sync performs its own preflight and lock-time checks.
+
 #### Phase 2 — Gate on Blockers (Zero Writes on Abort/Cancel)
 - If **any Class A blocker** exists: abort immediately with **zero writes** (even with `--force`).
 - Else if **any Class B blocker** exists:

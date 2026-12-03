@@ -1,7 +1,10 @@
 //! Human-readable CLI output and error rendering.
 
 use crate::config::Manifest;
-use crate::engine::{CommitOutcome, ExecutionSummary, ProjectState, SkillProvenance, SkillStatus};
+use crate::engine::{
+    CommitOutcome, ExecutionSummary, GitignorePlan, PlannedMutation, ProjectState, SkillOpKind,
+    SkillProvenance, SkillStatus,
+};
 use crate::error::{ConfirmableBlocker, HardBlocker};
 use crate::git::GitAwareness;
 use crate::skills_manager::Catalog;
@@ -235,6 +238,81 @@ pub fn format_agents_list(state: &ProjectState) -> String {
         ));
     }
     out
+}
+
+/// Formats planned actions and destructive-action guards for `skc sync --dry-run`.
+pub(super) fn format_sync_preview(plan: &PlannedMutation) -> String {
+    let mut lines = vec!["Sync preview (no project changes applied)".to_string()];
+    if plan.manifest_changed {
+        lines.push("  Update .skills-companion.toml".to_string());
+    }
+    if plan.pending_cleanup_count > 0 {
+        lines.push(format!(
+            "  Recover {} pending cleanup record(s)",
+            plan.pending_cleanup_count
+        ));
+    }
+
+    for op in &plan.skill_ops {
+        let skill = &plan.target_state.skills[&op.skill];
+        let action = match &op.kind {
+            SkillOpKind::CopyAndRecord { .. } => match skill.status {
+                SkillStatus::ConflictUnmanaged => "Replace unmanaged copy",
+                SkillStatus::EnabledOutdated | SkillStatus::EnabledModified => "Update",
+                _ => "Deploy",
+            },
+            SkillOpKind::AdoptAndRecord { .. } => "Adopt existing copy",
+            SkillOpKind::RepairHashAndLinks { .. } => {
+                "Repair deployment record and reconcile symlinks"
+            }
+            SkillOpKind::ReconcileLinksOnly => "Reconcile symlinks",
+            SkillOpKind::GuardedRemove { on_disk: true, .. } => "Remove stale copy",
+            SkillOpKind::GuardedRemove { on_disk: false, .. } => "Remove stale deployment record",
+            SkillOpKind::UnlinkDanglingOnly { .. } => "Clean up dangling symlinks",
+        };
+        lines.push(format!("  {action}: {}", op.skill));
+
+        let links_to_unlink = match &op.kind {
+            SkillOpKind::GuardedRemove {
+                links_to_unlink, ..
+            }
+            | SkillOpKind::UnlinkDanglingOnly { links_to_unlink } => links_to_unlink,
+            _ => &op.obsolete_links,
+        };
+        for path in links_to_unlink {
+            lines.push(format!("    Remove symlink if managed: {path}"));
+        }
+        for path in &skill.missing_links {
+            lines.push(format!("    Create symlink: {path}"));
+        }
+        for path in &op.foreign_links_to_replace {
+            lines.push(format!("    Replace existing entry with symlink: {path}"));
+        }
+    }
+
+    match plan.gitignore_plan {
+        GitignorePlan::None => {}
+        GitignorePlan::Sync => {
+            lines.push("  Refresh managed .gitignore block if needed".to_string())
+        }
+        GitignorePlan::Remove => {
+            lines.push("  Remove managed .gitignore block if present".to_string())
+        }
+    }
+    if lines.len() == 1 {
+        lines.push("  No changes planned.".to_string());
+    }
+    for warning in &plan.warnings {
+        lines.push(format!("Warning: {warning}"));
+    }
+    if !plan.confirmable_blockers.is_empty() {
+        lines.push("Destructive changes:".to_string());
+        for blocker in &plan.confirmable_blockers {
+            lines.push(format!("  - {blocker}"));
+        }
+    }
+
+    format!("{}\n", lines.join("\n"))
 }
 
 /// Formats an [`ExecutionSummary`] after a successful commit.

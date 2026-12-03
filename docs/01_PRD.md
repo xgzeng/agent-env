@@ -35,11 +35,11 @@ For developers who treat Skills Manager as their central library and curate skil
 - **Project-level agent configuration (disable-only subset)**: canonical `.agents/skills/` copies are always deployed for enabled skills; users can disable symlinking per project for any subset of non-canonical agents that are already installed and enabled in Skills Manager.
 - **Interactive TUI (`ratatui`)**: inline agent toggles in the main view, unified presets & skills list with fuzzy search and filters, `SKILL.md` preview pane, drift badges, and Git-awareness indicators.
 - **Managed `.gitignore` support**: populates and maintains a marker-fenced `.gitignore` block for managed files while preserving user-authored rules, unmanaged local skills, and `.skills-companion.toml`.
-- **Manual CLI subcommands**: concise human-readable commands for everyday terminal usage.
+- **Manual CLI subcommands**: concise human-readable commands for everyday terminal usage, including a sync preview.
 
 ### Explicit Non-Goals (v0.1)
 - **Never mutating Skills Manager's central state**: `skills-companion` never writes to `~/.skills-manager/` skill files or settings, nor to any global agent directory (`~/.codex/skills`, `~/.claude/skills`, etc.).
-- **No scripting or automation interface**: machine-readable output (`--json`), `--dry-run`, CI automation contracts, and custom exit-code tables are out of scope for v0.1.
+- **No scripting or automation interface**: machine-readable output (`--json`), CI automation contracts, and custom exit-code tables are out of scope for v0.1.
 - **No skill installation or marketplace browsing**: installing skills from Git, `skills.sh`, or `.zip` remains Skills Manager's responsibility.
 - **No per-skill × per-agent matrix**: enabled project skills apply uniformly across all active project agents.
 - **No `skills-disabled` staging directory**: disabling a skill removes its managed symlinks and deletes `.agents/skills/<skill>` (guarded against data loss).
@@ -230,7 +230,7 @@ The TUI stages project changes in memory and previews the requested settings. Un
 | `skc list [--enabled \| --global \| --drifted \| --preset <NAME> \| --tag <TAG>]` | List library skills with project & global status |
 | `skc enable <SKILL>...` | Enable skill(s) in `.skills-companion.toml` per effective-set rules, copy to `.agents/skills/`, and symlink to active non-canonical agents |
 | `skc disable <SKILL>...` | Disable skill(s) in `.skills-companion.toml`, unlink managed symlinks, and delete `.agents/skills/<skill>` (guarded unless `--force`) |
-| `skc sync [--update]` | Materialize missing enabled skills, repair `NeedRepair` states/symlinks, and clean up stale deployments when all enabled presets resolve. Leaves `Outdated` skills untouched unless `--update` is passed |
+| `skc sync [--update] [--dry-run]` | Materialize missing enabled skills, repair deployments and symlinks, and clean up stale deployments when all enabled presets resolve. `--update` includes library content updates. `--dry-run` previews the plan without writing project files or taking the project lock. |
 | `skc preset list` | List Skills Manager presets, project enabled state, and active/overridden member counts |
 | `skc preset enable <PRESET>...` | Enable preset(s) in `.skills-companion.toml` and deploy non-overridden member skills |
 | `skc preset disable <PRESET>...` | Disable preset(s) in `.skills-companion.toml`, prune obsolete overrides when safe, and remove skills no longer enabled |
@@ -240,6 +240,11 @@ The TUI stages project changes in memory and previews the requested settings. Un
 | `skc agents reset` | Clear `[agents] disabled` and restore symlinks for all Skills Manager-enabled non-canonical agents |
 | `skc gitignore [--remove]` | Populate/update (or `--remove`) the marker-fenced managed block in `.gitignore` |
 | `skc init` | Create a minimal `.skills-companion.toml` |
+
+Sync previews show planned changes, warnings, and preflight blockers. A hard
+blocker always produces a nonzero exit status. A confirmable blocker produces a
+nonzero exit status unless `--force` is present, and stays visible either way.
+An actual sync checks again under the project lock before writing.
 
 ---
 

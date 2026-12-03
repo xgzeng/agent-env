@@ -15,6 +15,108 @@ use skills_companion::skills_manager::{AgentInfo, Catalog};
 use skills_companion::tui::app::{AppState, ModalState};
 
 #[test]
+fn sync_dry_run_previews_changes_without_writing() {
+    let ws = common::TestWorkspace::new();
+    let catalog = Catalog {
+        agents: ws.default_agents(),
+        skills: vec![ws.add_central_skill("review", "# Central\n", &[])],
+        presets: vec![],
+    };
+    ws.write_catalog_cli(&catalog);
+
+    let empty = ws.run_cli(&["sync", "--dry-run"]);
+    assert!(empty.status.success());
+    assert!(String::from_utf8_lossy(&empty.stdout).contains("No changes planned."));
+    assert_eq!(fs::read_dir(&ws.project).unwrap().count(), 0);
+
+    let manifest = b"[skills]\nenabled = [\"review\"]\n";
+    let manifest_path = Manifest::path_in(&ws.project);
+    fs::write(&manifest_path, manifest).unwrap();
+    let preview = ws.run_cli(&["sync", "--dry-run"]);
+    assert!(preview.status.success());
+    let stdout = String::from_utf8_lossy(&preview.stdout);
+    assert!(stdout.contains("Deploy: review"));
+    assert!(stdout.contains("Create symlink: .codex/skills/review"));
+    assert!(stdout.contains("Refresh managed .gitignore"));
+    assert_eq!(fs::read_dir(&ws.project).unwrap().count(), 1);
+    assert_eq!(fs::read(&manifest_path).unwrap(), manifest);
+
+    assert!(ws.run_cli(&["sync"]).status.success());
+    let local = ws.project.join(".agents/skills/review/SKILL.md");
+    let link = ws.project.join(".codex/skills/review");
+    let lock = ws.project.join(".agents/.skills-companion.lock");
+    let ledger = StateLedger::path_in(&ws.project);
+    let gitignore = ws.project.join(".gitignore");
+    let before_ledger = fs::read(&ledger).unwrap();
+    let before_gitignore = fs::read(&gitignore).unwrap();
+    fs::write(&local, "# Edited locally\n").unwrap();
+    fs::remove_file(&link).unwrap();
+    fs::remove_file(&lock).unwrap();
+
+    let repair = ws.run_cli(&["sync", "--dry-run"]);
+    assert!(repair.status.success());
+    let stdout = String::from_utf8_lossy(&repair.stdout);
+    assert!(stdout.contains("Reconcile symlinks: review"));
+    assert!(stdout.contains("Create symlink: .codex/skills/review"));
+
+    let update = ws.run_cli(&["sync", "--dry-run", "--update"]);
+    assert!(!update.status.success());
+    assert!(String::from_utf8_lossy(&update.stdout).contains("Update: review"));
+    assert!(String::from_utf8_lossy(&update.stderr).contains("requires --force"));
+
+    let forced = ws.run_cli(&["sync", "--dry-run", "--update", "--force"]);
+    assert!(forced.status.success());
+    assert!(String::from_utf8_lossy(&forced.stdout).contains("Destructive changes"));
+    assert_eq!(fs::read(&local).unwrap(), b"# Edited locally\n");
+    assert_eq!(fs::read(&ledger).unwrap(), before_ledger);
+    assert_eq!(fs::read(&gitignore).unwrap(), before_gitignore);
+    assert_eq!(fs::read(&manifest_path).unwrap(), manifest);
+    assert!(!link.is_symlink());
+    assert!(!lock.exists());
+
+    // Simulate removing a skill from the manifest in Git, then preview cleanup.
+    fs::write(&local, "# Central\n").unwrap();
+    fs::write(&manifest_path, "[skills]\nenabled = []\n").unwrap();
+    let stale = ws.run_cli(&["sync", "--dry-run"]);
+    assert!(stale.status.success());
+    let stdout = String::from_utf8_lossy(&stale.stdout);
+    assert!(stdout.contains("Remove stale copy: review"));
+    assert!(stdout.contains("Remove symlink if managed: .claude/skills/review"));
+    assert!(local.is_file());
+    assert!(ws.project.join(".claude/skills/review").is_symlink());
+    assert_eq!(fs::read(&ledger).unwrap(), before_ledger);
+    assert_eq!(fs::read(&gitignore).unwrap(), before_gitignore);
+    assert!(!lock.exists());
+}
+
+#[test]
+fn sync_dry_run_reports_hard_blockers_even_with_force() {
+    let ws = common::TestWorkspace::new();
+    let catalog = Catalog {
+        agents: ws.default_agents(),
+        skills: vec![ws.add_central_skill("review", "# Central\n", &[])],
+        presets: vec![],
+    };
+    ws.write_catalog_cli(&catalog);
+    let external = TempDir::new().unwrap();
+    symlink(external.path(), ws.project.join(".codex")).unwrap();
+    fs::write(
+        Manifest::path_in(&ws.project),
+        "[skills]\nenabled = [\"review\"]\n",
+    )
+    .unwrap();
+
+    let preview = ws.run_cli(&["sync", "--dry-run", "--force"]);
+    assert!(!preview.status.success());
+    let stderr = String::from_utf8_lossy(&preview.stderr);
+    assert!(stderr.contains("hard blocker"), "{stderr}");
+    assert!(!stderr.contains("--force"), "{stderr}");
+    assert!(!ws.project.join(".agents").exists());
+    assert!(!ws.project.join(".gitignore").exists());
+    assert_eq!(fs::read_dir(external.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn acceptance_2_missing_preset_safeguards() {
     let ws = common::TestWorkspace::new();
     common::init_git_repo(&ws.project);

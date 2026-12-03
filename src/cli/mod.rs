@@ -9,7 +9,7 @@ use anyhow::anyhow;
 use clap::{Parser, Subcommand};
 
 use crate::config::{Manifest, resolve_project_root};
-use crate::engine::{CommitOutcome, MutationIntent, evaluate_project, run_mutation};
+use crate::engine::{CommitOutcome, MutationIntent, evaluate_project, plan_mutation, run_mutation};
 use crate::ledger::StateLedger;
 use crate::skills_manager::load_catalog;
 use crate::tui;
@@ -77,9 +77,12 @@ pub enum Command {
 
     /// Materialize missing enabled skills, repair links, and clean stale deployments.
     Sync {
-        /// Also update Outdated skills from the central library.
+        /// Also refresh skill content from the central library.
         #[arg(long)]
         update: bool,
+        /// Preview the sync plan and blockers without writing project files.
+        #[arg(long)]
+        dry_run: bool,
     },
 
     /// Inspect or toggle Skills Manager presets for this project.
@@ -209,9 +212,34 @@ pub fn run() -> anyhow::Result<()> {
         Command::Disable { skills } => {
             exec_and_print(&project_root, &catalog, MutationIntent::DisableSkills(skills), cli.force, false)
         }
-        Command::Sync { update } => {
-            exec_and_print(&project_root, &catalog, MutationIntent::Sync { update }, cli.force, false)
+        Command::Sync {
+            update,
+            dry_run: true,
+        } => {
+            let plan = plan_mutation(&project_root, &catalog, &MutationIntent::Sync { update })?;
+            print!("{}", render::format_sync_preview(&plan));
+
+            if !plan.hard_blockers.is_empty() {
+                return Err(anyhow!(
+                    "{}",
+                    render::format_hard_blockers(&plan.hard_blockers)
+                ));
+            }
+            if !cli.force && !plan.confirmable_blockers.is_empty() {
+                return Err(anyhow!("Applying this plan requires --force."));
+            }
+            Ok(())
         }
+        Command::Sync {
+            update,
+            dry_run: false,
+        } => exec_and_print(
+            &project_root,
+            &catalog,
+            MutationIntent::Sync { update },
+            cli.force,
+            false,
+        ),
         Command::Preset {
             action: PresetCommand::Enable { presets },
         } => exec_and_print(
