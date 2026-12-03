@@ -265,6 +265,7 @@ fn acceptance_9_unconditional_missing_source_blocker() {
         "skill-a".into(),
         "missing-b".into(),
     ]));
+    app.save_pending();
     assert!(matches!(app.modal, ModalState::HardError { .. }));
     assert!(!Manifest::path_in(&ws.project).exists());
 }
@@ -335,6 +336,7 @@ fn acceptance_11_all_or_nothing_preflight_and_tui_cancel() {
     // TUI dialog cancel leaves zero writes
     let mut app = AppState::new_with_protected(&ws.project, catalog, None, vec![]).unwrap();
     app.begin_mutation(MutationIntent::EnablePresets(vec!["P".into()]));
+    app.save_pending();
     assert!(matches!(app.modal, ModalState::Confirm { .. }));
     app.cancel_modal();
     assert!(!Manifest::path_in(&ws.project).exists());

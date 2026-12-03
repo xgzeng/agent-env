@@ -61,6 +61,14 @@ We evaluated four integration strategies against upstream `xingkongliang/skills-
 
 ---
 
+### 1.5 TUI Status and Save Workflow
+
+The `Status` panel sits between the main pane and the two-row footer in both list and preview views. The renderer measures the styled paragraph at the width inside the border and allocates rows for the wrapped text. When space is limited, it preserves the main pane's eight-row minimum where possible and marks clipped status text with an ellipsis in the bottom border.
+
+The TUI keeps an ordered draft of requested settings and maintenance actions in memory. It compares the draft's effective skill set and desired symlinks with those of the saved manifest to label pending changes in the list, preview, and status panel. Drift counts and the drift filter use the saved manifest evaluated against the current filesystem. Save replays the actions against the current on-disk manifest, then plans reconciliation for the final state. One transaction runs the normal preflight, blocker confirmation, and lock-time recheck for the complete draft. The existing CLI commands still execute their single intent directly.
+
+The unsaved-changes quit dialog is centered and sized to its wrapped prompt and a single row of two actions. The dialog adds padding when space allows. Narrow terminals use shorter button labels. In a short viewport, the renderer uses the border rows for text when needed. The arrow keys cycle through the actions, starting with **Save & quit** highlighted, and `Enter` activates the highlight. `D` discards the draft and quits, and `Esc` closes the dialog. **Save & quit** uses the same save transaction and carries the quit request through any confirmation or re-confirmation. The TUI exits only after the transaction succeeds. Cancelling confirmation or encountering an error keeps the session and draft open.
+
 ## 2. Skills Manager Integration Specification
 
 ### 2.1 Discovery, CLI Path Resolution & Mandatory Pre-Flight Check
@@ -275,7 +283,7 @@ Let:
 | `Enabled (In Sync)` | `in_eff && in_lib && in_ledger && on_disk && live_hash == central_hash && deployed_hash == central_hash && links_ok` | Clean no-op on both `sync` and `sync --update` (even if `has_git` is true, since no overwrite occurs; `disable` still raises Class B `Embedded Git Repository` if `has_git`). |
 | `Enabled (NeedRepair)` | `in_eff && in_lib` AND one of:<br>1. `!on_disk` (not yet copied)<br>2. `!in_ledger && on_disk && live_hash == central_hash` (**fresh-clone adoption**)<br>3. `in_ledger && on_disk && live_hash == central_hash && deployed_hash != central_hash` (**crash-reconciled ledger repair**)<br>4. `in_ledger && on_disk && live_hash == central_hash && deployed_hash == central_hash && !links_ok` (missing/broken/obsolete symlinks) | Repaired automatically by plain `skc sync` (copies missing dir, writes/repairs `ledger.deployed[S]`, reconciles symlinks) **without `--force`**. |
 | `Conflict (Unmanaged)` | `in_eff && in_lib && !in_ledger && on_disk && live_hash != central_hash` | **Never** linked or silently claimed. Raises Class B `Unmanaged Conflict` blocker; requires TUI confirmation or `--force` to overwrite from library and record in ledger. |
-| `Enabled (Outdated)` | `in_eff && in_lib && in_ledger && on_disk && live_hash != central_hash && live_hash == deployed_hash` | Plain `skc sync` reconciles symlinks if `!links_ok` and **leaves skill files untouched**. `skc sync --update` (or TUI `u`) updates cleanly from library without edit-loss prompt (unless `has_git`, which raises Class B `Embedded Git Repository`). |
+| `Enabled (Outdated)` | `in_eff && in_lib && in_ledger && on_disk && live_hash != central_hash && live_hash == deployed_hash` | Plain `skc sync` reconciles symlinks if `!links_ok` and **leaves skill files untouched**. `skc sync --update` (or TUI `u` followed by Save) updates cleanly from library without edit-loss prompt (unless `has_git`, which raises Class B `Embedded Git Repository`). |
 | `Enabled (Modified)` | `in_eff && in_lib && in_ledger && on_disk && live_hash != central_hash && live_hash != deployed_hash` | Plain `skc sync` reconciles symlinks if `!links_ok` and **preserves local edits**. `skc sync --update`, `u`, or `disable` raises Class B `Edit-Loss` blocker (plus `Embedded Git Repository` if `has_git`). |
 | `Stale` | `!in_eff && in_ledger` (**whether `on_disk` is true OR false**) | - If `any_missing_preset`: passive `sync` **blocks stale cleanup**, warns `Missing Preset`, and preserves copy/links/ledger.<br>- If `!any_missing_preset` (or explicit `disable S`): removes managed symlinks (`recorded_links` + active dirs), deletes `.agents/skills/<S>` if `on_disk` (guarded by Class B edit-loss if `live_hash != deployed_hash && (!in_lib || live_hash != central_hash)` and Class B embedded-`.git` if `has_git`), and deletes `S` from `ledger.deployed`. If `!on_disk`, cleans up dangling symlinks and orphaned ledger entry immediately with no guard needed. |
 | `Disabled (Override)` | `!in_eff && S ∈ manifest.skills.disabled && (covered_by_enabled_preset(S) || any_missing_preset)` (once not `Stale`) | Displayed with `override off` badge. |
@@ -396,7 +404,7 @@ Markers in `<project-root>/.gitignore`:
 2. **Never** emit a blanket `/.agents/skills/` ignore rule (which would hide `Unmanaged` project-local skills), and **never** emit `/.skills-companion.toml`.
 3. **Block update / removal rules**:
    - On `skc gitignore --remove`: strip the fenced block (and any single trailing blank line introduced with it) from `.gitignore`, preserving all user lines outside the markers verbatim, and set `gitignore = false` if `.skills-companion.toml` exists.
-   - On `skc gitignore` (or TUI `i`): set `gitignore = true` if `.skills-companion.toml` exists, and update `.gitignore` as below.
+   - On `skc gitignore` (or TUI `i` followed by Save): set `gitignore = true` if `.skills-companion.toml` exists, and update `.gitignore` as below.
    - On any other mutation (`init`, `enable`, `disable`, `preset`, `agents`, `sync`, `update`): automatically update `.gitignore` whenever (`manifest.gitignore == true` or `.gitignore` already contains a managed block) and managed state or changes exist (leaving untouched empty workspaces as pure no-ops on `sync`).
    - Otherwise, when updating `.gitignore`:
      - If `managed_ignore_entries` is non-empty: replace the existing fenced block in-place (or append after a newline if absent; create `.gitignore` if missing) via atomic temp-file write + `rename`.

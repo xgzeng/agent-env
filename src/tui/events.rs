@@ -3,16 +3,16 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::engine::MutationIntent;
-use crate::tui::app::{AppState, Focus, ListItem, ModalState, ViewMode};
+use crate::tui::app::{AppState, Focus, ListItem, ModalState, QuitChoice, ViewMode};
 
 /// Processes a single keyboard event against `app`.
 pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-        app.should_quit = true;
+        app.request_quit();
         return;
     }
 
-    match &app.modal {
+    match &mut app.modal {
         ModalState::Confirm { .. } => {
             match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter | KeyCode::Char(' ') => {
@@ -43,7 +43,35 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
             }
             return;
         }
+        ModalState::QuitUnsaved { selected } => {
+            let choice = match key.code {
+                KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right => {
+                    *selected = selected.other();
+                    return;
+                }
+                KeyCode::Enter => *selected,
+                KeyCode::Char('s') | KeyCode::Char('S') => QuitChoice::Save,
+                KeyCode::Char('d') | KeyCode::Char('D') => QuitChoice::Discard,
+                KeyCode::Esc => {
+                    app.modal = ModalState::None;
+                    return;
+                }
+                _ => return,
+            };
+            match choice {
+                QuitChoice::Save => app.save_pending_and_quit(),
+                QuitChoice::Discard => app.should_quit = true,
+            }
+            return;
+        }
         ModalState::None => {}
+    }
+
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        if key.code == KeyCode::Char('s') {
+            app.save_pending();
+        }
+        return;
     }
 
     if app.search_mode {
@@ -69,14 +97,37 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
         return;
     }
 
+    match key.code {
+        KeyCode::Char('q') => app.request_quit(),
+        KeyCode::Char('?') => app.modal = ModalState::Help,
+        KeyCode::Char('s') => app.save_pending(),
+        KeyCode::Char('d') => app.discard_pending(),
+        KeyCode::Char(' ') => toggle_selected(app),
+        KeyCode::Char('u') => {
+            if app.focus == Focus::List
+                && let Some(ListItem::Skill { name, .. }) = app.selected_item().cloned()
+            {
+                app.begin_mutation(MutationIntent::UpdateSkills(vec![name]));
+            }
+        }
+        KeyCode::Char('S') => app.begin_mutation(MutationIntent::Sync { update: false }),
+        KeyCode::Char('i') => app.begin_mutation(MutationIntent::UpdateGitignore { remove: false }),
+        KeyCode::Char('r') => {
+            if let Err(e) = app.refresh_from_skills_manager() {
+                app.toast = Some(format!("Refresh failed: {e}"));
+            }
+        }
+        _ => handle_navigation(app, key),
+    }
+}
+
+fn handle_navigation(app: &mut AppState, key: KeyEvent) {
     if app.view_mode == ViewMode::Preview {
         match key.code {
             KeyCode::Esc => {
                 app.view_mode = ViewMode::List;
                 app.preview_scroll = 0;
             }
-            KeyCode::Char('q') => app.should_quit = true,
-            KeyCode::Char('?') => app.modal = ModalState::Help,
             KeyCode::Char('j') | KeyCode::Down => {
                 app.preview_scroll = app.preview_scroll.saturating_add(1);
             }
@@ -92,29 +143,12 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
             KeyCode::Char('g') => {
                 app.preview_scroll = 0;
             }
-            KeyCode::Char(' ') => toggle_selected(app),
-            KeyCode::Char('u') => {
-                if let Some(ListItem::Skill { name, .. }) = app.selected_item().cloned() {
-                    app.begin_mutation(MutationIntent::UpdateSkills(vec![name]));
-                }
-            }
-            KeyCode::Char('S') => app.begin_mutation(MutationIntent::Sync { update: false }),
-            KeyCode::Char('i') => {
-                app.begin_mutation(MutationIntent::UpdateGitignore { remove: false });
-            }
-            KeyCode::Char('r') => {
-                if let Err(e) = app.refresh_from_skills_manager() {
-                    app.toast = Some(format!("Refresh failed: {e}"));
-                }
-            }
             _ => {}
         }
         return;
     }
 
     match key.code {
-        KeyCode::Char('q') => app.should_quit = true,
-        KeyCode::Char('?') => app.modal = ModalState::Help,
         KeyCode::Char('a') => {
             app.focus = match app.focus {
                 Focus::List => Focus::AgentsStrip,
@@ -165,19 +199,6 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
             if has_preview_target {
                 app.preview_scroll = 0;
                 app.view_mode = ViewMode::Preview;
-            }
-        }
-        KeyCode::Char(' ') => toggle_selected(app),
-        KeyCode::Char('u') => {
-            if let Some(ListItem::Skill { name, .. }) = app.selected_item().cloned() {
-                app.begin_mutation(MutationIntent::UpdateSkills(vec![name]));
-            }
-        }
-        KeyCode::Char('S') => app.begin_mutation(MutationIntent::Sync { update: false }),
-        KeyCode::Char('i') => app.begin_mutation(MutationIntent::UpdateGitignore { remove: false }),
-        KeyCode::Char('r') => {
-            if let Err(e) = app.refresh_from_skills_manager() {
-                app.toast = Some(format!("Refresh failed: {e}"));
             }
         }
         _ => {}

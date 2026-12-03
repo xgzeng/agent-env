@@ -28,6 +28,23 @@ pub enum ViewMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PendingSkillChange {
+    Enable,
+    Disable,
+    Links,
+}
+
+impl PendingSkillChange {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Enable => "Pending enable",
+            Self::Disable => "Pending disable",
+            Self::Links => "Pending link changes",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusFilter {
     All,
     ProjectEnabled,
@@ -101,16 +118,42 @@ impl ListItem {
 pub enum ModalState {
     None,
     Confirm {
-        intent: MutationIntent,
         plan: Box<PlannedMutation>,
         blockers: Vec<ConfirmableBlocker>,
         revised: bool,
+        after_save: AfterSave,
     },
     HardError {
         title: String,
         blockers: Vec<HardBlocker>,
     },
     Help,
+    QuitUnsaved {
+        selected: QuitChoice,
+    },
+}
+
+/// The action highlighted in the unsaved-changes dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitChoice {
+    Save,
+    Discard,
+}
+
+impl QuitChoice {
+    pub(super) fn other(self) -> Self {
+        match self {
+            Self::Save => Self::Discard,
+            Self::Discard => Self::Save,
+        }
+    }
+}
+
+/// What to do after the draft has been saved successfully.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterSave {
+    KeepEditing,
+    Quit,
 }
 
 pub struct AppState {
@@ -134,6 +177,8 @@ pub struct AppState {
     pub modal: ModalState,
     pub toast: Option<String>,
     pub should_quit: bool,
+    pending: Vec<MutationIntent>,
+    saved_state: Option<ProjectState>,
     matcher: Matcher,
 }
 
@@ -183,6 +228,8 @@ impl AppState {
             modal: ModalState::None,
             toast: None,
             should_quit: false,
+            pending: Vec::new(),
+            saved_state: None,
             matcher: Matcher::new(MatcherConfig::DEFAULT),
         };
         app.rebuild_filtered_items();
@@ -191,15 +238,32 @@ impl AppState {
 
     /// Re-evaluates manifest, ledger, and filesystem state without spawning Skills Manager CLI.
     pub fn refresh_local(&mut self) -> Result<(), AppError> {
-        self.manifest = Manifest::load(&self.project_root)?;
+        if self.has_pending_changes() {
+            let plan = self.plan_draft(MutationIntent::Batch(self.pending.clone()))?;
+            self.saved_state = Some(plan.initial_state);
+            self.update_view(plan.target_manifest, plan.target_state);
+            return Ok(());
+        }
+        self.load_saved_view()
+    }
+
+    fn load_saved_view(&mut self) -> Result<(), AppError> {
+        let manifest = Manifest::load(&self.project_root)?;
         let ledger = StateLedger::load(&self.project_root)?;
-        self.state = evaluate_project(&self.project_root, &self.catalog, &self.manifest, &ledger)?;
+        let state = evaluate_project(&self.project_root, &self.catalog, &manifest, &ledger)?;
+        self.saved_state = None;
+        self.update_view(manifest, state);
+        Ok(())
+    }
+
+    fn update_view(&mut self, manifest: Manifest, state: ProjectState) {
+        self.manifest = manifest;
+        self.state = state;
         if !self.state.agents.is_empty() && self.agent_cursor >= self.state.agents.len() {
             self.agent_cursor = self.state.agents.len() - 1;
         }
         self.cached_skill_doc = None;
         self.rebuild_filtered_items();
-        Ok(())
     }
 
     /// Refreshes catalog sequentially from `skills-manager-cli` and re-evaluates local state.
@@ -238,7 +302,7 @@ impl AppState {
             let status_ok = match self.status_filter {
                 StatusFilter::All => true,
                 StatusFilter::ProjectEnabled => skill.status.is_effectively_enabled(),
-                StatusFilter::DriftedOrNeedRepair => skill.status.is_drifted_or_repair(),
+                StatusFilter::DriftedOrNeedRepair => self.skill_is_drifted(name),
                 StatusFilter::Global => skill.is_global,
                 StatusFilter::Available => matches!(
                     skill.status,
@@ -515,20 +579,115 @@ impl AppState {
         self.cached_skill_doc = Some((name.clone(), doc));
     }
 
-    /// Runs Phase 1 planning for `intent`, opening a modal on blockers or committing immediately.
-    pub fn begin_mutation(&mut self, intent: MutationIntent) {
-        let mut hook = FaultHook::None;
-        self.begin_mutation_with_hook(intent, &mut hook);
+    /// Reports whether the current session has unsaved actions.
+    pub fn has_pending_changes(&self) -> bool {
+        !self.pending.is_empty()
     }
 
-    #[doc(hidden)]
-    pub fn begin_mutation_with_hook(&mut self, intent: MutationIntent, hook: &mut FaultHook) {
-        let plan = match plan_mutation_with_protected(
+    pub(super) fn pending_skill_change(&self, name: &str) -> Option<PendingSkillChange> {
+        let saved = self.saved_state.as_ref()?;
+        match (
+            saved.effective_enabled.contains(name),
+            self.state.effective_enabled.contains(name),
+        ) {
+            (false, true) => Some(PendingSkillChange::Enable),
+            (true, false) => Some(PendingSkillChange::Disable),
+            (true, true) => {
+                let saved_links = &saved.skills.get(name)?.desired_links;
+                let draft_links = &self.state.skills.get(name)?.desired_links;
+                (saved_links != draft_links).then_some(PendingSkillChange::Links)
+            }
+            (false, false) => None,
+        }
+    }
+
+    pub(super) fn skill_is_drifted(&self, name: &str) -> bool {
+        self.saved_state
+            .as_ref()
+            .unwrap_or(&self.state)
+            .skills
+            .get(name)
+            .is_some_and(|skill| skill.status.is_drifted_or_repair())
+    }
+
+    fn plan_draft(&self, intent: MutationIntent) -> Result<PlannedMutation, AppError> {
+        plan_mutation_with_protected(
             &self.project_root,
             &self.catalog,
             &intent,
             &self.protected_paths,
-        ) {
+        )
+    }
+
+    /// Previews an action in memory until the user saves the draft.
+    pub fn begin_mutation(&mut self, intent: MutationIntent) {
+        let mut pending = self.pending.clone();
+        pending.push(intent);
+        match self.plan_draft(MutationIntent::Batch(pending.clone())) {
+            Ok(plan) => {
+                let maintenance_requested = pending.iter().any(|intent| {
+                    matches!(
+                        intent,
+                        MutationIntent::Sync { .. }
+                            | MutationIntent::UpdateSkills(_)
+                            | MutationIntent::UpdateGitignore { .. }
+                    )
+                });
+                if plan.manifest_changed || maintenance_requested || !plan.hard_blockers.is_empty()
+                {
+                    self.pending = pending;
+                    self.saved_state = Some(plan.initial_state);
+                } else {
+                    self.pending.clear();
+                    self.saved_state = None;
+                }
+                self.update_view(plan.target_manifest, plan.target_state);
+                self.toast = None;
+            }
+            Err(e) => self.toast = Some(format!("Could not stage change: {e}")),
+        }
+    }
+
+    /// Discards queued actions and reloads the saved settings.
+    pub fn discard_pending(&mut self) {
+        if self.has_pending_changes() {
+            match self.load_saved_view() {
+                Ok(()) => {
+                    self.pending.clear();
+                    self.toast = Some("Discarded unsaved changes".to_string());
+                }
+                Err(e) => self.toast = Some(format!("Could not reload saved settings: {e}")),
+            }
+        }
+    }
+
+    /// Quits immediately when clean or prompts before discarding a draft.
+    pub fn request_quit(&mut self) {
+        if self.has_pending_changes() {
+            self.modal = ModalState::QuitUnsaved {
+                selected: QuitChoice::Save,
+            };
+        } else {
+            self.should_quit = true;
+        }
+    }
+
+    /// Preflights the complete draft and saves it as a single transaction.
+    pub fn save_pending(&mut self) {
+        self.save_draft(AfterSave::KeepEditing);
+    }
+
+    pub(super) fn save_pending_and_quit(&mut self) {
+        self.modal = ModalState::None;
+        self.save_draft(AfterSave::Quit);
+    }
+
+    fn save_draft(&mut self, after_save: AfterSave) {
+        if !self.has_pending_changes() {
+            self.toast = Some("No unsaved changes".to_string());
+            return;
+        }
+        let plan = match self.plan_draft(MutationIntent::Batch(self.pending.clone())) {
             Ok(p) => p,
             Err(e) => {
                 self.toast = Some(format!("Error: {e}"));
@@ -547,15 +706,15 @@ impl AppState {
         if !plan.confirmable_blockers.is_empty() {
             let blockers = plan.confirmable_blockers.clone();
             self.modal = ModalState::Confirm {
-                intent,
                 plan: Box::new(plan),
                 blockers,
                 revised: false,
+                after_save,
             };
             return;
         }
 
-        self.execute_commit(intent, &plan, None, hook);
+        self.execute_commit(&plan, None, &mut FaultHook::None, after_save);
     }
 
     /// Confirms the active [`ModalState::Confirm`] dialog and runs Phase 3 under lock.
@@ -567,9 +726,9 @@ impl AppState {
     #[doc(hidden)]
     pub fn confirm_modal_with_hook(&mut self, hook: &mut FaultHook) {
         let ModalState::Confirm {
-            intent,
             plan,
             blockers,
+            after_save,
             ..
         } = std::mem::replace(&mut self.modal, ModalState::None)
         else {
@@ -577,7 +736,7 @@ impl AppState {
         };
 
         let confirmed: HashSet<ConfirmableBlocker> = blockers.into_iter().collect();
-        self.execute_commit(intent, &plan, Some(&confirmed), hook);
+        self.execute_commit(&plan, Some(&confirmed), hook, after_save);
     }
 
     /// Cancels an active confirmation/error/help modal with zero disk writes.
@@ -588,10 +747,10 @@ impl AppState {
 
     fn execute_commit(
         &mut self,
-        intent: MutationIntent,
         plan: &PlannedMutation,
         confirmed: Option<&HashSet<ConfirmableBlocker>>,
         hook: &mut FaultHook,
+        after_save: AfterSave,
     ) {
         match commit_mutation_with_hook(
             &self.project_root,
@@ -603,6 +762,11 @@ impl AppState {
             hook,
         ) {
             Ok(CommitOutcome::Applied(summary)) => {
+                self.pending.clear();
+                if after_save == AfterSave::Quit {
+                    self.should_quit = true;
+                    return;
+                }
                 if let Err(e) = self.refresh_local() {
                     self.toast = Some(format!("Applied, but refresh failed: {e}"));
                     return;
@@ -644,10 +808,10 @@ impl AppState {
                 revised,
             }) => {
                 self.modal = ModalState::Confirm {
-                    intent,
                     plan: new_plan,
                     blockers: new_blockers,
                     revised,
+                    after_save,
                 };
                 if revised {
                     self.toast = Some(

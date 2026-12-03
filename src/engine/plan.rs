@@ -5,7 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::config::{self, Manifest};
-use crate::engine::state::{EvaluatedSkill, ProjectState, RepairReason, SkillStatus, evaluate_project};
+use crate::engine::state::{
+    EvaluatedSkill, ProjectState, RepairReason, SkillStatus, evaluate_project,
+};
 use crate::error::{AppError, ConfirmableBlocker, HardBlocker};
 use crate::fs_ops::{
     canonicalize_project_root, check_containment, is_managed_symlink, validate_relative_path,
@@ -24,12 +26,18 @@ pub enum MutationIntent {
     DisableSkills(Vec<String>),
     EnablePresets(Vec<String>),
     DisablePresets(Vec<String>),
-    Sync { update: bool },
+    Sync {
+        update: bool,
+    },
     UpdateSkills(Vec<String>),
     DisableAgents(Vec<String>),
     EnableAgents(Vec<String>),
     ResetAgents,
-    UpdateGitignore { remove: bool },
+    UpdateGitignore {
+        remove: bool,
+    },
+    /// Applies staged actions in order, then reconciles their final state in one transaction.
+    Batch(Vec<MutationIntent>),
 }
 
 /// Concrete per-skill operation to execute in Phase 3c.
@@ -80,6 +88,7 @@ pub struct PlannedMutation {
     pub toml_snapshot: Option<[u8; 32]>,
     pub ledger_snapshot: Option<[u8; 32]>,
     pub initial_manifest: Manifest,
+    pub initial_state: ProjectState,
     pub target_manifest: Manifest,
     pub manifest_changed: bool,
     pub target_state: ProjectState,
@@ -155,138 +164,26 @@ pub fn plan_mutation_with_protected(
     let initial_state = evaluate_project(project_root, catalog, &initial_manifest, &ledger)?;
 
     let mut target_manifest = initial_manifest.clone();
-    let mut explicit_disable_targets: BTreeSet<String> = BTreeSet::new();
-
-    match intent {
-        MutationIntent::Init => {}
-        MutationIntent::EnableSkills(names) => {
-            for name in names {
-                if let Err(hb) = validate_skill_name(name) {
-                    hard_blockers.push(hb);
-                    continue;
-                }
-                if catalog.find_skill(name).is_none() {
-                    hard_blockers.push(HardBlocker::MissingSkill { name: name.clone() });
-                    continue;
-                }
-                if !initial_state.effective_enabled.contains(name) {
-                    target_manifest.skills.disabled.retain(|s| s != name);
-                    if !initial_state.covered_by_enabled_preset(name)
-                        && !target_manifest.skills.enabled.contains(name)
-                    {
-                        target_manifest.skills.enabled.push(name.clone());
-                    }
-                }
-            }
-        }
-        MutationIntent::DisableSkills(names) => {
-            for name in names {
-                if let Err(hb) = validate_skill_name(name) {
-                    hard_blockers.push(hb);
-                    continue;
-                }
-                explicit_disable_targets.insert(name.clone());
-
-                let in_eff = initial_state.effective_enabled.contains(name);
-                let in_ledger = ledger.deployed.contains_key(name);
-                let covered = initial_state.covered_by_enabled_preset(name);
-                let any_missing = initial_state.any_missing_preset;
-
-                if in_eff || (in_ledger && any_missing) {
-                    target_manifest.skills.enabled.retain(|s| s != name);
-                    if (covered || any_missing) && !target_manifest.skills.disabled.contains(name)
-                    {
-                        target_manifest.skills.disabled.push(name.clone());
-                    }
-                } else {
-                    // Branch B: prune override only when safe (!any_missing && !covered).
-                    if !any_missing && !covered {
-                        target_manifest.skills.disabled.retain(|s| s != name);
-                    }
-                }
-            }
-        }
-        MutationIntent::EnablePresets(names) => {
-            for preset_name in names {
-                if catalog.find_preset(preset_name).is_none() {
-                    hard_blockers.push(HardBlocker::MissingPreset {
-                        name: preset_name.clone(),
-                    });
-                    continue;
-                }
-                if !target_manifest.presets.enabled.contains(preset_name) {
-                    target_manifest.presets.enabled.push(preset_name.clone());
-                }
-            }
-        }
-        MutationIntent::DisablePresets(names) => {
-            let remove_set: HashSet<&str> = names.iter().map(String::as_str).collect();
-            target_manifest
-                .presets
-                .enabled
-                .retain(|p| !remove_set.contains(p.as_str()));
-
-            // Recompute missing-preset safeguard on remaining enabled presets before pruning overrides.
-            let remaining_missing = target_manifest
-                .presets
-                .enabled
-                .iter()
-                .any(|p| catalog.find_preset(p).is_none());
-
-            if !remaining_missing {
-                let mut remaining_covered = BTreeSet::new();
-                for preset_name in &target_manifest.presets.enabled {
-                    if let Some(members) = initial_state.preset_members.get(preset_name) {
-                        remaining_covered.extend(members.iter().cloned());
-                    }
-                }
-                target_manifest
-                    .skills
-                    .disabled
-                    .retain(|s| remaining_covered.contains(s));
-            }
-        }
-        MutationIntent::Sync { .. } | MutationIntent::UpdateSkills(_) => {
-            if let MutationIntent::UpdateSkills(names) = intent {
-                for name in names {
-                    if let Err(hb) = validate_skill_name(name) {
-                        hard_blockers.push(hb);
-                    }
-                }
-            }
-        }
-        MutationIntent::DisableAgents(keys) => {
-            for key in keys {
-                ensure_agent_eligible(catalog, key)?;
-                if !target_manifest.agents.disabled.contains(key) {
-                    target_manifest.agents.disabled.push(key.clone());
-                }
-            }
-        }
-        MutationIntent::EnableAgents(keys) => {
-            for key in keys {
-                ensure_agent_eligible(catalog, key)?;
-                target_manifest.agents.disabled.retain(|k| k != key);
-            }
-        }
-        MutationIntent::ResetAgents => {
-            target_manifest.agents.disabled.clear();
-        }
-        MutationIntent::UpdateGitignore { remove } => {
-            if toml_path.exists() {
-                target_manifest.gitignore = !*remove;
-            }
-        }
-    }
+    let manifest_exists = toml_snapshot.is_some();
+    let mut options = MutationOptions::default();
+    apply_intent(
+        intent,
+        &mut target_manifest,
+        &IntentContext {
+            catalog,
+            ledger: &ledger,
+            initial_state: &initial_state,
+            manifest_exists,
+        },
+        &mut options,
+    )?;
+    hard_blockers.append(&mut options.hard_blockers);
 
     let mut normalized_initial = initial_manifest.clone();
     normalized_initial.normalize();
     target_manifest.normalize();
-
-    let manifest_changed = match intent {
-        MutationIntent::Init => !toml_path.exists() || normalized_initial != target_manifest,
-        _ => normalized_initial != target_manifest,
-    };
+    let manifest_changed =
+        normalized_initial != target_manifest || (options.init && !manifest_exists);
 
     let target_state = evaluate_project(project_root, catalog, &target_manifest, &ledger)?;
 
@@ -319,12 +216,6 @@ pub fn plan_mutation_with_protected(
             missing_list.join(", ")
         ));
     }
-
-    let update_set: HashSet<&str> = match intent {
-        MutationIntent::UpdateSkills(names) => names.iter().map(String::as_str).collect(),
-        _ => HashSet::new(),
-    };
-    let update_all = matches!(intent, MutationIntent::Sync { update: true });
 
     let mut skill_ops = Vec::new();
     let all_eligible_dirs: BTreeSet<String> = target_state
@@ -420,7 +311,7 @@ pub fn plan_mutation_with_protected(
                 });
             }
             SkillStatus::EnabledOutdated | SkillStatus::EnabledModified => {
-                let should_update = update_all || update_set.contains(name.as_str());
+                let should_update = options.update_all || options.update_skills.contains(name);
                 let links_need_sync = !skill.missing_links.is_empty()
                     || !skill.foreign_links.is_empty()
                     || !skill.obsolete_links.is_empty()
@@ -482,19 +373,22 @@ pub fn plan_mutation_with_protected(
                 }
             }
             SkillStatus::Stale { on_disk } => {
-                let explicit_disable = explicit_disable_targets.contains(name);
+                let explicit_disable = options.explicit_disable_targets.contains(name);
                 if target_state.any_missing_preset && !explicit_disable {
                     warnings.push(format!(
                         "Deferred stale cleanup for '{name}' because enabled preset(s) are missing from catalog"
                     ));
                 } else {
-                    if let Err(hb) = check_containment(&canonical_dest, &canonical_root, protected) {
+                    if let Err(hb) = check_containment(&canonical_dest, &canonical_root, protected)
+                    {
                         hard_blockers.push(hb);
                     }
                     let mut links_to_unlink = skill.recorded_links.clone();
                     for dir in &target_state.active_target_dirs {
                         let rel = format!("{dir}/{name}");
-                        if let Err(hb) = check_containment(&project_root.join(&rel), &canonical_root, protected) {
+                        if let Err(hb) =
+                            check_containment(&project_root.join(&rel), &canonical_root, protected)
+                        {
                             hard_blockers.push(hb);
                         }
                         links_to_unlink.insert(rel);
@@ -543,7 +437,7 @@ pub fn plan_mutation_with_protected(
     }
 
     // Disable Branch B dangling managed symlink cleanup for explicitly disabled skills not in ledger.
-    for name in &explicit_disable_targets {
+    for name in &options.explicit_disable_targets {
         if !ledger.deployed.contains_key(name)
             && !target_state.effective_enabled.contains(name)
             && validate_skill_name(name).is_ok()
@@ -581,14 +475,13 @@ pub fn plan_mutation_with_protected(
         || manifest_changed
         || !skill_ops.is_empty();
 
-    let gitignore_plan = match intent {
-        MutationIntent::UpdateGitignore { remove: true } => GitignorePlan::Remove,
-        MutationIntent::UpdateGitignore { remove: false } => GitignorePlan::Sync,
-        _ if (target_manifest.gitignore || has_managed_block) && has_managed_state => {
+    let gitignore_plan = options.gitignore.unwrap_or({
+        if (target_manifest.gitignore || has_managed_block) && has_managed_state {
             GitignorePlan::Sync
+        } else {
+            GitignorePlan::None
         }
-        _ => GitignorePlan::None,
-    };
+    });
 
     dedup_preserve_order(&mut hard_blockers);
     dedup_preserve_order(&mut confirmable_blockers);
@@ -598,6 +491,7 @@ pub fn plan_mutation_with_protected(
         toml_snapshot,
         ledger_snapshot,
         initial_manifest,
+        initial_state,
         target_manifest,
         manifest_changed,
         target_state,
@@ -607,6 +501,184 @@ pub fn plan_mutation_with_protected(
         confirmable_blockers,
         warnings,
     })
+}
+
+#[derive(Default)]
+struct MutationOptions {
+    init: bool,
+    explicit_disable_targets: BTreeSet<String>,
+    update_all: bool,
+    update_skills: HashSet<String>,
+    gitignore: Option<GitignorePlan>,
+    hard_blockers: Vec<HardBlocker>,
+}
+
+struct IntentContext<'a> {
+    catalog: &'a Catalog,
+    ledger: &'a StateLedger,
+    initial_state: &'a ProjectState,
+    manifest_exists: bool,
+}
+
+fn apply_intent(
+    intent: &MutationIntent,
+    target_manifest: &mut Manifest,
+    context: &IntentContext<'_>,
+    options: &mut MutationOptions,
+) -> Result<(), AppError> {
+    let covered_by_preset = |manifest: &Manifest, name: &str| {
+        manifest.presets.enabled.iter().any(|preset| {
+            context.catalog.find_preset(preset).is_some()
+                && context
+                    .initial_state
+                    .preset_members
+                    .get(preset)
+                    .is_some_and(|members| members.contains(name))
+        })
+    };
+    let enabled = |manifest: &Manifest, name: &String, covered: bool| {
+        (covered || manifest.skills.enabled.contains(name))
+            && !manifest.skills.disabled.contains(name)
+    };
+
+    match intent {
+        MutationIntent::Init => options.init = true,
+        MutationIntent::EnableSkills(names) => {
+            for name in names {
+                if let Err(hb) = validate_skill_name(name) {
+                    options.hard_blockers.push(hb);
+                    continue;
+                }
+                if context.catalog.find_skill(name).is_none() {
+                    options
+                        .hard_blockers
+                        .push(HardBlocker::MissingSkill { name: name.clone() });
+                    continue;
+                }
+                options.explicit_disable_targets.remove(name);
+                let covered = covered_by_preset(target_manifest, name);
+                if !enabled(target_manifest, name, covered) {
+                    target_manifest.skills.disabled.retain(|s| s != name);
+                    if !covered && !target_manifest.skills.enabled.contains(name) {
+                        target_manifest.skills.enabled.push(name.clone());
+                    }
+                }
+            }
+        }
+        MutationIntent::DisableSkills(names) => {
+            for name in names {
+                if let Err(hb) = validate_skill_name(name) {
+                    options.hard_blockers.push(hb);
+                    continue;
+                }
+                options.explicit_disable_targets.insert(name.clone());
+
+                let covered = covered_by_preset(target_manifest, name);
+                let in_eff = enabled(target_manifest, name, covered);
+                let in_ledger = context.ledger.deployed.contains_key(name);
+                let any_missing = target_manifest
+                    .presets
+                    .enabled
+                    .iter()
+                    .any(|p| context.catalog.find_preset(p).is_none());
+
+                if in_eff || (in_ledger && any_missing) {
+                    target_manifest.skills.enabled.retain(|s| s != name);
+                    if (covered || any_missing) && !target_manifest.skills.disabled.contains(name) {
+                        target_manifest.skills.disabled.push(name.clone());
+                    }
+                } else {
+                    // Branch B: prune override only when safe (!any_missing && !covered).
+                    if !any_missing && !covered {
+                        target_manifest.skills.disabled.retain(|s| s != name);
+                    }
+                }
+            }
+        }
+        MutationIntent::EnablePresets(names) => {
+            for preset_name in names {
+                if context.catalog.find_preset(preset_name).is_none() {
+                    options.hard_blockers.push(HardBlocker::MissingPreset {
+                        name: preset_name.clone(),
+                    });
+                    continue;
+                }
+                if !target_manifest.presets.enabled.contains(preset_name) {
+                    target_manifest.presets.enabled.push(preset_name.clone());
+                }
+            }
+        }
+        MutationIntent::DisablePresets(names) => {
+            let remove_set: HashSet<&str> = names.iter().map(String::as_str).collect();
+            target_manifest
+                .presets
+                .enabled
+                .retain(|p| !remove_set.contains(p.as_str()));
+
+            // Recompute missing-preset safeguard on remaining enabled presets before pruning overrides.
+            let remaining_missing = target_manifest
+                .presets
+                .enabled
+                .iter()
+                .any(|p| context.catalog.find_preset(p).is_none());
+
+            if !remaining_missing {
+                let mut remaining_covered = BTreeSet::new();
+                for preset_name in &target_manifest.presets.enabled {
+                    if let Some(members) = context.initial_state.preset_members.get(preset_name) {
+                        remaining_covered.extend(members.iter().cloned());
+                    }
+                }
+                target_manifest
+                    .skills
+                    .disabled
+                    .retain(|s| remaining_covered.contains(s));
+            }
+        }
+        MutationIntent::Sync { update } => options.update_all |= update,
+        MutationIntent::UpdateSkills(names) => {
+            for name in names {
+                if let Err(hb) = validate_skill_name(name) {
+                    options.hard_blockers.push(hb);
+                } else {
+                    options.update_skills.insert(name.clone());
+                }
+            }
+        }
+        MutationIntent::DisableAgents(keys) => {
+            for key in keys {
+                ensure_agent_eligible(context.catalog, key)?;
+                if !target_manifest.agents.disabled.contains(key) {
+                    target_manifest.agents.disabled.push(key.clone());
+                }
+            }
+        }
+        MutationIntent::EnableAgents(keys) => {
+            for key in keys {
+                ensure_agent_eligible(context.catalog, key)?;
+                target_manifest.agents.disabled.retain(|k| k != key);
+            }
+        }
+        MutationIntent::ResetAgents => {
+            target_manifest.agents.disabled.clear();
+        }
+        MutationIntent::UpdateGitignore { remove } => {
+            options.gitignore = Some(if *remove {
+                GitignorePlan::Remove
+            } else {
+                GitignorePlan::Sync
+            });
+            if context.manifest_exists {
+                target_manifest.gitignore = !*remove;
+            }
+        }
+        MutationIntent::Batch(intents) => {
+            for intent in intents {
+                apply_intent(intent, target_manifest, context, options)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn ensure_agent_eligible(catalog: &Catalog, key: &str) -> Result<(), AppError> {

@@ -71,7 +71,7 @@ Within `<project-root>`:
    - Project agent toggles control **only** whether `skills-companion` creates symlinks in that agent's directory. The UI and CLI transparently note when an agent can still see skills via canonical `.agents/skills/` or via a directory shared with another active agent (e.g., `TRAE IDE` and `TRAE CN` sharing `.trae/skills`, which stays linked while either agent remains active).
 
 ### 4.2 Supported Team Git Workflows
-- **Manifest-Only Workflow (Default)**: With `gitignore = true` by default, `skills-companion` automatically creates and keeps the managed `.gitignore` block synced on every skill, preset, and agent change. Commit both `.skills-companion.toml` and `.gitignore`; teammates pull and run `skc sync` (or press `S` in TUI) to hydrate skills from their local Skills Manager library.
+- **Manifest-Only Workflow (Default)**: With `gitignore = true` by default, `skills-companion` automatically creates and keeps the managed `.gitignore` block synced when skill, preset, and agent changes are applied. Commit both `.skills-companion.toml` and `.gitignore`; teammates pull and run `skc sync` (or queue sync with `S` and save with `s` in the TUI) to hydrate skills from their local Skills Manager library.
 - **Vendored Workflow**: Opt out of managed ignoring via `skc gitignore --remove` (which strips the managed block and sets `gitignore = false`), then commit `.skills-companion.toml` together with `.agents/skills/` and relative symlinks. On a fresh clone, `skc sync` recognizes matching vendored copies and adopts them cleanly without conflict prompts.
 
 ---
@@ -187,21 +187,26 @@ Running `skills-companion` (or `skc`) with no subcommand opens the interactive T
 3. **Overlays & Footer**:
    - **Confirmation Dialog**: lists all confirmable warnings (local edits, unmanaged conflicts, embedded `.git`) before destructive/overwriting actions.
    - **Help Overlay (`?`)**: full keybinding reference.
-   - **Selected Item Status Line**: single-line contextual explanation above the footer detailing the status of the currently selected skill (including repair reasons, provenance, embedded `.git`, and global coexistence), preset (enabled/partial/override/drift counts or missing state), or focused agent (active/disabled and shared-directory linkage).
+   - The **Selected Item Status Line** appears in a bordered panel above the footer. It explains the status of the selected skill (including repair reasons, provenance, embedded `.git`, and global coexistence), preset (enabled/partial/override/drift counts or missing state), or focused agent (active/disabled and shared-directory linkage). Long messages wrap and the panel grows with the available terminal height.
    - **Bottom Status Bar**: context-sensitive key hints and action feedback messages.
+
+The TUI stages project changes in memory and previews the requested settings. Unsaved skill enables, disables, and symlink changes show as pending, while drift counts and filters reflect the saved project. Saving applies the draft together, with confirmation required for destructive or overwriting changes. Cancelling confirmation keeps the draft for editing. When quitting with unsaved changes, the dialog shows **Save & quit** and **Discard & quit** side by side, with the first letters underlined as shortcuts. The arrow keys move the highlight, `Enter` activates the highlighted action, and `Esc` closes the dialog.
 
 ### 7.2 Keybindings
 - **Navigation**: `j`/`k` or `↑`/`↓` (move in list / scroll in preview), `h`/`l` or `←`/`→` (Agents strip when focused), `g`/`G` (top/bottom), `J`/`K` or `PgUp`/`PgDn` (page scroll in preview)
 - **View switching**: `Enter` (switch to Preview of selected item), `Esc` (exit Preview back to List, clear search, or unfocus Agents strip)
 - **Focus**: `a` (toggle focus between main list and inline Agents strip)
 - **Search & Filter**: `/` (fuzzy search), `Esc` (clear/unfocus), `Tab` (cycle status filter), `f` (preset/tag filter)
-- **Actions**:
+- **Staged actions**
   - `Space`: toggle selected agent (in Agents strip), preset, or skill
   - `R`: reset all project-disabled agents (`[agents] disabled = []`) when Agents strip is focused
   - `u`: update / re-sync selected drifted skill from central library
   - `S`: sync / materialize all effectively enabled skills and reconcile symlinks
   - `i`: populate / update managed `.gitignore` block
-  - `r`: refresh from Skills Manager & filesystem
+- **Draft controls**
+  - Press `s` or `Ctrl+S` to save.
+  - Press `d` to discard the draft.
+  - Press `r` to refresh the catalog and filesystem view while keeping the draft.
   - `?`: toggle help · `q` / `Ctrl+C`: quit
 
 ---

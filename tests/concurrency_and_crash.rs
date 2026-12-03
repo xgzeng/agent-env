@@ -107,6 +107,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
 
     let mut app3 = AppState::new_with_protected(&ws3.project, cat3, None, vec![]).unwrap();
     app3.begin_mutation(MutationIntent::DisablePresets(vec!["P".into()]));
+    app3.save_pending();
 
     match &app3.modal {
         ModalState::Confirm {

@@ -11,18 +11,41 @@ use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Table
 
 use crate::engine::{EvaluatedSkill, RepairReason, SkillProvenance, SkillStatus};
 use crate::git::GitAwareness;
-use crate::tui::app::{AppState, Focus, ListItem, ModalState, ViewMode};
+use crate::tui::app::{
+    AfterSave, AppState, Focus, ListItem, ModalState, PendingSkillChange, QuitChoice, ViewMode,
+};
 
 /// Draws the complete TUI frame onto `frame`.
 pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
+    const HEADER_HEIGHT: u16 = 4;
+    const MIN_MAIN_HEIGHT: u16 = 8;
+    const FOOTER_HEIGHT: u16 = 2;
+
     let area = frame.area();
+    let status = status_paragraph(app);
+    let mut status_frame = Block::bordered()
+        .title(" Status ")
+        .border_style(Style::default().fg(Color::DarkGray));
+    let status_inner = status_frame.inner(area);
+    let border_height = area.height - status_inner.height;
+    let content_height = status.line_count(status_inner.width);
+    let max_status_height = area
+        .height
+        .saturating_sub(HEADER_HEIGHT + MIN_MAIN_HEIGHT + FOOTER_HEIGHT)
+        .max(border_height + 1);
+    let status_height = (content_height.max(1) + usize::from(border_height))
+        .min(usize::from(max_status_height)) as u16;
+    if content_height > usize::from(status_height - border_height) {
+        status_frame = status_frame.title_bottom(" … ");
+    }
+
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(4),
-            Constraint::Min(8),
-            Constraint::Length(1),
-            Constraint::Length(2),
+            Constraint::Length(HEADER_HEIGHT),
+            Constraint::Min(MIN_MAIN_HEIGHT),
+            Constraint::Length(status_height),
+            Constraint::Length(FOOTER_HEIGHT),
         ])
         .split(area);
 
@@ -33,15 +56,18 @@ pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
         ViewMode::Preview => render_preview_view(frame, app, outer[1]),
     }
 
-    render_status_line(frame, app, outer[2]);
+    frame.render_widget(status.block(status_frame), outer[2]);
     render_footer(frame, app, outer[3]);
 
     match &app.modal {
         ModalState::None => {}
         ModalState::Confirm {
-            blockers, revised, ..
+            blockers,
+            revised,
+            after_save,
+            ..
         } => {
-            render_confirm_modal(frame, blockers, *revised);
+            render_confirm_modal(frame, blockers, *revised, *after_save);
         }
         ModalState::HardError { title, blockers } => {
             render_hard_error_modal(frame, title, blockers);
@@ -49,6 +75,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
         ModalState::Help => {
             render_help_modal(frame);
         }
+        ModalState::QuitUnsaved { selected } => render_quit_modal(frame, *selected),
     }
 }
 
@@ -84,8 +111,8 @@ fn render_header_and_agents(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
     let drifted_count = app
         .state
         .skills
-        .values()
-        .filter(|s| s.status.is_drifted_or_repair())
+        .keys()
+        .filter(|name| app.skill_is_drifted(name))
         .count();
     let global_count = app.state.skills.values().filter(|s| s.is_global).count();
 
@@ -247,17 +274,21 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                 } else {
                     ("○", Color::DarkGray)
                 };
-                let (status_text, status_color) = match skill.status {
-                    SkillStatus::EnabledInSync => ("In Sync", Color::Green),
-                    SkillStatus::EnabledNeedRepair(_) => ("NeedRepair", Color::Yellow),
-                    SkillStatus::EnabledOutdated => ("Outdated", Color::Yellow),
-                    SkillStatus::EnabledModified => ("Modified", Color::Yellow),
-                    SkillStatus::ConflictUnmanaged => ("Conflict", Color::Red),
-                    SkillStatus::MissingFromLibrary => ("Missing", Color::Red),
-                    SkillStatus::Stale { .. } => ("Stale", Color::Red),
-                    SkillStatus::DisabledOverride => ("Override", Color::DarkGray),
-                    SkillStatus::Unmanaged => ("Unmanaged", Color::Gray),
-                    SkillStatus::GlobalOnly | SkillStatus::LibraryOnly => ("", Color::DarkGray),
+                let (status_text, status_color) = if app.pending_skill_change(name).is_some() {
+                    ("Pending", Color::Cyan)
+                } else {
+                    match skill.status {
+                        SkillStatus::EnabledInSync => ("In Sync", Color::Green),
+                        SkillStatus::EnabledNeedRepair(_) => ("NeedRepair", Color::Yellow),
+                        SkillStatus::EnabledOutdated => ("Outdated", Color::Yellow),
+                        SkillStatus::EnabledModified => ("Modified", Color::Yellow),
+                        SkillStatus::ConflictUnmanaged => ("Conflict", Color::Red),
+                        SkillStatus::MissingFromLibrary => ("Missing", Color::Red),
+                        SkillStatus::Stale { .. } => ("Stale", Color::Red),
+                        SkillStatus::DisabledOverride => ("Override", Color::DarkGray),
+                        SkillStatus::Unmanaged => ("Unmanaged", Color::Gray),
+                        SkillStatus::GlobalOnly | SkillStatus::LibraryOnly => ("", Color::DarkGray),
+                    }
                 };
                 let (global_text, global_style) = if skill.is_global {
                     ("Global", Style::default().fg(Color::Cyan))
@@ -380,10 +411,9 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                     if let Some(members) = app.state.preset_members.get(name) {
                         for m in members {
                             let st = app
-                                .state
-                                .skills
-                                .get(m)
-                                .map(|s| s.status.label())
+                                .pending_skill_change(m)
+                                .map(PendingSkillChange::label)
+                                .or_else(|| app.state.skills.get(m).map(|s| s.status.label()))
                                 .unwrap_or("Unknown");
                             lines.push(Line::from(format!("  - {m}: {st}")));
                         }
@@ -397,7 +427,9 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                     format!("Skill: {name}"),
                     Style::default().add_modifier(Modifier::BOLD),
                 )));
-                lines.push(Line::from(format!("Status: {}", skill.status.label())));
+                let change = app.pending_skill_change(name);
+                let status = change.map_or_else(|| skill.status.label(), PendingSkillChange::label);
+                lines.push(Line::from(format!("Status: {status}")));
                 if let Some(cat) = &skill.catalog_entry {
                     if let Some(src_type) = &cat.source_type {
                         lines.push(Line::from(format!("Source: {src_type}")));
@@ -422,7 +454,12 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                 )));
                 if !skill.desired_links.is_empty() {
                     lines.push(Line::from(format!(
-                        "Active links: {}",
+                        "{}: {}",
+                        if change.is_some() {
+                            "Links after save"
+                        } else {
+                            "Active links"
+                        },
                         skill
                             .desired_links
                             .iter()
@@ -472,19 +509,15 @@ struct SelectedStatusLine {
     detail: String,
 }
 
-fn render_status_line(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
+fn status_paragraph(app: &AppState) -> Paragraph<'static> {
     let info = describe_selected_status(app);
-    let mut spans = vec![Span::styled(
-        " Status: ",
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-    )];
+    let mut spans = Vec::new();
     if !info.subject.is_empty() {
         spans.push(Span::styled(
-            format!("{} · ", info.subject),
+            info.subject,
             Style::default().add_modifier(Modifier::BOLD),
         ));
+        spans.push(Span::raw(" · "));
     }
     spans.push(Span::styled(
         info.status_label,
@@ -494,8 +527,7 @@ fn render_status_line(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
     ));
     spans.push(Span::raw(format!(" — {}", info.detail)));
 
-    let widget = Paragraph::new(Line::from(spans));
-    frame.render_widget(widget, area);
+    Paragraph::new(Line::from(spans)).wrap(Wrap { trim: true })
 }
 
 fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
@@ -603,17 +635,33 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
                 })
                 .unwrap_or(0);
             let drifted = members
+                .map(|m| m.iter().filter(|s| app.skill_is_drifted(s)).count())
+                .unwrap_or(0);
+            let pending = members
                 .map(|m| {
                     m.iter()
-                        .filter(|s| {
-                            app.state
-                                .skills
-                                .get(*s)
-                                .is_some_and(|sk| sk.status.is_drifted_or_repair())
-                        })
+                        .filter(|s| app.pending_skill_change(s).is_some())
                         .count()
                 })
                 .unwrap_or(0);
+
+            if pending > 0 {
+                let mut notes = vec![format!(
+                    "{active}/{total} skills enabled in draft, {pending} pending"
+                )];
+                if overridden > 0 {
+                    notes.push(format!("{overridden} overridden off"));
+                }
+                if drifted > 0 {
+                    notes.push(format!("{drifted} drifted/need repair on disk"));
+                }
+                return SelectedStatusLine {
+                    subject,
+                    status_label: "Pending",
+                    status_color: Color::Cyan,
+                    detail: notes.join(" · "),
+                };
+            }
 
             if enabled {
                 if total == 0 {
@@ -682,13 +730,19 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
             status_color: Color::DarkGray,
             detail: "no items match the current search or filters (Esc to clear)".to_string(),
         },
-        ListItem::Skill { name, .. } => {
-            describe_skill_status(&app.state.skills[name], app.state.any_missing_preset)
-        }
+        ListItem::Skill { name, .. } => describe_skill_status(
+            &app.state.skills[name],
+            app.state.any_missing_preset,
+            app.pending_skill_change(name),
+        ),
     }
 }
 
-fn describe_skill_status(skill: &EvaluatedSkill, any_missing_preset: bool) -> SelectedStatusLine {
+fn describe_skill_status(
+    skill: &EvaluatedSkill,
+    any_missing_preset: bool,
+    change: Option<PendingSkillChange>,
+) -> SelectedStatusLine {
     let status_color = match skill.status {
         SkillStatus::EnabledInSync => Color::Green,
         SkillStatus::EnabledNeedRepair(_)
@@ -709,6 +763,19 @@ fn describe_skill_status(skill: &EvaluatedSkill, any_missing_preset: bool) -> Se
         .unwrap_or_default();
 
     let primary = match &skill.status {
+        SkillStatus::ConflictUnmanaged => format!(
+            "differing unmanaged copy exists at .agents/skills/{} ({})",
+            skill.name,
+            if change.is_some() {
+                "save to review overwrite"
+            } else {
+                "S to queue sync"
+            }
+        ),
+        SkillStatus::MissingFromLibrary => {
+            "requested skill is missing from local Skills Manager".to_string()
+        }
+        _ if change.is_some() => "Press s to save the draft".to_string(),
         SkillStatus::EnabledInSync => {
             if skill.desired_links.is_empty() {
                 "matches central library; canonical .agents/skills/ copy only".to_string()
@@ -740,13 +807,6 @@ fn describe_skill_status(skill: &EvaluatedSkill, any_missing_preset: bool) -> Se
         SkillStatus::EnabledModified => {
             "locally edited in .agents/skills/; protected from overwrite (u to overwrite from library)"
                 .to_string()
-        }
-        SkillStatus::ConflictUnmanaged => format!(
-            "differing unmanaged copy exists at .agents/skills/{} (S to confirm overwrite)",
-            skill.name
-        ),
-        SkillStatus::MissingFromLibrary => {
-            "enabled in .skills-companion.toml, not installed in local Skills Manager".to_string()
         }
         SkillStatus::Stale { on_disk } => {
             if any_missing_preset {
@@ -792,8 +852,12 @@ fn describe_skill_status(skill: &EvaluatedSkill, any_missing_preset: bool) -> Se
 
     SelectedStatusLine {
         subject: skill.name.clone(),
-        status_label: skill.status.label(),
-        status_color,
+        status_label: change.map_or_else(|| skill.status.label(), PendingSkillChange::label),
+        status_color: if change.is_some() {
+            Color::Cyan
+        } else {
+            status_color
+        },
         detail: parts.join(" · "),
     }
 }
@@ -845,24 +909,101 @@ fn format_link_list(label: &str, links: &[String]) -> String {
 
 fn render_footer(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
     let hints = if app.view_mode == ViewMode::Preview {
-        "j/k: scroll · J/K: page · g: top · Space: toggle · u: update · Esc: back · ?: help · q: quit"
+        "j/k: scroll · J/K: page · g: top · Space: toggle · u: queue update · Esc: back · ?: help · q: quit"
     } else if app.focus == Focus::AgentsStrip {
         "h/l: select agent · Space: toggle · Enter: preview · R: reset all · a: list · ?: help · q: quit"
     } else {
-        "j/k: move · Enter: preview · Space: toggle · u: update · S: sync · i: .gitignore · /: search · Tab: status · f: facet · a: agents · ?: help · q: quit"
+        "j/k: move · Enter: preview · Space: toggle · u: queue update · S: queue sync · i: .gitignore · /: search · Tab: status · f: facet · a: agents · ?: help · q: quit"
     };
-    let toast = app.toast.as_deref().unwrap_or("");
+    let save = if app.has_pending_changes() {
+        "Unsaved · s: save · d: discard · "
+    } else {
+        "s: save · "
+    };
     let widget = Paragraph::new(vec![
-        Line::from(Span::styled(hints, Style::default().fg(Color::DarkGray))),
-        Line::from(Span::styled(toast, Style::default().fg(Color::Yellow))),
+        Line::from(vec![
+            Span::styled(save, Style::default().fg(Color::Cyan)),
+            Span::styled(hints, Style::default().fg(Color::DarkGray)),
+        ]),
+        Line::from(Span::styled(
+            app.toast.as_deref().unwrap_or(""),
+            Style::default().fg(Color::Yellow),
+        )),
     ]);
     frame.render_widget(widget, area);
+}
+
+fn render_quit_modal(frame: &mut Frame<'_>, selected: QuitChoice) {
+    const DIALOG_WIDTH: u16 = 50;
+    const FULL_BUTTON_WIDTH: u16 = 38;
+
+    let screen = frame.area();
+    let width = DIALOG_WIDTH.min(screen.width);
+    let warning = Style::default().fg(Color::Yellow);
+    let full_buttons = width >= FULL_BUTTON_WIDTH;
+    let padding = if full_buttons { " " } else { "" };
+    let action = |choice, shortcut, label| {
+        let style = if choice == selected {
+            Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        [
+            Span::styled(padding, style),
+            Span::styled(
+                shortcut,
+                style.add_modifier(Modifier::UNDERLINED | Modifier::BOLD),
+            ),
+            Span::styled(label, style),
+            Span::styled(padding, style),
+        ]
+    };
+    let (save, discard, gap) = if full_buttons {
+        ("ave & quit", "iscard & quit", "      ")
+    } else {
+        ("ave", "iscard", "   ")
+    };
+    let buttons = action(QuitChoice::Save, "S", save)
+        .into_iter()
+        .chain([Span::raw(gap)])
+        .chain(action(QuitChoice::Discard, "D", discard))
+        .collect::<Vec<_>>();
+    let mut lines = vec![
+        Line::styled(
+            "Quit with unsaved changes?",
+            warning.add_modifier(Modifier::BOLD),
+        ),
+        Line::from(buttons),
+    ];
+    if full_buttons && screen.height >= 7 {
+        lines.insert(0, Line::default());
+        lines.insert(2, Line::default());
+        lines.push(Line::default());
+    }
+    let prompt = Paragraph::new(lines).centered().wrap(Wrap { trim: true });
+    let border = Block::bordered()
+        .border_style(warning)
+        .title(" ←→ / Enter ");
+    let inner_width = width.saturating_sub(2);
+    let framed_height = prompt.line_count(inner_width) + 2;
+    let (prompt, height) = if inner_width > 0 && framed_height <= usize::from(screen.height) {
+        (prompt.block(border), framed_height as u16)
+    } else {
+        // Use the border rows for text when the terminal is too short for the frame.
+        let height = prompt.line_count(width).min(usize::from(screen.height)) as u16;
+        (prompt, height)
+    };
+
+    let area = screen.centered(Constraint::Length(width), Constraint::Length(height));
+    frame.render_widget(Clear, area);
+    frame.render_widget(prompt, area);
 }
 
 fn render_confirm_modal(
     frame: &mut Frame<'_>,
     blockers: &[crate::error::ConfirmableBlocker],
     revised: bool,
+    after_save: AfterSave,
 ) {
     let area = centered_rect(76, 60, frame.area());
     frame.render_widget(Clear, area);
@@ -879,7 +1020,10 @@ fn render_confirm_modal(
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "[y / Enter] Confirm & apply    [n / Esc] Cancel (zero writes)",
+        match after_save {
+            AfterSave::KeepEditing => "[y / Enter] Confirm save    [n / Esc] Keep editing",
+            AfterSave::Quit => "[y / Enter] Confirm save and quit    [n / Esc] Keep editing",
+        },
         Style::default().fg(Color::Yellow),
     )));
     let modal = Paragraph::new(lines)
@@ -933,9 +1077,8 @@ fn render_help_modal(frame: &mut Frame<'_>) {
         Line::from(
             "Search & Filter: / fuzzy search · Esc clear · Tab status filter · f preset/tag",
         ),
-        Line::from(
-            "Actions: Space toggle · u update skill · S sync · i update .gitignore · r refresh",
-        ),
+        Line::from("Stage actions: Space toggle · u update skill · S sync · i update .gitignore"),
+        Line::from("Draft: s or Ctrl+S save · d discard · r refresh"),
         Line::from("General: ? close help · q or Ctrl+C quit"),
     ];
     let modal = Paragraph::new(help_lines)
