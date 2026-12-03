@@ -210,6 +210,7 @@ fn toggle_selected(app: &mut AppState) {
                     };
                     app.begin_mutation(intent);
                 }
+                ListItem::VirtualGroup { .. } => {}
                 ListItem::Skill { name, .. } => {
                     let enabled = app.state.effective_enabled.contains(&name);
                     let intent = if enabled {

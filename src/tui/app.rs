@@ -81,10 +81,20 @@ pub enum ListItem {
         name: String,
         missing: bool,
     },
+    VirtualGroup {
+        name: String,
+    },
     Skill {
         name: String,
         preset: Option<String>,
     },
+}
+
+impl ListItem {
+    /// Returns whether this row can be selected by the list cursor.
+    pub fn is_selectable(&self) -> bool {
+        !matches!(self, Self::VirtualGroup { .. })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,39 +355,97 @@ impl AppState {
             }
         }
 
-        // Standalone skills not already covered by any preset.
-        for name in matching_skills {
-            if covered_by_presets.contains(&name) {
-                continue;
+        // Group skills not covered by any preset under the virtual "Other" group.
+        let uncovered_skills: Vec<String> = matching_skills
+            .into_iter()
+            .filter(|name| !covered_by_presets.contains(name))
+            .collect();
+        if !uncovered_skills.is_empty() {
+            items.push(ListItem::VirtualGroup {
+                name: "Other".to_string(),
+            });
+            for name in uncovered_skills {
+                items.push(ListItem::Skill { name, preset: None });
             }
-            items.push(ListItem::Skill { name, preset: None });
         }
 
         self.filtered_items = items;
-        if self.filtered_items.is_empty() {
-            self.selected_idx = 0;
-        } else if let Some(prev) = prev_selected
+        if let Some(prev) = prev_selected
+            && prev.is_selectable()
             && let Some(pos) = self.filtered_items.iter().position(|x| x == &prev)
         {
             self.selected_idx = pos;
-        } else if self.selected_idx >= self.filtered_items.len() {
-            self.selected_idx = self.filtered_items.len() - 1;
+        } else if let Some(pos) = self.nearest_selectable_idx(self.selected_idx) {
+            self.selected_idx = pos;
+        } else {
+            self.selected_idx = 0;
         }
         self.refresh_selected_doc_cache();
     }
 
+    fn first_selectable_idx(&self) -> Option<usize> {
+        self.filtered_items.iter().position(ListItem::is_selectable)
+    }
+
+    fn last_selectable_idx(&self) -> Option<usize> {
+        self.filtered_items
+            .iter()
+            .rposition(ListItem::is_selectable)
+    }
+
+    fn nearest_selectable_idx(&self, idx: usize) -> Option<usize> {
+        if self.filtered_items.is_empty() {
+            return None;
+        }
+        let clamped = idx.min(self.filtered_items.len() - 1);
+        if self.filtered_items[clamped].is_selectable() {
+            return Some(clamped);
+        }
+        self.filtered_items[clamped + 1..]
+            .iter()
+            .position(ListItem::is_selectable)
+            .map(|offset| clamped + 1 + offset)
+            .or_else(|| {
+                self.filtered_items[..clamped]
+                    .iter()
+                    .rposition(ListItem::is_selectable)
+            })
+    }
+
     pub fn selected_item(&self) -> Option<&ListItem> {
-        self.filtered_items.get(self.selected_idx)
+        self.filtered_items
+            .get(self.selected_idx)
+            .filter(|item| item.is_selectable())
     }
 
     pub fn move_selection(&mut self, delta: isize) {
-        if self.filtered_items.is_empty() {
-            self.selected_idx = 0;
+        if delta == 0 || self.filtered_items.is_empty() {
             return;
         }
-        let len = self.filtered_items.len() as isize;
-        let next = (self.selected_idx as isize + delta).clamp(0, len - 1) as usize;
-        if next != self.selected_idx {
+        let step: isize = if delta > 0 { 1 } else { -1 };
+        let mut remaining = delta.unsigned_abs();
+        let mut cursor = self.selected_idx as isize;
+        let mut last_valid = self
+            .filtered_items
+            .get(self.selected_idx)
+            .is_some_and(ListItem::is_selectable)
+            .then_some(self.selected_idx);
+
+        while remaining > 0 {
+            cursor += step;
+            if cursor < 0 || cursor >= self.filtered_items.len() as isize {
+                break;
+            }
+            let idx = cursor as usize;
+            if self.filtered_items[idx].is_selectable() {
+                last_valid = Some(idx);
+                remaining -= 1;
+            }
+        }
+
+        if let Some(next) = last_valid
+            && next != self.selected_idx
+        {
             self.selected_idx = next;
             self.preview_scroll = 0;
             self.refresh_selected_doc_cache();
@@ -385,16 +453,16 @@ impl AppState {
     }
 
     pub fn jump_top(&mut self) {
-        if !self.filtered_items.is_empty() {
-            self.selected_idx = 0;
+        if let Some(first) = self.first_selectable_idx() {
+            self.selected_idx = first;
             self.preview_scroll = 0;
             self.refresh_selected_doc_cache();
         }
     }
 
     pub fn jump_bottom(&mut self) {
-        if !self.filtered_items.is_empty() {
-            self.selected_idx = self.filtered_items.len() - 1;
+        if let Some(last) = self.last_selectable_idx() {
+            self.selected_idx = last;
             self.preview_scroll = 0;
             self.refresh_selected_doc_cache();
         }

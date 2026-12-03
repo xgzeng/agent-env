@@ -1,15 +1,13 @@
 //! `ratatui` UI rendering for header, inline Agents strip, single-pane list/preview views, and overlays.
 
 use ratatui::Frame;
+use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap,
-};
-use ratatui::Terminal;
+use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
 
 use crate::engine::SkillStatus;
 use crate::git::GitAwareness;
@@ -130,7 +128,10 @@ fn render_header_and_agents(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
             Style::default().fg(Color::Green)
         };
         agent_spans.push(Span::styled(
-            format!(" {mark} {} ({}){shared} ", agent.info.display_name, agent.target_dir),
+            format!(
+                " {mark} {} ({}){shared} ",
+                agent.info.display_name, agent.target_dir
+            ),
             style,
         ));
         agent_spans.push(Span::raw(" "));
@@ -194,15 +195,14 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                             .count()
                     })
                     .unwrap_or(0);
-                let (enabled_char, enabled_color) = if (total > 0 && active == total)
-                    || (total == 0 && enabled)
-                {
-                    ("●", Color::Green)
-                } else if active > 0 {
-                    ("◐", Color::Yellow)
-                } else {
-                    ("○", Color::DarkGray)
-                };
+                let (enabled_char, enabled_color) =
+                    if (total > 0 && active == total) || (total == 0 && enabled) {
+                        ("●", Color::Green)
+                    } else if active > 0 {
+                        ("◐", Color::Yellow)
+                    } else {
+                        ("○", Color::DarkGray)
+                    };
                 let name_style = if *missing {
                     Style::default().fg(Color::Red)
                 } else {
@@ -227,7 +227,18 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                     Cell::from(desc).style(Style::default().fg(Color::DarkGray)),
                 ])
             }
-            ListItem::Skill { name, preset } => {
+            ListItem::VirtualGroup { name } => {
+                max_name_width = max_name_width.max(name.chars().count());
+                Row::new(vec![
+                    Cell::from(name.as_str()).style(Style::default().fg(Color::Cyan)),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from(""),
+                    Cell::from("Skills not covered by any preset")
+                        .style(Style::default().fg(Color::DarkGray)),
+                ])
+            }
+            ListItem::Skill { name, .. } => {
                 let skill = &app.state.skills[name];
                 let (enabled_char, enabled_color) = if skill.status.is_effectively_enabled() {
                     ("●", Color::Green)
@@ -257,11 +268,7 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                     .and_then(|i| i.description.as_deref())
                     .unwrap_or("")
                     .replace('\n', " ");
-                let display_name = if preset.is_some() {
-                    format!("  |- {name}")
-                } else {
-                    name.clone()
-                };
+                let display_name = format!("  |- {name}");
                 max_name_width = max_name_width.max(display_name.chars().count());
                 Row::new(vec![
                     Cell::from(display_name),
@@ -311,7 +318,7 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
         );
 
     let mut table_state = TableState::default();
-    if !app.filtered_items.is_empty() {
+    if app.selected_item().is_some() {
         table_state.select(Some(app.selected_idx));
     }
     frame.render_stateful_widget(table_widget, chunks[1], &mut table_state);
@@ -381,6 +388,7 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                     }
                 }
             }
+            ListItem::VirtualGroup { .. } => {}
             ListItem::Skill { name, .. } => {
                 let skill = &app.state.skills[name];
                 lines.push(Line::from(Span::styled(
@@ -536,10 +544,18 @@ fn render_help_modal(frame: &mut Frame<'_>) {
     frame.render_widget(Clear, area);
     let help_lines = vec![
         Line::from("Navigation: j/k or ↑/↓ · g/G top/bottom · Enter open preview · Esc back"),
-        Line::from("Preview: j/k or ↑/↓ scroll · J/K or PgUp/PgDn page · g top · Esc return to list"),
-        Line::from("Agents strip: a toggle focus · h/l select agent · Space toggle · Enter preview · R reset"),
-        Line::from("Search & Filter: / fuzzy search · Esc clear · Tab status filter · f preset/tag"),
-        Line::from("Actions: Space toggle · u update skill · S sync · i update .gitignore · r refresh"),
+        Line::from(
+            "Preview: j/k or ↑/↓ scroll · J/K or PgUp/PgDn page · g top · Esc return to list",
+        ),
+        Line::from(
+            "Agents strip: a toggle focus · h/l select agent · Space toggle · Enter preview · R reset",
+        ),
+        Line::from(
+            "Search & Filter: / fuzzy search · Esc clear · Tab status filter · f preset/tag",
+        ),
+        Line::from(
+            "Actions: Space toggle · u update skill · S sync · i update .gitignore · r refresh",
+        ),
         Line::from("General: ? close help · q or Ctrl+C quit"),
     ];
     let modal = Paragraph::new(help_lines)

@@ -104,8 +104,8 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use tempfile::TempDir;
 
-    use crate::engine::exec::FaultHook;
     use crate::engine::MutationIntent;
+    use crate::engine::exec::FaultHook;
     use crate::skills_manager::{AgentInfo, Catalog, PresetInfo, SkillInfo};
 
     use super::app::{AppState, Focus, ListItem, ModalState, StatusFilter, ViewMode};
@@ -157,12 +157,20 @@ mod tests {
                     description: Some(format!("Description for skill {i}")),
                     path: dir,
                     enabled: true,
-                    tags: vec![if i % 2 == 0 { "rust".into() } else { "docs".into() }],
+                    tags: vec![if i % 2 == 0 {
+                        "rust".into()
+                    } else {
+                        "docs".into()
+                    }],
                     source_type: Some("local".into()),
                     source_ref: None,
                     preset_ids: vec![],
                     presets: if i < 10 { vec!["Core".into()] } else { vec![] },
-                    deployed_to: if i % 5 == 0 { vec!["agent_0".into()] } else { vec![] },
+                    deployed_to: if i % 5 == 0 {
+                        vec!["agent_0".into()]
+                    } else {
+                        vec![]
+                    },
                 }
             })
             .collect();
@@ -185,7 +193,7 @@ mod tests {
         let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
 
         // Preset member skills appear nested under their preset and never standalone;
-        // skills not covered by any preset appear standalone at top level.
+        // skills not covered by any preset appear under the virtual "Other" group.
         assert_eq!(
             app.filtered_items[0],
             ListItem::Preset {
@@ -204,10 +212,19 @@ mod tests {
             name: "skill-000".into(),
             preset: None
         }));
-        assert!(app.filtered_items.contains(&ListItem::Skill {
-            name: "skill-010".into(),
-            preset: None
-        }));
+        assert_eq!(
+            app.filtered_items[11],
+            ListItem::VirtualGroup {
+                name: "Other".into()
+            }
+        );
+        assert_eq!(
+            app.filtered_items[12],
+            ListItem::Skill {
+                name: "skill-010".into(),
+                preset: None
+            }
+        );
 
         // Fuzzy search narrows list
         handle_key_event(&mut app, key(KeyCode::Char('/')));
@@ -243,11 +260,7 @@ mod tests {
         // Single-pane layout: List by default, Enter switches to Preview, Esc returns to List.
         assert_eq!(app.view_mode, ViewMode::List);
         let list_buf = render_to_test_buffer(&app, 120, 30);
-        let list_text: String = list_buf
-            .content()
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
+        let list_text: String = list_buf.content().iter().map(|c| c.symbol()).collect();
         assert!(list_text.contains("Presets & Skills"));
         assert!(list_text.contains("Name"));
         assert!(list_text.contains("On"));
@@ -262,11 +275,7 @@ mod tests {
         handle_key_event(&mut app, key(KeyCode::Char('j')));
         assert_eq!(app.preview_scroll, 1);
         let preview_buf = render_to_test_buffer(&app, 120, 30);
-        let preview_text: String = preview_buf
-            .content()
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
+        let preview_text: String = preview_buf.content().iter().map(|c| c.symbol()).collect();
         assert!(preview_text.contains("Preview (Esc: back)"));
         assert!(!preview_text.contains("Presets & Skills"));
 
@@ -331,6 +340,118 @@ mod tests {
             elapsed.as_millis() < 150,
             "cold-start took {} ms (budget < 150 ms)",
             elapsed.as_millis()
+        );
+    }
+
+    #[test]
+    fn virtual_other_group_is_non_selectable_and_distinctly_colored() {
+        use ratatui::style::Color;
+
+        let tmp = TempDir::new().unwrap();
+        let proj = tmp.path().join("proj");
+        let lib = tmp.path().join("lib");
+        fs::create_dir_all(&proj).unwrap();
+
+        // 12 skills: skill-000..skill-009 in "Core", skill-010..skill-011 uncovered ("Other").
+        let catalog = build_large_catalog(&lib, 1, 12);
+        let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
+
+        let other_idx = app
+            .filtered_items
+            .iter()
+            .position(|item| {
+                item == &ListItem::VirtualGroup {
+                    name: "Other".into(),
+                }
+            })
+            .expect("Other virtual group should be present");
+        assert_eq!(other_idx, 11);
+
+        // Moving down from the last preset skill skips "Other" and lands on skill-010.
+        app.selected_idx = other_idx - 1;
+        handle_key_event(&mut app, key(KeyCode::Char('j')));
+        assert_eq!(app.selected_idx, other_idx + 1);
+        assert_eq!(
+            app.selected_item(),
+            Some(&ListItem::Skill {
+                name: "skill-010".into(),
+                preset: None,
+            })
+        );
+
+        // Moving up from skill-010 skips "Other" and returns to skill-009.
+        handle_key_event(&mut app, key(KeyCode::Char('k')));
+        assert_eq!(app.selected_idx, other_idx - 1);
+        assert_eq!(
+            app.selected_item(),
+            Some(&ListItem::Skill {
+                name: "skill-009".into(),
+                preset: Some("Core".into()),
+            })
+        );
+
+        // Render and verify "Other" uses a different foreground color than presets,
+        // and that skills under "Other" are indented like preset skills.
+        // Select skill-000 so neither "Core" nor "Other" is highlighted.
+        app.selected_idx = 1;
+        let buf = render_to_test_buffer(&app, 120, 30);
+        let rendered: String = buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(rendered.contains("Other"));
+        assert!(rendered.contains("  |- skill-010"));
+
+        let find_word_fg = |word: &str| -> Option<Color> {
+            for y in 0..buf.area.height {
+                let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+                if let Some(col) = row.find(word) {
+                    return Some(buf[(col as u16, y)].fg);
+                }
+            }
+            None
+        };
+        let preset_fg = find_word_fg("Core").expect("Core preset should be rendered");
+        let other_fg = find_word_fg("Other").expect("Other virtual group should be rendered");
+        assert_ne!(
+            preset_fg, other_fg,
+            "Other group color ({other_fg:?}) should differ from preset color ({preset_fg:?})"
+        );
+        assert_eq!(other_fg, Color::Cyan);
+
+        // When filtering leaves only uncovered skills, "Other" is at index 0
+        // and selection must start on index 1 and never move onto index 0.
+        handle_key_event(&mut app, key(KeyCode::Char('/')));
+        for c in "010".chars() {
+            handle_key_event(&mut app, key(KeyCode::Char(c)));
+        }
+        handle_key_event(&mut app, key(KeyCode::Enter));
+        assert_eq!(
+            app.filtered_items,
+            vec![
+                ListItem::VirtualGroup {
+                    name: "Other".into()
+                },
+                ListItem::Skill {
+                    name: "skill-010".into(),
+                    preset: None
+                },
+            ]
+        );
+        assert_eq!(app.selected_idx, 1);
+        handle_key_event(&mut app, key(KeyCode::Char('k')));
+        assert_eq!(app.selected_idx, 1);
+        handle_key_event(&mut app, key(KeyCode::Char('g')));
+        assert_eq!(app.selected_idx, 1);
+
+        // When filtering leaves only preset-covered skills, "Other" is not emitted.
+        handle_key_event(&mut app, key(KeyCode::Esc));
+        handle_key_event(&mut app, key(KeyCode::Char('/')));
+        for c in "003".chars() {
+            handle_key_event(&mut app, key(KeyCode::Char(c)));
+        }
+        handle_key_event(&mut app, key(KeyCode::Enter));
+        assert!(
+            !app.filtered_items
+                .iter()
+                .any(|item| matches!(item, ListItem::VirtualGroup { .. }))
         );
     }
 }

@@ -172,13 +172,14 @@ Running `skills-companion` (or `skc`) with no subcommand opens the interactive T
 2. **Main Single-Pane View** (List by default; full-pane Preview on `Enter`, `Esc` to return):
    - **List View (Default) — Unified Presets & Skills Table + Filters**:
      - Fuzzy search bar (`/`) matching preset/skill `name`, `description`, `tags`, and preset membership.
-     - Displays **Presets** with their member skills nested beneath them (`  |- <skill>`), followed by standalone **Skills** not covered by any preset, in a single navigable table (`Name`, `On`, `Status`, `Global`, `Description`).
+     - Displays **Presets** with their member skills nested beneath them (`  |- <skill>`), followed by a virtual **`Other`** group containing any matching **Skills** not covered by a preset (also nested as `  |- <skill>`), in a single navigable table (`Name`, `On`, `Status`, `Global`, `Description`).
      - Filter controls:
        - Status filter (`Tab`): `All` | `Project Enabled` | `Drifted / NeedRepair` | `Global` | `Available`
        - Preset / Tag filter (`f`): filter by specific preset or tag.
      - **`On` column**: single-character enabled indicator (`●` enabled, `◐` partially enabled preset, `○` disabled).
-     - **Preset rows**: preset name, enabled indicator (`●` / `◐` / `○`), blank `Status` (or `Missing` if unresolved), and description.
-     - **Skill rows**: skill name (prefixed with `  |- ` under its preset when applicable), enabled indicator (`●` / `○`), status/drift info (`In Sync`, `Outdated`, `Modified`, `NeedRepair`, `Conflict`, `Override`, etc.), global indicator, and description.
+     - **Preset rows**: preset name (magenta, or red when `Missing`), enabled indicator (`●` / `◐` / `○`), blank `Status` (or `Missing` if unresolved), and description.
+     - **Virtual `Other` group row**: shown only when at least one matching skill is not covered by any preset; styled in a distinct color from presets (cyan), has no toggle indicator, and is **not selectable** (automatically skipped by list cursor navigation).
+     - **Skill rows**: skill name (prefixed with `  |- ` under its preset or the virtual `Other` group), enabled indicator (`●` / `○`), status/drift info (`In Sync`, `Outdated`, `Modified`, `NeedRepair`, `Conflict`, `Override`, etc.), global indicator, and description.
    - **Preview View (`Enter` to open, `Esc` to return to List) — Contextual Preview & Metadata**:
      - **Skill selected**: parsed `SKILL.md` frontmatter, provenance, source (`local` / `skillssh` / `git`), central & project paths, per-agent symlink health, global deployments, tags/presets, and scrollable `SKILL.md` body.
      - **Preset selected**: preset description, enabled state, and member list with each skill's effective status.
