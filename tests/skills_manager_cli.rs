@@ -10,8 +10,8 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use skills_companion::error::AppError;
-use skills_companion::skills_manager::{Catalog, load_catalog_with_home};
+use agent_companion::error::AppError;
+use agent_companion::skills_manager::{Catalog, load_catalog_with_home};
 
 fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut map = BTreeMap::new();

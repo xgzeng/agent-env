@@ -1,13 +1,13 @@
-# Skills Companion CLI Reference
+# Agent Companion CLI Reference
 
-`skills-companion` manages a project's skills, MCP servers, presets, and agent
-targets. The examples use `skc` as a shell alias or symlink for
-`skills-companion`. Run it without a subcommand to open the interactive TUI.
+`agent-companion` manages a project's skills, MCP servers, presets, and agent
+targets. The examples use `agc` as a shell alias or symlink for
+`agent-companion`. Run it without a subcommand to open the interactive TUI.
 
 ## Usage
 
 ```text
-skc [GLOBAL OPTIONS] [COMMAND] [COMMAND OPTIONS] [ARGUMENTS]
+agc [GLOBAL OPTIONS] [COMMAND] [COMMAND OPTIONS] [ARGUMENTS]
 ```
 
 Commands use the current working directory as the project root. Pass
@@ -22,8 +22,8 @@ repository subdirectory. Relative paths are resolved from the working directory.
 | `--skills-manager-cli <PATH>` | Override the Skills Manager executable. The lookup order is this option, `SKILLS_MANAGER_CLI`, then `$HOME/.skills-manager/bin/skills-manager-cli`. |
 | `--force` | Approve changes that require confirmation, such as replacing an edited managed skill or discarding edits to a managed MCP entry. Hard blockers still stop the command. |
 
-Use `skc --help` for the command list, `skc help <command>` or
-`skc <command> --help` for command options, and `skc -V` or `skc --version` for
+Use `agc --help` for the command list, `agc help <command>` or
+`agc <command> --help` for command options, and `agc -V` or `agc --version` for
 the binary version. `-h` is shorthand for `--help`.
 
 Project commands require an initialized Skills Manager installation under
@@ -32,8 +32,8 @@ servers and presets use registry IDs. Shared commands accept `--skill` or
 `--mcp` to select one catalog. Use at most one scope flag per command.
 
 The registry path is
-`$XDG_CONFIG_HOME/skills-companion/mcp.toml` when `XDG_CONFIG_HOME` is absolute,
-or `$HOME/.config/skills-companion/mcp.toml` otherwise. See the registry format
+`$XDG_CONFIG_HOME/agent-companion/mcp.toml` when `XDG_CONFIG_HOME` is absolute,
+or `$HOME/.config/agent-companion/mcp.toml` otherwise. See the registry format
 and example in the [README](../README.md#configure-the-per-user-mcp-registry-optional).
 
 ## Commands
@@ -41,7 +41,7 @@ and example in the [README](../README.md#configure-the-per-user-mcp-registry-opt
 ### status
 
 ```text
-skc status
+agc status
 ```
 
 Show the resolved project root, Git status summary, managed ignore setting,
@@ -51,8 +51,8 @@ blockers. Use `sync --dry-run` to preview the full reconciliation plan.
 ### list
 
 ```text
-skc list --mcp
-skc list [--skill] [--enabled] [--global] [--drifted] [--preset <NAME>] [--tag <TAG>]
+agc list --mcp
+agc list [--skill] [--enabled] [--global] [--drifted] [--preset <NAME>] [--tag <TAG>]
 ```
 
 Plain `list` shows skills, skill presets, MCP servers, MCP presets, and MCP
@@ -74,8 +74,8 @@ condition to match. `--mcp` is incompatible with the skill filters.
 ### enable and disable
 
 ```text
-skc enable [--skill | --mcp] <NAME_OR_ID>...
-skc disable [--skill | --mcp] <NAME_OR_ID>...
+agc enable [--skill | --mcp] <NAME_OR_ID>...
+agc disable [--skill | --mcp] <NAME_OR_ID>...
 ```
 
 Each argument matches across both catalogs by default. A name that matches a
@@ -88,7 +88,7 @@ a direct selection when an active preset does not already include it.
 Disabling records an override when needed to keep a preset member disabled.
 Removing edited managed copies requires `--force`.
 
-MCP changes are staged in `.skills-companion.toml`. Enabling adds a direct
+MCP changes are staged in `.agent-companion.toml`. Enabling adds a direct
 selection and clears its disable override. Disabling removes the direct
 selection and records an exclusion that also applies to preset members. Run
 `sync` or `sync --mcp` to apply the staged selections to native files. A
@@ -100,9 +100,9 @@ independently of the skill catalog and deployment state.
 ### preset
 
 ```text
-skc preset list [--skill | --mcp]
-skc preset enable [--skill | --mcp] <PRESET>...
-skc preset disable [--skill | --mcp] <PRESET>...
+agc preset list [--skill | --mcp]
+agc preset enable [--skill | --mcp] <PRESET>...
+agc preset disable [--skill | --mcp] <PRESET>...
 ```
 
 `preset list` shows both kinds of presets and their project member counts.
@@ -117,9 +117,9 @@ server selections and per-server overrides.
 ### sync
 
 ```text
-skc sync [--update] [--dry-run]
-skc sync --skill [--update] [--dry-run]
-skc sync --mcp [--dry-run]
+agc sync [--update] [--dry-run]
+agc sync --skill [--update] [--dry-run]
+agc sync --mcp [--dry-run]
 ```
 
 | Scope | Reconciles |
@@ -141,10 +141,10 @@ run sync again with the affected scope to continue recovery.
 ### agents
 
 ```text
-skc agents list
-skc agents enable <AGENT>...
-skc agents disable <AGENT>...
-skc agents reset
+agc agents list
+agc agents enable <AGENT>...
+agc agents disable <AGENT>...
+agc agents reset
 ```
 
 `agents list` shows project targeting, directory mappings, and shared-directory
@@ -163,7 +163,7 @@ available when a supported MCP agent using that directory is excluded.
 ### relinquish
 
 ```text
-skc relinquish <AGENT> <ID> [--force]
+agc relinquish <AGENT> <ID> [--force]
 ```
 
 Use this command for a specific MCP recovery conflict. Supply the target
@@ -176,7 +176,7 @@ committing the change.
 ### gitignore
 
 ```text
-skc gitignore [--remove]
+agc gitignore [--remove]
 ```
 
 Refresh the managed `.gitignore` block for managed skills, symlinks, and private
@@ -187,10 +187,10 @@ Entries outside the managed block and Git's tracked files are preserved.
 ### init
 
 ```text
-skc init
+agc init
 ```
 
-Create a minimal `.skills-companion.toml` if the project does not already have
+Create a minimal `.agent-companion.toml` if the project does not already have
 one. The initial manifest has no selections or agent exclusions and enables
 managed `.gitignore` updates.
 

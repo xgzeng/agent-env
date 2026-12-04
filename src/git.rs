@@ -10,8 +10,8 @@ use crate::error::{AppError, HardBlocker};
 use crate::fs_ops::{atomic_write_bytes, canonicalize_project_root, check_containment};
 use crate::ledger::StateLedger;
 
-pub const GITIGNORE_START_MARKER: &str = "# >>> skills-companion managed (do not edit) >>>";
-pub const GITIGNORE_END_MARKER: &str = "# <<< skills-companion managed <<<";
+pub const GITIGNORE_START_MARKER: &str = "# >>> agent-companion managed (do not edit) >>>";
+pub const GITIGNORE_END_MARKER: &str = "# <<< agent-companion managed <<<";
 
 /// Git tracking and ignore classification for project-managed skill paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +100,7 @@ pub fn inspect_git_awareness(project_root: &Path, managed_paths: &[PathBuf]) -> 
 
 /// Computes sorted, deduplicated `.gitignore` entries per `02_DESIGN.md §6.2`.
 ///
-/// Never emits a blanket `/.agents/skills/` rule or `/.skills-companion.toml`.
+/// Never emits a blanket `/.agents/skills/` rule or `/.agent-companion.toml`.
 pub fn compute_managed_ignore_entries(
     project_root: &Path,
     effective_enabled: &BTreeSet<String>,
@@ -111,10 +111,10 @@ pub fn compute_managed_ignore_entries(
     let mut entries = BTreeSet::new();
 
     if metadata_present.0 {
-        entries.insert("/.agents/.skills-companion-state.json".to_string());
+        entries.insert("/.agents/.agent-companion-state.json".to_string());
     }
     if metadata_present.1 {
-        entries.insert("/.agents/.skills-companion.lock".to_string());
+        entries.insert("/.agents/.agent-companion.lock".to_string());
     }
     if fs::symlink_metadata(project_root.join(crate::mcp::journal::STATE_PATH)).is_ok() {
         entries.extend(mcp_private_ignore_entries());
@@ -156,7 +156,7 @@ fn mcp_private_ignore_entries() -> impl Iterator<Item = String> {
         format!("/{prefix}*"),
         format!("/.agents/{prefix}*"),
         format!("/.codex/{prefix}*"),
-        "/.agents/.skills-companion-mcp-state.tmp.*".into(),
+        "/.agents/.agent-companion-mcp-state.tmp.*".into(),
     ]
     .into_iter()
 }
@@ -169,7 +169,7 @@ fn mcp_private_ignore_entries() -> impl Iterator<Item = String> {
 pub fn mcp_ignore_entries(root: &Path, protected: &[PathBuf]) -> Result<Vec<String>, AppError> {
     let path = root.join(".gitignore");
     validate_gitignore_path(root, &path, protected)?;
-    let mut entries = BTreeSet::from(["/.agents/.skills-companion.lock".to_string()]);
+    let mut entries = BTreeSet::from(["/.agents/.agent-companion.lock".to_string()]);
     match fs::read_to_string(&path) {
         Ok(content) => {
             let lines: Vec<_> = content.split('\n').collect();
@@ -536,8 +536,8 @@ mod tests {
         assert_eq!(
             entries,
             vec![
-                "/.agents/.skills-companion-state.json",
-                "/.agents/.skills-companion.lock",
+                "/.agents/.agent-companion-state.json",
+                "/.agents/.agent-companion.lock",
                 "/.agents/skills/deferred-skill/",
                 "/.agents/skills/rust-review/",
                 "/.codex/skills/rust-review",
@@ -545,7 +545,7 @@ mod tests {
             ]
         );
         assert!(!entries.contains(&"/.agents/skills/".to_string()));
-        assert!(!entries.contains(&"/.skills-companion.toml".to_string()));
+        assert!(!entries.contains(&"/.agent-companion.toml".to_string()));
 
         // After disabling final skill, lock & state remain ignored if still present on disk.
         let empty = BTreeSet::new();
@@ -560,8 +560,8 @@ mod tests {
         assert_eq!(
             retained,
             vec![
-                "/.agents/.skills-companion-state.json",
-                "/.agents/.skills-companion.lock",
+                "/.agents/.agent-companion-state.json",
+                "/.agents/.agent-companion.lock",
             ]
         );
     }
@@ -606,7 +606,7 @@ mod tests {
         fs::write(proj.join(".gitignore"), "target/\n*.log\n").unwrap();
 
         let entries = vec![
-            "/.agents/.skills-companion.lock".to_string(),
+            "/.agents/.agent-companion.lock".to_string(),
             "/.agents/skills/alpha/".to_string(),
             "/.codex/skills/alpha".to_string(),
         ];
@@ -624,7 +624,7 @@ mod tests {
 
         // Update block in place without duplicating user lines
         let entries2 = vec![
-            "/.agents/.skills-companion.lock".to_string(),
+            "/.agents/.agent-companion.lock".to_string(),
             "/.agents/skills/alpha/".to_string(),
         ];
         sync_gitignore(&proj, &entries2, &[]).unwrap();

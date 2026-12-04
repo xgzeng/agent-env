@@ -1,5 +1,5 @@
-//! Binary entrypoint for `skills-companion`.
+//! Binary entrypoint for `agent-companion`.
 
 fn main() -> anyhow::Result<()> {
-    skills_companion::cli::run()
+    agent_companion::cli::run()
 }

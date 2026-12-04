@@ -1,8 +1,8 @@
-# skills-companion
+# Agent Companion
 
 Manage project-level AI coding agent skills and MCP servers from a terminal UI
 or CLI. Skills come from Skills Manager, and project selections live in
-`.skills-companion.toml`.
+`.agent-companion.toml`.
 
 ## Install
 
@@ -13,19 +13,19 @@ Run these commands from the checkout.
 
 ```sh
 cargo install --path . --locked
-alias skc=skills-companion
+alias agc=agent-companion
 ```
 
 ## Quickstart
 
-Run `skc` in your project directory to open the TUI. Press `?` for keybindings.
+Run `agc` in your project directory to open the TUI. Press `?` for keybindings.
 Use `-p <PATH>` or `--project <PATH>` to select a different directory.
 
 ```sh
-skc list                 # Browse skills, presets, and MCP servers
-skc enable idea-wizard   # Enable every matching skill or MCP entry
-skc sync --dry-run       # Preview pending changes
-skc sync                 # Reconcile skills and MCP
+agc list                 # Browse skills, presets, and MCP servers
+agc enable idea-wizard   # Enable every matching skill or MCP entry
+agc sync --dry-run       # Preview pending changes
+agc sync                 # Reconcile skills and MCP
 ```
 
 Use `--skill` or `--mcp` to limit a selection to one catalog. Skill selections
@@ -33,8 +33,8 @@ deploy immediately. MCP selections take effect on sync.
 
 ## Configure the per-user MCP registry (optional)
 
-Create `~/.config/skills-companion/mcp.toml`. If `XDG_CONFIG_HOME` is absolute,
-use `$XDG_CONFIG_HOME/skills-companion/mcp.toml` instead.
+Create `~/.config/agent-companion/mcp.toml`. If `XDG_CONFIG_HOME` is absolute,
+use `$XDG_CONFIG_HOME/agent-companion/mcp.toml` instead.
 
 ```toml
 version = 1
@@ -48,8 +48,8 @@ Replace the command path with your MCP server executable, then select the
 server by ID and sync.
 
 ```sh
-skc enable local-search
-skc sync --mcp
+agc enable local-search
+agc sync --mcp
 ```
 
 MCP deployment is verified on Linux for Codex, Claude Code, and Google

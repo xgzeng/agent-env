@@ -120,7 +120,7 @@ pub fn commit_mutation_with_hook(
     }
 
     // Fast path for clean no-op mutations with no leftover pending cleanup and no fault hooks:
-    // avoid creating .agents/.skills-companion.lock on untouched workspaces.
+    // avoid creating .agents/.agent-companion.lock on untouched workspaces.
     if !plan.has_changes() && matches!(hook, FaultHook::None) {
         let ledger = StateLedger::load(project_root)?;
         if ledger.pending_cleanup.is_empty() {
@@ -150,14 +150,14 @@ pub fn commit_mutation_with_hook(
     if config::snapshot_hash(&toml_path)? != plan.toml_snapshot {
         return Ok(CommitOutcome::HardBlocked(vec![
             HardBlocker::StaleSnapshot {
-                changed_file: ".skills-companion.toml".to_string(),
+                changed_file: ".agent-companion.toml".to_string(),
             },
         ]));
     }
     if ledger::snapshot_hash(&ledger_path)? != plan.ledger_snapshot {
         return Ok(CommitOutcome::HardBlocked(vec![
             HardBlocker::StaleSnapshot {
-                changed_file: ".agents/.skills-companion-state.json".to_string(),
+                changed_file: ".agents/.agent-companion-state.json".to_string(),
             },
         ]));
     }
@@ -224,7 +224,7 @@ pub fn commit_mutation_with_hook(
         .warnings
         .clone_from(&refreshed_plan.warnings);
 
-    // Phase 3b: Write .skills-companion.toml atomically FIRST.
+    // Phase 3b: Write .agent-companion.toml atomically FIRST.
     if refreshed_plan.manifest_changed {
         if matches!(hook, FaultHook::FailManifestWrite) {
             return Err(AppError::FaultInjected("FailManifestWrite".to_string()));
@@ -408,7 +408,7 @@ fn apply_deployments(
             summary.gitignore_removed = out.removed_block;
             if !out.tracked_paths.is_empty() {
                 summary.warnings.push(format!(
-                    "Managed paths already tracked by Git remain in the index until manually untracked (skills-companion never runs git rm --cached): {}",
+                    "Managed paths already tracked by Git remain in the index until manually untracked (agent-companion never runs git rm --cached): {}",
                     out.tracked_paths.join(", ")
                 ));
             }

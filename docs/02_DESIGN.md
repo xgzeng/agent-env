@@ -1,8 +1,8 @@
-# `skills-companion` — Technical Design & Specification
+# `agent-companion` — Technical Design & Specification
 
 > **Status:** Finalized v0.1 baseline with an initial MCP milestone design in §9\
 > **Companion Documents:** [01_PRD.md](01_PRD.md) (Product Requirements & UX) · [v0.1_implementation_plan.md](plans/archive/v0.1_implementation_plan.md) (Archived Implementation Plan)\
-> **Project:** `skills-companion` (recommended symlink alias: `skc`)  
+> **Project:** `agent-companion` (recommended symlink alias: `agc`)\
 > **Stack:** Rust + `ratatui`  
 > **Platforms:** macOS & Linux (Unix symlinks in v0.1; Windows deferred)
 
@@ -12,7 +12,7 @@
 
 ### 1.1 Component Architecture
 
-`skills-companion` is structured as a single Rust binary (`skills-companion`) with direct data-oriented modules and **no multi-source abstraction traits** (Skills Manager is the sole catalog source):
+`agent-companion` is a single Rust binary with data-oriented modules. The skills catalog comes from Skills Manager, and MCP definitions come from the per-user registry.
 
 ```mermaid
 flowchart TD
@@ -21,16 +21,16 @@ flowchart TD
     CLI --> Engine["Project & Sync Engine (operates on plain Catalog data)"]
     TUI --> Engine
     SM -- "Catalog { agents, skills, presets }" --> Engine
-    Engine --> Config["Manifest Codec (.skills-companion.toml)"]
-    Engine --> Ledger["State Ledger (.agents/.skills-companion-state.json)"]
+    Engine --> Config["Manifest Codec (.agent-companion.toml)"]
+    Engine --> Ledger["State Ledger (.agents/.agent-companion-state.json)"]
     Engine --> FS["Safe FS & Symlink Executor + Advisory Lock"]
     Engine --> Git["Git Inspector & Fenced .gitignore Manager"]
 ```
 
 - **`skills_manager` loader**: Concrete ~120 LOC module (`load_catalog`) that runs pre-flight checks, invokes `skills-manager-cli --json` sequentially, and deserializes plain `Catalog` structs (`agents`, `skills`, `presets`). Because the engine consumes `&Catalog` as plain data rather than calling through a trait, unit tests construct `Catalog` values directly and end-to-end CLI tests pass `--skills-manager-cli <fixture-script>` or `HOME=<temp-home>` with zero trait/mock boilerplate.
-- **`config` codec**: Parses, normalizes (alphabetically sorted arrays), and atomically writes `.skills-companion.toml`.
-- **`ledger` codec**: Reads and atomically writes `.agents/.skills-companion-state.json`.
-- **`project` / `sync` engine**: Evaluates effective skill membership, computes deterministic directory hashes, classifies skill/preset/agent states, constructs an all-or-nothing mutation plan, enforces path containment and Class A/B preflight gates, acquires `.agents/.skills-companion.lock`, re-verifies preflight under lock, and executes manifest-first incremental mutations.
+- **`config` codec**: Parses, normalizes (alphabetically sorted arrays), and atomically writes `.agent-companion.toml`.
+- **`ledger` codec**: Reads and atomically writes `.agents/.agent-companion-state.json`.
+- **`project` / `sync` engine**: Evaluates effective skill membership, computes deterministic directory hashes, classifies skill/preset/agent states, constructs an all-or-nothing mutation plan, enforces path containment and Class A/B preflight gates, acquires `.agents/.agent-companion.lock`, re-verifies preflight under lock, and executes manifest-first incremental mutations.
 - **`git` inspector & `.gitignore` manager**: Inspects tracking/ignore state for managed paths and maintains the marker-fenced `.gitignore` block.
 - **`cli` & `tui` frontends**: Thin presentation layers over the shared engine.
 
@@ -41,7 +41,7 @@ We evaluated four integration strategies against upstream `xingkongliang/skills-
 | Option | Approach | Verdict & Rationale |
 |---|---|---|
 | **A. Direct Cargo Git dependency** | Depend on `xingkongliang/skills-manager` (`src-tauri`) | **Rejected.** Upstream `src-tauri/Cargo.toml` packages everything in a single Tauri 2 crate (`app_lib`), pulling in `tauri`, 8 desktop plugins, WebKitGTK/macOS system frameworks, `git2`, `keyring`, and `reqwest` (~16 MB binary and heavy native build requirements for a terminal tool). |
-| **B. Vendor `src-tauri/src/core/`** | Copy ~2–3k LOC of upstream Rust (`tool_adapters.rs`, `skill_store.rs`, etc.) | **Rejected.** Couples `skills-companion` to `rusqlite` C builds, internal SQLite migrations, and upstream's frequent agent-registry commits (`tool_adapters.rs` changes almost weekly as new coding agents launch). |
+| **B. Vendor `src-tauri/src/core/`** | Copy ~2–3k LOC of upstream Rust (`tool_adapters.rs`, `skill_store.rs`, etc.) | **Rejected.** Couples `agent-companion` to `rusqlite` C builds, internal SQLite migrations, and upstream's frequent agent-registry commits (`tool_adapters.rs` changes almost weekly as new coding agents launch). |
 | **C. Direct read-only SQLite queries** | Open `~/.skills-manager/skills-manager.db` directly via `rusqlite` | **Rejected.** Agent directory mappings (`project_relative_skills_dir` across 50+ built-in agents) live in compiled Rust tables inside `skills-manager`, not solely in SQLite tables, and internal DB schemas have no stability contract across upgrades. |
 | **D. `skills-manager-cli --json` subprocess** | Invoke bundled `~/.skills-manager/bin/skills-manager-cli` sequentially | **Selected.** ~120 LOC concrete loader returning a plain `Catalog` struct, zero SQLite/C/Tauri dependencies, automatically inherits newly added upstream agents and `repo set-path` overrides whenever the user updates Skills Manager, and provides a stable JSON surface. |
 
@@ -50,14 +50,14 @@ We evaluated four integration strategies against upstream `xingkongliang/skills-
 1. **Single canonical copy (`.agents/skills/<name>/`) + relative symlinks (`../../.agents/skills/<name>`)**:
    - Avoids N× file duplication and divergent local edits across `.codex/skills/`, `.claude/skills/`, `.cursor/skills/`, etc.
    - Agents scanning `.agents/skills/` natively read the canonical directory directly; non-canonical agents traverse portable relative symlinks that remain valid across machines, Git worktrees, and container mounts.
-2. **Sibling state ledger (`.agents/.skills-companion-state.json`)**:
-   - Placing the ledger at `.agents/.skills-companion-state.json` (sibling to `.agents/skills/`, never inside `.agents/skills/`) ensures agents scanning `.agents/skills/*` never mistake metadata for a skill.
-   - Without a deployment ledger, `sync` cannot distinguish a **stale previously deployed skill** (removed from `.skills-companion.toml` or dropped from an upstream preset — should be cleaned up) from an **unmanaged user-authored local skill** in `.agents/skills/` (must never be touched). Recording `content_hash` and `links` per deployed skill solves stale vs. unmanaged ownership, 3-way drift classification (`In Sync` / `Outdated` / `Modified` / crash-reconciled `NeedRepair`), and cleanup of obsolete symlinks when an agent's target directory changes.
+2. **Sibling state ledger (`.agents/.agent-companion-state.json`)**:
+   - Placing the ledger at `.agents/.agent-companion-state.json` (sibling to `.agents/skills/`, never inside `.agents/skills/`) ensures agents scanning `.agents/skills/*` never mistake metadata for a skill.
+   - Without a deployment ledger, `sync` cannot distinguish a **stale previously deployed skill** (removed from `.agent-companion.toml` or dropped from an upstream preset — should be cleaned up) from an **unmanaged user-authored local skill** in `.agents/skills/` (must never be touched). Recording `content_hash` and `links` per deployed skill solves stale vs. unmanaged ownership, 3-way drift classification (`In Sync` / `Outdated` / `Modified` / crash-reconciled `NeedRepair`), and cleanup of obsolete symlinks when an agent's target directory changes.
 
 ### 1.4 Why Manifest-First Commits & Persistent Lock File?
 
-- **Manifest-first atomic commit**: If skill files and ledger entries were written *before* `.skills-companion.toml` and the manifest write failed, a subsequent `skc sync` would read the old manifest, classify the newly deployed skills as `Stale`, and delete them — undoing the operation `sync` is supposed to recover. Writing `.skills-companion.toml` atomically **first** (after all preflight checks pass under lock) establishes durable user intent so both retrying the command and running `skc sync` converge to the exact same state.
-- **Keeping `.agents/.skills-companion.lock` on disk**: Unlinking an advisory lock file on unlock introduces a classic Unix `flock` inode race (Process A unlinks while Process B locks the unlinked fd, allowing Process C to create and lock a new inode concurrently). Keeping the empty lock file on disk and including `/.agents/.skills-companion.lock` in the managed `.gitignore` block (even after disabling the final skill) eliminates the race without polluting `git status`.
+- **Manifest-first atomic commit**: If skill files and ledger entries were written *before* `.agent-companion.toml` and the manifest write failed, a subsequent `agc sync` would read the old manifest, classify the newly deployed skills as `Stale`, and delete them — undoing the operation `sync` is supposed to recover. Writing `.agent-companion.toml` atomically **first** (after all preflight checks pass under lock) establishes durable user intent so both retrying the command and running `agc sync` converge to the exact same state.
+- **Keeping `.agents/.agent-companion.lock` on disk**: Unlinking an advisory lock file on unlock introduces a classic Unix `flock` inode race (Process A unlinks while Process B locks the unlinked fd, allowing Process C to create and lock a new inode concurrently). Keeping the empty lock file on disk and including `/.agents/.agent-companion.lock` in the managed `.gitignore` block (even after disabling the final skill) eliminates the race without polluting `git status`.
 
 ---
 
@@ -79,10 +79,10 @@ The unsaved-changes quit dialog is centered and sized to its wrapped prompt and 
   2. `SKILLS_MANAGER_CLI` environment variable
   3. Default `$HOME/.skills-manager/bin/skills-manager-cli`
 - **Critical `--skills-root` rule (verified in upstream `skills-manager-cli.rs`)**:
-  `skills-manager-cli`'s own `--skills-root` flag targets an **external skills checkout** and creates a separate hashed namespace/DB via `central_repo::external_base_dir(skills_root)` — it is **NOT** an override of `$HOME/.skills-manager`. Therefore `skills-companion` MUST invoke `skills-manager-cli` **without** `--skills-root` so it reads the user's actual Skills Manager database and configured `repo set-path` library. In integration tests, isolate via `HOME=<temp-home>`.
+  `skills-manager-cli`'s own `--skills-root` flag targets an **external skills checkout** and creates a separate hashed namespace/DB via `central_repo::external_base_dir(skills_root)` — it is **NOT** an override of `$HOME/.skills-manager`. Therefore `agent-companion` MUST invoke `skills-manager-cli` **without** `--skills-root` so it reads the user's actual Skills Manager database and configured `repo set-path` library. In integration tests, isolate via `HOME=<temp-home>`.
 - **Supported CLI baseline**: `skills-manager-cli >= 1.44.0`
 - **Mandatory pure read-only pre-flight check (BEFORE spawning `skills-manager-cli`)**:
-  Because `skills-manager-cli` executes `central_repo::ensure_central_repo(false)` during startup and will create directories/SQLite files if pointed at an uninitialized directory (even on `list` subcommands), `skills-companion` MUST validate via pure read-only filesystem metadata checks and **refuse to spawn `skills-manager-cli`** unless **ALL** of the following hold:
+  Because `skills-manager-cli` executes `central_repo::ensure_central_repo(false)` during startup and will create directories/SQLite files if pointed at an uninitialized directory (even on `list` subcommands), `agent-companion` MUST validate via pure read-only filesystem metadata checks and **refuse to spawn `skills-manager-cli`** unless **ALL** of the following hold:
   1. `$HOME/.skills-manager` exists and is a directory.
   2. The resolved `skills-manager-cli` binary exists and has executable permissions.
   3. `$HOME/.skills-manager/skills-manager.db` exists and is a non-empty regular file (`len > 0`).
@@ -102,9 +102,9 @@ Each central skill's source directory is read from its `path` field returned by 
 ### 2.3 Verified Upstream CLI Behavior & Sequential Execution Rule
 
 Empirically verified against `skills-manager-cli 1.44.0`:
-1. `skills-companion` performs **zero direct writes** to `$HOME/.skills-manager` or global agent directories (`skills_dir`), enforces the Section 2.1 pre-flight check, and invokes only `agents list`, `skills list`, and `presets list`.
+1. `agent-companion` performs **zero direct writes** to `$HOME/.skills-manager` or global agent directories (`skills_dir`), enforces the Section 2.1 pre-flight check, and invokes only `agents list`, `skills list`, and `presets list`.
 2. On an initialized home, `skills-manager-cli` `list` commands run Skills Manager's internal `reindex_from_metadata`, which acquires `$HOME/.skills-manager/.skills-manager.lock` (so a `chmod 0555` read-only `$HOME/.skills-manager` is rejected by `skills-manager-cli` itself) and refreshes `updated_at`/`added_at` timestamps in `scenarios`, `scenario_skills`, and `scenario_skill_tools`, while creating zero new files, modifying zero central library skill files, and leaving all logical catalog/preset/agent/setting values unchanged.
-3. **Sequential invocation requirement**: Because `skills-manager-cli` acquires `.skills-manager.lock` on every invocation, `skills-companion` MUST invoke `agents list`, `skills list`, and `presets list` **sequentially** (never in parallel) to prevent lock contention.
+3. **Sequential invocation requirement**: Because `skills-manager-cli` acquires `.skills-manager.lock` on every invocation, `agent-companion` MUST invoke `agents list`, `skills list`, and `presets list` **sequentially** (never in parallel) to prevent lock contention.
 
 ---
 
@@ -116,10 +116,10 @@ Empirically verified against `skills-manager-cli 1.44.0`:
 `--project <PATH>` overrides it. Resolve relative paths from the current
 working directory and reject missing paths and paths that are not directories.
 
-### 3.2 Project Manifest (`.skills-companion.toml`)
+### 3.2 Project Manifest (`.agent-companion.toml`)
 
 ```toml
-# Project-level presets, skill overrides & agent exclusions for skills-companion.
+# Project-level presets, skill overrides & agent exclusions for agent-companion.
 # Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.
 version = 1
 # Automatically keep the managed .gitignore block synced on changes (default: true).
@@ -140,14 +140,14 @@ disabled = ["codex"]
 ```
 
 **Serialization & default invariants**:
-- Missing file is valid and represents the empty default (`version = 1`, `gitignore = true`, all arrays `[]`). Created lazily on first mutating command or `skc init`.
+- Missing file is valid and represents the empty default (`version = 1`, `gitignore = true`, all arrays `[]`). Created lazily on first mutating command or `agc init`.
 - Unsupported schema versions fail with an upgrade error. The v0.1 binary accepts v1. See [§9.1](#91-commands-and-project-data) for MCP manifest version rules.
 - All string arrays (`presets.enabled`, `skills.enabled`, `skills.disabled`, `agents.disabled`) are deduplicated and sorted lexicographically before writing for deterministic Git diffs.
 - Unknown/missing presets in `presets.enabled` and missing skills in `skills.enabled` are **preserved verbatim** on read/write (never silently dropped). Unknown or globally-disabled agent keys in `agents.disabled` are ignored during symlink calculation without erroring.
 
-### 3.3 Local Deployment State Ledger (`.agents/.skills-companion-state.json`)
+### 3.3 Local Deployment State Ledger (`.agents/.agent-companion-state.json`)
 
-Path: `<project-root>/.agents/.skills-companion-state.json`
+Path: `<project-root>/.agents/.agent-companion-state.json`
 
 ```json
 {
@@ -168,13 +168,13 @@ Path: `<project-root>/.agents/.skills-companion-state.json`
 - `deployed`: BTreeMap keyed by skill name (sorted lexicographically in JSON output).
 - `content_hash`: `"sha256:<64-lower-hex>"` produced by Section 3.5 at copy/adoption time.
 - `deployed_at`: RFC 3339 UTC timestamp.
-- `links`: Sorted list of project-relative POSIX paths (e.g., `".codex/skills/rust-best-practices"`) of symlinks created by `skills-companion` for this skill. Recording `links` ensures obsolete symlinks can be located and removed if an agent is disabled or a custom/updated agent changes its `project_relative_skills_dir`.
+- `links`: Sorted list of project-relative POSIX paths (e.g., `".codex/skills/rust-best-practices"`) of symlinks created by `agent-companion` for this skill. Recording `links` ensures obsolete symlinks can be located and removed if an agent is disabled or a custom/updated agent changes its `project_relative_skills_dir`.
 - `pending_cleanup` (defaults to `[]` when omitted): List of structured records `{ "op": "tmp" | "old" | "del", "skill": "<name>", "nonce": "<16-lower-hex>" }` persisted before an in-flight staged swap or delete. Recovery derives each target strictly as a direct child `<project-root>/.agents/skills/.{op}-{skill}-{nonce}` (validating `op`, single-segment `skill`, 16-char lowercase hex `nonce`, and containment under `.agents/skills/`). Any malformed record raises a **Class A hard blocker** and aborts recovery before any deletion, ensuring neither unrelated project directories (e.g., `docs/`) nor user-authored `.agents/skills/.old-review-notes/` can ever be deleted.
 - Written atomically via temp file in `<project-root>/.agents/` + `rename`.
 
-### 3.4 Advisory Project Lock (`.agents/.skills-companion.lock`)
+### 3.4 Advisory Project Lock (`.agents/.agent-companion.lock`)
 
-- Path: `<project-root>/.agents/.skills-companion.lock`
+- Path: `<project-root>/.agents/.agent-companion.lock`
 - Mechanism: Exclusive non-blocking OS advisory lock (`flock(LOCK_EX | LOCK_NB)` / Rust `File::try_lock()`).
 - Lifecycle: Validated for path containment before opening; **never unlinked on unlock** (kept as a 0-byte file on disk to prevent Unix `flock` unlink/inode races).
 
@@ -195,7 +195,7 @@ To detect drift accurately without coupling to Skills Manager's internal databas
 
 **Independent embedded `.git` check**:
 - Because hashing excludes `.git`, a user running `git init` and committing existing files inside `.agents/skills/<name>/` leaves `live_hash == deployed_hash`.
-- Therefore, independently of content hashing, `skills-companion` MUST scan `.agents/skills/<name>/` via `lstat` for any `.git` entry (directory or worktree gitfile at `.agents/skills/<name>/.git` or nested subdirectory) before deleting or overwriting `.agents/skills/<name>/`. If present, raise a **Class B `Embedded Git Repository` blocker**.
+- Therefore, independently of content hashing, `agent-companion` MUST scan `.agents/skills/<name>/` via `lstat` for any `.git` entry (directory or worktree gitfile at `.agents/skills/<name>/.git` or nested subdirectory) before deleting or overwriting `.agents/skills/<name>/`. If present, raise a **Class B `Embedded Git Repository` blocker**.
 
 ---
 
@@ -279,10 +279,10 @@ Let:
 |---|---|---|
 | `Missing from Library` | `in_eff && !in_lib` | Preserved in manifest (and on disk if previously deployed); reported clearly. If explicitly requested via `enable`, Class A blocker. |
 | `Enabled (In Sync)` | `in_eff && in_lib && in_ledger && on_disk && live_hash == central_hash && deployed_hash == central_hash && links_ok` | Clean no-op on both `sync` and `sync --update` (even if `has_git` is true, since no overwrite occurs; `disable` still raises Class B `Embedded Git Repository` if `has_git`). |
-| `Enabled (NeedRepair)` | `in_eff && in_lib` AND one of:<br>1. `!on_disk` (not yet copied)<br>2. `!in_ledger && on_disk && live_hash == central_hash` (**fresh-clone adoption**)<br>3. `in_ledger && on_disk && live_hash == central_hash && deployed_hash != central_hash` (**crash-reconciled ledger repair**)<br>4. `in_ledger && on_disk && live_hash == central_hash && deployed_hash == central_hash && !links_ok` (missing/broken/obsolete symlinks) | Repaired automatically by plain `skc sync` (copies missing dir, writes/repairs `ledger.deployed[S]`, reconciles symlinks) **without `--force`**. |
+| `Enabled (NeedRepair)` | `in_eff && in_lib` AND one of:<br>1. `!on_disk` (not yet copied)<br>2. `!in_ledger && on_disk && live_hash == central_hash` (**fresh-clone adoption**)<br>3. `in_ledger && on_disk && live_hash == central_hash && deployed_hash != central_hash` (**crash-reconciled ledger repair**)<br>4. `in_ledger && on_disk && live_hash == central_hash && deployed_hash == central_hash && !links_ok` (missing/broken/obsolete symlinks) | Repaired automatically by plain `agc sync` (copies missing dir, writes/repairs `ledger.deployed[S]`, reconciles symlinks) **without `--force`**. |
 | `Conflict (Unmanaged)` | `in_eff && in_lib && !in_ledger && on_disk && live_hash != central_hash` | **Never** linked or silently claimed. Raises Class B `Unmanaged Conflict` blocker; requires TUI confirmation or `--force` to overwrite from library and record in ledger. |
-| `Enabled (Outdated)` | `in_eff && in_lib && in_ledger && on_disk && live_hash != central_hash && live_hash == deployed_hash` | Plain `skc sync` reconciles symlinks if `!links_ok` and **leaves skill files untouched**. `skc sync --update` (or TUI `u` followed by Save) updates cleanly from library without edit-loss prompt (unless `has_git`, which raises Class B `Embedded Git Repository`). |
-| `Enabled (Modified)` | `in_eff && in_lib && in_ledger && on_disk && live_hash != central_hash && live_hash != deployed_hash` | Plain `skc sync` reconciles symlinks if `!links_ok` and **preserves local edits**. `skc sync --update`, `u`, or `disable` raises Class B `Edit-Loss` blocker (plus `Embedded Git Repository` if `has_git`). |
+| `Enabled (Outdated)` | `in_eff && in_lib && in_ledger && on_disk && live_hash != central_hash && live_hash == deployed_hash` | Plain `agc sync` reconciles symlinks if `!links_ok` and **leaves skill files untouched**. `agc sync --update` (or TUI `u` followed by Save) updates cleanly from library without edit-loss prompt (unless `has_git`, which raises Class B `Embedded Git Repository`). |
+| `Enabled (Modified)` | `in_eff && in_lib && in_ledger && on_disk && live_hash != central_hash && live_hash != deployed_hash` | Plain `agc sync` reconciles symlinks if `!links_ok` and **preserves local edits**. `agc sync --update`, `u`, or `disable` raises Class B `Edit-Loss` blocker (plus `Embedded Git Repository` if `has_git`). |
 | `Stale` | `!in_eff && in_ledger` (**whether `on_disk` is true OR false**) | - If `any_missing_preset`: passive `sync` **blocks stale cleanup**, warns `Missing Preset`, and preserves copy/links/ledger.<br>- If `!any_missing_preset` (or explicit `disable S`): removes managed symlinks (`recorded_links` + active dirs), deletes `.agents/skills/<S>` if `on_disk` (guarded by Class B edit-loss if `live_hash != deployed_hash && (!in_lib || live_hash != central_hash)` and Class B embedded-`.git` if `has_git`), and deletes `S` from `ledger.deployed`. If `!on_disk`, cleans up dangling symlinks and orphaned ledger entry immediately with no guard needed. |
 | `Disabled (Override)` | `!in_eff && S ∈ manifest.skills.disabled && (covered_by_enabled_preset(S) || any_missing_preset)` (once not `Stale`) | Displayed with `override off` badge. |
 | `Unmanaged` | `!in_eff && !in_ledger && on_disk` (with `SKILL.md`) | Strictly read-only visibility — never symlinked, modified, gitignored, or deleted. |
@@ -296,7 +296,7 @@ Let:
 
 ### 5.1 Resolved-Path Containment Invariant (Class A — Unconditional)
 
-Before writing, creating, unlinking, or deleting **any** path `P` (`.skills-companion.toml`, `.agents/.skills-companion-state.json`, `.agents/.skills-companion.lock`, `.gitignore`, `.agents/skills/<name>`, temporary staging dirs, `<agent_skills_dir>/<name>`, or obsolete `links` read from `.agents/.skills-companion-state.json`):
+Before writing, creating, unlinking, or deleting **any** path `P` (`.agent-companion.toml`, `.agents/.agent-companion-state.json`, `.agents/.agent-companion.lock`, `.gitignore`, `.agents/skills/<name>`, temporary staging dirs, `<agent_skills_dir>/<name>`, or obsolete `links` read from `.agents/.agent-companion-state.json`):
 
 1. Compute `canonical_project_root = fs::canonicalize(project_root)`.
 2. Validate every skill name is a single safe path segment: non-empty, not `.` or `..`, and contains no `/`, `\`, or NUL bytes.
@@ -312,7 +312,7 @@ Any violation is a **Class A unconditional hard blocker** — never bypassed by 
 
 | Class | Bypassable? | Conditions |
 |---|---|---|
-| **Class A — Unconditional Hard Blockers** | **NEVER** (not even with `--force`; CLI must never suggest `--force`; TUI shows error notice with no confirm button) | 1. **Missing source skill or preset**: Requested skill (`enable A B` where `B` is missing) or preset (`preset enable Missing`) is absent from local Skills Manager.<br>2. **Path containment / malformed path violation**: Section 5.1 check fails.<br>3. **Concurrent mutation / lock contention**: `.agents/.skills-companion.lock` is held by another process, OR `.skills-companion.toml` / `.agents/.skills-companion-state.json` changed on disk between planning and commit. |
+| **Class A — Unconditional Hard Blockers** | **NEVER** (not even with `--force`; CLI must never suggest `--force`; TUI shows error notice with no confirm button) | 1. **Missing source skill or preset**: Requested skill (`enable A B` where `B` is missing) or preset (`preset enable Missing`) is absent from local Skills Manager.<br>2. **Path containment / malformed path violation**: Section 5.1 check fails.<br>3. **Concurrent mutation / lock contention**: `.agents/.agent-companion.lock` is held by another process, OR `.agent-companion.toml` / `.agents/.agent-companion-state.json` changed on disk between planning and commit. |
 | **Class B — Confirmable Blockers** | **Yes** — via TUI Confirmation Dialog or CLI `--force`, **only when zero Class A blockers exist** | 1. **Unmanaged conflict**: Foreign file/dir/symlink at `<agent_skills_dir>/<name>`, or `Conflict (Unmanaged)` at `.agents/skills/<name>/` (`!in_ledger && live_hash != central_hash`).<br>2. **Edit-loss guard**: Deleting or overwriting a ledger-tracked `.agents/skills/<name>/` where `live_hash != deployed_hash && live_hash != central_hash`.<br>3. **Embedded Git repository**: Deleting or overwriting `.agents/skills/<name>/` when an embedded `.git` directory or worktree gitfile exists inside it (even if `live_hash == deployed_hash`). |
 
 ### 5.3 Three-Phase Transactional Execution Order
@@ -320,8 +320,8 @@ Any violation is a **Class A unconditional hard blocker** — never bypassed by 
 Every mutating operation (`enable`, `disable`, `preset enable`, `preset disable`, `sync [--update]`, `agents enable/disable/reset`, `gitignore`, `init`) executes in three strict phases:
 
 #### Phase 1 — Snapshot, Plan & Preflight (Zero Writes)
-1. Record a concurrency snapshot `(toml_bytes_hash_or_absent, ledger_bytes_hash_or_absent)` of `.skills-companion.toml` and `.agents/.skills-companion-state.json`. Both CLI and TUI run Phases 1–2 lock-free so aborted/cancelled operations perform zero disk writes (never creating `.agents/` or `.agents/.skills-companion.lock`), acquiring the project lock only at Step 3a.
-2. Compute the complete target `.skills-companion.toml`, per-skill copy/adopt/update/delete operations, symlink create/unlink operations (including `recorded_links \ desired_links`), target ledger updates, and managed `.gitignore` update.
+1. Record a concurrency snapshot `(toml_bytes_hash_or_absent, ledger_bytes_hash_or_absent)` of `.agent-companion.toml` and `.agents/.agent-companion-state.json`. Both CLI and TUI run Phases 1–2 lock-free so aborted/cancelled operations perform zero disk writes (never creating `.agents/` or `.agents/.agent-companion.lock`), acquiring the project lock only at Step 3a.
+2. Compute the complete target `.agent-companion.toml`, per-skill copy/adopt/update/delete operations, symlink create/unlink operations (including `recorded_links \ desired_links`), target ledger updates, and managed `.gitignore` update.
 3. Evaluate Section 5.1 containment and scan **all** affected paths up front, collecting every Class A and Class B blocker across the entire batch (e.g., if the 2nd skill in a preset has a blocker, find it before touching the 1st skill).
 
 `sync --dry-run` uses this same planner with the requested `--update` setting
@@ -342,37 +342,37 @@ An applying sync performs its own preflight and lock-time checks.
 
 #### Phase 3 — Lock, Full Re-Preflight Under Lock, Manifest-First Write & Incremental Materialization
 - **Step 3a (Acquire lock & full re-preflight under lock)**:
-  1. Ensure `.agents/` exists (containment-checked) and acquire exclusive non-blocking `flock` on `.agents/.skills-companion.lock` (keep lock file on disk after unlocking). If lock acquisition fails (`WouldBlock`), abort with Class A concurrent-process error (**zero writes**).
-  2. Re-read `.skills-companion.toml` and `.agents/.skills-companion-state.json` and compare against the Phase 1 concurrency snapshot. If either changed, release lock and abort with Class A stale-snapshot error (**zero writes**; TUI auto-refreshes view).
+  1. Ensure `.agents/` exists (containment-checked) and acquire exclusive non-blocking `flock` on `.agents/.agent-companion.lock` (keep lock file on disk after unlocking). If lock acquisition fails (`WouldBlock`), abort with Class A concurrent-process error (**zero writes**).
+  2. Re-read `.agent-companion.toml` and `.agents/.agent-companion-state.json` and compare against the Phase 1 concurrency snapshot. If either changed, release lock and abort with Class A stale-snapshot error (**zero writes**; TUI auto-refreshes view).
   3. **Re-run full preflight across every affected disk path under lock** (re-checking containment, live directory hashes, embedded `.git` markers, and foreign symlink/file conflicts):
      - If any Class A blocker appeared: release lock and abort (**zero writes**).
      - If any Class B blocker appeared or changed such that `current_blockers ⊈ confirmed_blockers` (for example, an external editor saved an edit to skill `B` while the user was confirming deletion of skill `A` in the TUI): release lock with **zero writes**; in TUI, update the plan and open a **revised Confirmation Dialog** showing the full updated blocker list.
-- **Step 3b (Write `.skills-companion.toml` atomically FIRST)**:
-  - If the manifest content changed (or `skc init`), write to `.skills-companion.toml.tmp.<pid>` in `<project-root>`, `sync_data`, and `fs::rename` over `.skills-companion.toml` **before** modifying any skill directory, symlink, or ledger entry.
-  - *Invariant*: If writing `.skills-companion.toml` fails, **zero** skill copies, symlinks, ledger records, or `.gitignore` lines have been touched.
+- **Step 3b (Write `.agent-companion.toml` atomically FIRST)**:
+  - If the manifest content changed (or `agc init`), write to `.agent-companion.toml.tmp.<pid>` in `<project-root>`, `sync_data`, and `fs::rename` over `.agent-companion.toml` **before** modifying any skill directory, symlink, or ledger entry.
+  - *Invariant*: If writing `.agent-companion.toml` fails, **zero** skill copies, symlinks, ledger records, or `.gitignore` lines have been touched.
 - **Step 3c (Materialize disk state & persist ledger incrementally)**:
   - **Removals (`disable` / `Stale`)**:
     1. Unlink all managed symlinks for `<S>` (`recorded_links` ∪ active target dirs) **first** (so agents never observe a symlink pointing at a half-deleted directory).
     2. Delete `.agents/skills/<S>/` (if present; move to `.agents/skills/.del-<S>-<nonce>` then `remove_dir_all` so directory disappearance is atomic).
-    3. Remove `<S>` from `.agents/.skills-companion-state.json` via atomic write + `rename`.
+    3. Remove `<S>` from `.agents/.agent-companion-state.json` via atomic write + `rename`.
   - **Deployments / Updates / Adoptions**:
     1. If copying/updating files: copy from `<central_path>` into `.agents/skills/.tmp-<S>-<nonce>`; if replacing an existing `.agents/skills/<S>`, swap via temporary backup `.agents/skills/.old-<S>-<nonce>`, `rename` `.tmp` → `<S>`, and `remove_dir_all(.old)`.
     2. Reconcile symlinks: unlink obsolete managed links in `recorded_links \ desired_links`, and create/replace symlinks in `desired_links`.
     3. Update `ledger.deployed[S]` via atomic write + `rename` immediately after each skill completes:
        - If files were copied/updated from the central library, adopted on fresh clone (`live_hash == central_hash`), or hash-repaired after an interrupted copy swap (`live_hash == central_hash && deployed_hash != central_hash`): set `content_hash = central_hash`, `deployed_at = now`, and `links = desired_links`.
-       - If performing a **link-only reconciliation** without copying/verifying matching central content (e.g., plain `skc sync` or agent toggle on an `Enabled (Outdated)` or `Enabled (Modified)` skill): update **only `links = desired_links`** and **preserve the existing `content_hash` and `deployed_at`** unchanged (so an untouched `Outdated` copy stays `Outdated` rather than appearing `Modified`).
-  - **Managed `.gitignore`**: If `manifest.gitignore == true` or `.gitignore` already contains a managed block (whenever managed state or changes exist), or when running `skc gitignore`, update `.gitignore` atomically (Section 6.2). On `skc gitignore --remove`, strip the managed block and set `gitignore = false`.
-  - Release `.agents/.skills-companion.lock` (leaving the 0-byte lock file on disk).
+       - If performing a **link-only reconciliation** without copying/verifying matching central content (e.g., plain `agc sync` or agent toggle on an `Enabled (Outdated)` or `Enabled (Modified)` skill): update **only `links = desired_links`** and **preserve the existing `content_hash` and `deployed_at`** unchanged (so an untouched `Outdated` copy stays `Outdated` rather than appearing `Modified`).
+  - **Managed `.gitignore`**: If `manifest.gitignore == true` or `.gitignore` already contains a managed block (whenever managed state or changes exist), or when running `agc gitignore`, update `.gitignore` atomically (Section 6.2). On `agc gitignore --remove`, strip the managed block and set `gitignore = false`.
+  - Release `.agents/.agent-companion.lock` (leaving the 0-byte lock file on disk).
 
 ### 5.4 Crash-Recovery & Convergence Matrix
 
-| Interruption Window | On-Disk State After Crash | Recovery on Retry of Original Command | Recovery on `skc sync` |
+| Interruption Window | On-Disk State After Crash | Recovery on Retry of Original Command | Recovery on `agc sync` |
 |---|---|---|---|
 | Crash **before or during Step 3b** (manifest `rename` fails) | Old manifest, untouched skills/links/ledger | Re-plans from clean initial state | No-op (clean initial state) |
 | Crash **after Step 3b** during multi-skill `enable` / `preset enable` (1st skill done, 2nd not copied) | New manifest has both; 1st skill `In Sync`; 2nd skill `Enabled (NeedRepair)` (`!on_disk`) | `enable`/`preset enable` sees manifest already updated, deploys 2nd `NeedRepair` skill | `sync` deploys 2nd `NeedRepair` skill (exact same converged state!) |
 | Crash **between atomic copy swap and ledger write** during `sync --update` | `.agents/skills/<S>` has `live_hash == central_hash`, ledger still has old `deployed_hash` | Classified as `Enabled (NeedRepair)` (`live == central != deployed`), **not** `Modified`; repairs ledger hash without `--force` | Repairs ledger hash and symlinks without `--force` |
 | Crash **during `disable S` after Step 3b manifest write** (either before OR after deleting `.agents/skills/<S>`) | Manifest excludes `S`; `ledger.deployed[S]` still exists (with `.agents/skills/<S>` still on disk or already deleted) and managed symlinks may remain | `disable S` Branch B runs the same guarded removal path: unlinks managed symlinks, deletes `.agents/skills/<S>` if present (keeping ledger entry until gone), then removes `ledger.deployed[S]` | `Stale` (`!in_eff && in_ledger`) runs the exact same guarded removal path and converges to the same clean state |
-| Crash **mid-batch during `sync --update`** (skill 1 updated, skill 2 still `Outdated`) | Skill 1 `In Sync` (or `NeedRepair` if before ledger write); Skill 2 `Enabled (Outdated)` | Retrying `skc sync --update` updates Skill 2 | Plain `skc sync` repairs any interrupted ledger/links on Skill 1 while intentionally leaving untouched `Outdated` Skill 2 alone |
+| Crash **mid-batch during `sync --update`** (skill 1 updated, skill 2 still `Outdated`) | Skill 1 `In Sync` (or `NeedRepair` if before ledger write); Skill 2 `Enabled (Outdated)` | Retrying `agc sync --update` updates Skill 2 | Plain `agc sync` repairs any interrupted ledger/links on Skill 1 while intentionally leaving untouched `Outdated` Skill 2 alone |
 
 ---
 
@@ -386,36 +386,36 @@ When `<project-root>` is inside a Git worktree:
    - **`No Managed Skills`**: `effective_enabled` and `ledger.deployed` are both empty.
    - **`Ignored`**: Every existing managed skill path is ignored by Git and none are tracked in the index.
    - **`Tracked`**: Every existing managed skill path is tracked in the Git index.
-   - **`Untracked / Mixed`**: At least one managed skill path is untracked & unignored (or a mix of tracked and ignored/untracked paths exists) — surfaced with a `⚠` badge in TUI header and `skc status`.
+   - **`Untracked / Mixed`**: At least one managed skill path is untracked & unignored (or a mix of tracked and ignored/untracked paths exists) — surfaced with a `⚠` badge in TUI header and `agc status`.
 
 ### 6.2 Marker-Fenced `.gitignore` Specification
 
 Markers in `<project-root>/.gitignore`:
 ```gitignore
-# >>> skills-companion managed (do not edit) >>>
-/.agents/.skills-companion-state.json
-/.agents/.skills-companion.lock
+# >>> agent-companion managed (do not edit) >>>
+/.agents/.agent-companion-state.json
+/.agents/.agent-companion.lock
 /.agents/skills/rust-best-practices/
 /.agents/skills/rust-review/
 /.codex/skills/rust-best-practices
 /.codex/skills/rust-review
-# <<< skills-companion managed <<<
+# <<< agent-companion managed <<<
 ```
 
 **Exact entry-generation rules**:
 1. Compute `managed_ignore_entries` as the sorted, deduplicated union of:
-   - `/.agents/.skills-companion-state.json` **iff** `<project-root>/.agents/.skills-companion-state.json` exists on disk (or is being written in this transaction).
-   - `/.agents/.skills-companion.lock` **iff** `<project-root>/.agents/.skills-companion.lock` exists on disk (note: because Step 3a creates and retains `.agents/.skills-companion.lock` on disk, disabling the final skill MUST keep `/.agents/.skills-companion.lock` — and `/.agents/.skills-companion-state.json` if still present — inside the managed `.gitignore` block so `git status` never exposes them as untracked!).
+   - `/.agents/.agent-companion-state.json` **iff** `<project-root>/.agents/.agent-companion-state.json` exists on disk (or is being written in this transaction).
+   - `/.agents/.agent-companion.lock` **iff** `<project-root>/.agents/.agent-companion.lock` exists on disk (note: because Step 3a creates and retains `.agents/.agent-companion.lock` on disk, disabling the final skill MUST keep `/.agents/.agent-companion.lock` — and `/.agents/.agent-companion-state.json` if still present — inside the managed `.gitignore` block so `git status` never exposes them as untracked!).
    - For every skill `S ∈ effective_enabled`: `/.agents/skills/<S>/` and `/<D>/<S>` for each `D ∈ active_target_dirs`.
    - For every **deferred/preserved deployment** `S ∈ ledger.deployed` still remaining after the transaction (e.g., preserved due to `any_missing_preset` or unconfirmed edit-loss): `/.agents/skills/<S>/` (if present) and `/<link>` for each `link ∈ ledger.deployed[S].links`.
-2. **Never** emit a blanket `/.agents/skills/` ignore rule (which would hide `Unmanaged` project-local skills), and **never** emit `/.skills-companion.toml`.
+2. **Never** emit a blanket `/.agents/skills/` ignore rule (which would hide `Unmanaged` project-local skills), and **never** emit `/.agent-companion.toml`.
 3. **Block update / removal rules**:
-   - On `skc gitignore --remove`: strip the fenced block (and any single trailing blank line introduced with it) from `.gitignore`, preserving all user lines outside the markers verbatim, and set `gitignore = false` if `.skills-companion.toml` exists.
-   - On `skc gitignore` (or TUI `i` followed by Save): set `gitignore = true` if `.skills-companion.toml` exists, and update `.gitignore` as below.
+   - On `agc gitignore --remove`: strip the fenced block (and any single trailing blank line introduced with it) from `.gitignore`, preserving all user lines outside the markers verbatim, and set `gitignore = false` if `.agent-companion.toml` exists.
+   - On `agc gitignore` (or TUI `i` followed by Save): set `gitignore = true` if `.agent-companion.toml` exists, and update `.gitignore` as below.
    - On any other mutation (`init`, `enable`, `disable`, `preset`, `agents`, `sync`, `update`): automatically update `.gitignore` whenever (`manifest.gitignore == true` or `.gitignore` already contains a managed block) and managed state or changes exist (leaving untouched empty workspaces as pure no-ops on `sync`).
    - Otherwise, when updating `.gitignore`:
      - If `managed_ignore_entries` is non-empty: replace the existing fenced block in-place (or append after a newline if absent; create `.gitignore` if missing) via atomic temp-file write + `rename`.
-     - Remove the fenced block automatically **only when `managed_ignore_entries` is completely empty** (i.e., `effective_enabled` is empty, `ledger.deployed` is empty, AND neither `.agents/.skills-companion-state.json` nor `.agents/.skills-companion.lock` exists on disk).
+     - Remove the fenced block automatically **only when `managed_ignore_entries` is completely empty** (i.e., `effective_enabled` is empty, `ledger.deployed` is empty, AND neither `.agents/.agent-companion-state.json` nor `.agents/.agent-companion.lock` exists on disk).
 4. **Git index safety**: Never execute `git rm --cached`. If any path in `managed_ignore_entries` is currently tracked in the Git index (`git ls-files`), emit an informational warning explaining that already-committed files remain tracked by Git until manually untracked.
 
 ---
@@ -429,38 +429,38 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
    - Refreshing sequentially (`agents list`, `skills list`, `presets list`) against an initialized `skills-manager-cli >= 1.44.0` fixture creates zero new files, leaves central skill files byte-identical, and leaves all logical catalog/preset/agent/setting values unchanged (accounting for `skills-manager-cli`'s own `updated_at`/`added_at` reindex timestamps in `scenarios*`).
 2. **Missing preset safeguards (stale cleanup, override pruning, explicit disable & `.gitignore`)**:
    - Deploy preset `Rust` (`rust-best-practices`, `rust-review`) with `gitignore = true`, alongside an `Unmanaged` `.agents/skills/my-local-skill/SKILL.md`. Also enable preset `Jeffrey` and disable `rust-review` (`[skills] disabled = ["rust-review"]`).
-   - Remove `Rust` from the local catalog and run `sync` + `skc preset disable Jeffrey`: verify (a) `Missing Preset` is reported and deployed `Rust` skills are preserved, (b) `rust-review` remains preserved in `[skills] disabled`, and (c) the `.gitignore` block retains entries for the preserved copies, symlinks, state ledger, and lock file (`git status` reports zero newly untracked managed files).
-   - While `Rust` is still missing, run explicit `skc disable rust-best-practices`: verify `rust-best-practices` is added to `[skills] disabled` and its guarded copy/symlinks/ledger entry are removed (while any other preserved member stays intact).
+   - Remove `Rust` from the local catalog and run `sync` + `agc preset disable Jeffrey`: verify (a) `Missing Preset` is reported and deployed `Rust` skills are preserved, (b) `rust-review` remains preserved in `[skills] disabled`, and (c) the `.gitignore` block retains entries for the preserved copies, symlinks, state ledger, and lock file (`git status` reports zero newly untracked managed files).
+   - While `Rust` is still missing, run explicit `agc disable rust-best-practices`: verify `rust-best-practices` is added to `[skills] disabled` and its guarded copy/symlinks/ledger entry are removed (while any other preserved member stays intact).
    - Restore `Rust` and run `sync` → verify both `rust-review` and `rust-best-practices` remain `Disabled (Override)` and `my-local-skill` survives; also verify a resolved preset dropping a member cleans up that clean member on `sync`.
 3. **Embedded `.git` protection**:
    - Deploy a clean skill `S`, run `git init` and commit its existing files inside `.agents/skills/S/` (so `live_hash == deployed_hash == central_hash`).
-   - Verify: (a) `skc disable S` refuses with a Class B `Embedded Git Repository` blocker (preserving `.git`) unless confirmed / `--force`; (b) `skc sync --update` is a clean no-op while `S` is already in sync; (c) after changing a file in the central library copy (making `S` `Outdated`), `skc sync --update` refuses with `Embedded Git Repository` unless confirmed / `--force`.
+   - Verify: (a) `agc disable S` refuses with a Class B `Embedded Git Repository` blocker (preserving `.git`) unless confirmed / `--force`; (b) `agc sync --update` is a clean no-op while `S` is already in sync; (c) after changing a file in the central library copy (making `S` `Outdated`), `agc sync --update` refuses with `Embedded Git Repository` unless confirmed / `--force`.
 4. **Concurrent mutation serialization & commit-time re-preflight**:
    - (a) Run concurrent `enable A` and `enable B` (parallel CLI runs and stale-snapshot TUI commit after CLI enables `A`): verify either both `A` and `B` survive, OR one caller cleanly receives a lock/stale-snapshot Class A error with zero lost updates.
    - (b) Start a TUI preset disable for `{A, B}` where `A` is modified and `B` is clean (confirmation dialog warns only about `A`), then modify `B` on disk before confirming: verify commit-time re-preflight under the lock aborts with zero writes and presents a revised confirmation listing `{A, B}`.
 5. **Crash recovery (copy-swap, interrupted disable & `sync --update` retry)**:
-   - (a) Simulate a crash after `sync --update` swaps `.agents/skills/S/` to `central_hash` but before writing the ledger (`live_hash == central_hash != deployed_hash`): verify `S` is classified as `Enabled (NeedRepair)` (not `Modified`), and `skc sync` repairs `deployed[S].content_hash` without `--force`.
-   - (b) Simulate crashes during `disable S` after `.skills-companion.toml` is written — both **before** deleting `.agents/skills/<S>` and **immediately after** deleting `.agents/skills/<S>` while its ledger entry and a dangling managed symlink remain: verify both `skc sync` and retrying `skc disable S` finish removing symlinks, `.agents/skills/<S>` (if present, respecting edit-loss/embedded-`.git` guards), and the ledger entry (leaving zero stranded `Unmanaged` copies).
-   - (c) Interrupt `sync --update` after updating 1 of 2 `Outdated` skills (and also delete a symlink on the untouched `Outdated` skill): verify plain `skc sync` repairs the missing symlink while preserving the untouched skill's original `deployed_hash` and `Enabled (Outdated)` status (never misclassifying it as `Modified`), and retrying `skc sync --update` updates it cleanly without `--force`.
+   - (a) Simulate a crash after `sync --update` swaps `.agents/skills/S/` to `central_hash` but before writing the ledger (`live_hash == central_hash != deployed_hash`): verify `S` is classified as `Enabled (NeedRepair)` (not `Modified`), and `agc sync` repairs `deployed[S].content_hash` without `--force`.
+   - (b) Simulate crashes during `disable S` after `.agent-companion.toml` is written — both **before** deleting `.agents/skills/<S>` and **immediately after** deleting `.agents/skills/<S>` while its ledger entry and a dangling managed symlink remain: verify both `agc sync` and retrying `agc disable S` finish removing symlinks, `.agents/skills/<S>` (if present, respecting edit-loss/embedded-`.git` guards), and the ledger entry (leaving zero stranded `Unmanaged` copies).
+   - (c) Interrupt `sync --update` after updating 1 of 2 `Outdated` skills (and also delete a symlink on the untouched `Outdated` skill): verify plain `agc sync` repairs the missing symlink while preserving the untouched skill's original `deployed_hash` and `Enabled (Outdated)` status (never misclassifying it as `Modified`), and retrying `agc sync --update` updates it cleanly without `--force`.
 6. **Manifest-first execution & convergent recovery**:
    - (a) Injecting a manifest write failure during `preset enable` leaves zero skill copies, symlinks, or ledger entries on disk.
-   - (b) Injecting an I/O failure *after* manifest write and the 1st skill's deployment leaves both `skc sync` and retrying `preset enable` converging to the exact same state (completing the 2nd skill without undoing the 1st).
+   - (b) Injecting an I/O failure *after* manifest write and the 1st skill's deployment leaves both `agc sync` and retrying `preset enable` converging to the exact same state (completing the 2nd skill without undoing the 1st).
 7. **Unmanaged collision vs. fresh-clone adoption**:
    - (a) When `.agents/skills/review/` has no ledger entry and differs from the central library while `review` is added to the manifest, `sync` refuses to link or overwrite it (`Conflict (Unmanaged)`) until confirmed / `--force`.
    - (b) When `.agents/skills/review/` has no ledger entry and is byte-identical (`live_hash == central_hash`, simulating a fresh clone of vendored copies), `sync` adopts it cleanly into the ledger and creates symlinks.
 8. **Resolved-path containment (even with `--force`)**:
-   - Symlink `<project-root>/.codex/skills` to an external directory outside `<project-root>` (simulating `~/.codex/skills`). Verify both `skc enable foo` and `skc enable foo --force` fail unconditionally in preflight with zero writes outside `<project-root>` and zero manifest changes.
+   - Symlink `<project-root>/.codex/skills` to an external directory outside `<project-root>` (simulating `~/.codex/skills`). Verify both `agc enable foo` and `agc enable foo --force` fail unconditionally in preflight with zero writes outside `<project-root>` and zero manifest changes.
 9. **Unconditional missing-source blocker**:
-   - Run `skc enable A B`, `skc enable A B --force`, and TUI confirmation when `A` exists and `B` is missing from the library → verify all fail unconditionally leaving `A`, `.skills-companion.toml`, ledger, and disk untouched.
+   - Run `agc enable A B`, `agc enable A B --force`, and TUI confirmation when `A` exists and `B` is missing from the library → verify all fail unconditionally leaving `A`, `.agent-companion.toml`, ledger, and disk untouched.
 10. **Effective-set `enable` idempotency & stale-override recovery**:
-    - (a) Running `enable S` when `S` is already active via preset `P` leaves `.skills-companion.toml` unchanged so disabling `P` later removes `S`.
+    - (a) Running `enable S` when `S` is already active via preset `P` leaves `.agent-companion.toml` unchanged so disabling `P` later removes `S`.
     - (b) When `S` has a stale `[skills] disabled` override after upstream removes `S` from `P`, running `enable S` removes the stale override, adds `S` to `[skills] enabled`, and deploys `S`.
 11. **All-or-nothing preflight on Class B conflicts & TUI cancel**:
-    - When a 2-skill preset hits an unmanaged conflict on the 2nd skill (or the user cancels the TUI confirmation dialog), zero changes are written to `.skills-companion.toml`, ledger, `.gitignore`, or disk; after resolving or passing `--force`, retrying converges cleanly.
+    - When a 2-skill preset hits an unmanaged conflict on the 2nd skill (or the user cancels the TUI confirmation dialog), zero changes are written to `.agent-companion.toml`, ledger, `.gitignore`, or disk; after resolving or passing `--force`, retrying converges cleanly.
 12. **Obsolete symlink cleanup, shared-directory toggles & final-skill `.gitignore` cleanliness**:
     - (a) Deploy `S` when custom agent `foo` uses `.foo-old/skills`, change `foo`'s `project_relative_skills_dir` to `.foo-new/skills`, and run `sync` → verify `.foo-new/skills/S` is created, `.foo-old/skills/S` (recorded in ledger `links` and verified as a managed symlink) is removed, and a non-managed directory in `.foo-old/skills` is preserved untouched.
     - (b) Disabling one of two enabled agents sharing `.trae/skills` preserves the symlink and reports it as still linked, while disabling both removes managed symlinks and leaves unmanaged local files and empty directories intact.
-    - (c) Enable a single skill with `gitignore = true` and then disable that final skill → verify `git status --porcelain` reports zero untracked `.agents/.skills-companion-state.json` or `.agents/.skills-companion.lock` files.
+    - (c) Enable a single skill with `gitignore = true` and then disable that final skill → verify `git status --porcelain` reports zero untracked `.agents/.agent-companion-state.json` or `.agents/.agent-companion.lock` files.
 
 ---
 
@@ -469,12 +469,12 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
 | Topic | Decision |
 |---|---|
 | Skills Manager integration | Sequential read-only `list` subprocess calls to bundled `skills-manager-cli >= 1.44.0 --json` (invoked without `--skills-root`, gated by pure read-only pre-flight checks on `$HOME/.skills-manager/skills-manager.db` + binary) |
-| Deployment ledger | Local `.agents/.skills-companion-state.json` records deployed skill names, deployed SHA-256 hashes, and project-relative `links` |
-| Transaction, concurrency, blocker classes & containment | Persistent advisory lock (`.agents/.skills-companion.lock`) + manifest/ledger snapshot check + full preflight re-check under lock (re-prompts TUI if a new edit/conflict appears while a dialog is open); Class A hard blockers vs. Class B confirmable blockers (including embedded `.git`); **manifest-first** atomic write and crash-reconciled recovery |
+| Deployment ledger | Local `.agents/.agent-companion-state.json` records deployed skill names, deployed SHA-256 hashes, and project-relative `links` |
+| Transaction, concurrency, blocker classes & containment | Persistent advisory lock (`.agents/.agent-companion.lock`) + manifest/ledger snapshot check + full preflight re-check under lock (re-prompts TUI if a new edit/conflict appears while a dialog is open); Class A hard blockers vs. Class B confirmable blockers (including embedded `.git`); **manifest-first** atomic write and crash-reconciled recovery |
 | Missing preset safety | Any unresolved preset in `[presets] enabled` (`Missing Preset`) blocks passive `sync` stale cleanup, preserves `[skills] disabled` overrides during preset disables, and retains managed `.gitignore` entries for deferred deployments; explicit `disable <skill>` records `[skills] disabled` and removes the guarded deployment |
-| Agent toggle semantics | Controls `skills-companion`-managed symlinks for non-canonical directories (`project_relative_skills_dir != ".agents/skills"`), respecting shared target directories and transparently noting canonical/shared visibility |
+| Agent toggle semantics | Controls `agent-companion`-managed symlinks for non-canonical directories (`project_relative_skills_dir != ".agents/skills"`), respecting shared target directories and transparently noting canonical/shared visibility |
 | Empty `<agent>/skills/` directories | Leave intact when empty (do not prune) |
-| Packaging & `skc` alias | Single `skills-companion` binary; `skc` created via symlink by users or package managers (e.g., Homebrew) |
+| Packaging & `agc` alias | Single `agent-companion` binary; `agc` created via symlink by users or package managers (e.g., Homebrew) |
 
 ## 9. Project MCP milestone — initial design
 
@@ -501,7 +501,7 @@ ceiling separate from the v1 default for absent and versionless manifests.
 Omit MCP tables when writing v1 and reject nonempty MCP selections or
 overrides in a v1 manifest. Write explicit version 2 with the first persisted
 MCP selection or override and retain v2 through cleanup. Store MCP ownership
-and pending writes in `.agents/.skills-companion-mcp-state.json` so the v1
+and pending writes in `.agents/.agent-companion-mcp-state.json` so the v1
 skill ledger codec cannot discard them. Maintain ignore coverage for private
 state and staging files across all mutation scopes. Leave shared native config
 paths outside that block.
@@ -620,8 +620,8 @@ Its earlier results are retained below for that follow-up.
 
 Record OS, client version, transport, credential mapping, eligibility, and
 observed result for each tested combination. The initial implementation uses
-versioned TOML at `$XDG_CONFIG_HOME/skills-companion/mcp.toml` or
-`~/.config/skills-companion/mcp.toml`. Server and preset IDs are table keys.
+versioned TOML at `$XDG_CONFIG_HOME/agent-companion/mcp.toml` or
+`~/.config/agent-companion/mcp.toml`. Server and preset IDs are table keys.
 Connections distinguish stdio from Streamable HTTP and store credential
 references by environment variable name. The [README](../README.md#configure-the-per-user-mcp-registry-optional)
 shows the registry format and manual bootstrap. Enable additional mappings
@@ -632,10 +632,10 @@ Observations from Linux x86-64 during the 2026-12-03 compatibility run:
 
 | Surface | Local version | Observation |
 | --- | --- | --- |
-| Codex CLI | 0.173.0 | The installed Linux CLI showed its folder trust prompt in an isolated home. Before trust, the workspace stdio process had not started and the local HTTP fixture had received no requests. After choosing **Trust and continue**, Codex saved the trust decision, the Skills Companion-generated stdio entry forwarded its environment variable through `env_vars`, and both `bearer_token_env_var` and `env_http_headers` authenticated against a loopback fixture. The separate app-server probe also discovered the fixture tools. |
+| Codex CLI | 0.173.0 | The installed Linux CLI showed its folder trust prompt in an isolated home. Before trust, the workspace stdio process had not started and the local HTTP fixture had received no requests. After choosing **Trust and continue**, Codex saved the trust decision, the Agent Companion-generated stdio entry forwarded its environment variable through `env_vars`, and both `bearer_token_env_var` and `env_http_headers` authenticated against a loopback fixture. The separate app-server probe also discovered the fixture tools. |
 | Antigravity CLI | 1.5.22 | The signed-in Linux CLI loaded `.agents/mcp_config.json` after its normal folder trust prompt. Before approval, the workspace file remained unopened and the fixtures received no requests. After approval, plain stdio and Streamable HTTP initialized. Both `serverUrl` and `url` worked with no credential and with a literal test header. The two tested environment-reference forms were passed unchanged in HTTP headers and failed to deliver the expected value to stdio children. The earlier isolated, signed-out runs opened only the global config. See [Google's workspace configuration documentation](https://antigravity.google/docs/mcp#global-and-workspace-server-configs). |
 | Antigravity IDE (deferred) | Package 2.37.0-1 | The isolated headless IDE opened the global config, started its fixture, and stayed running through the probe. A Linux file-open watch recorded no open of the workspace config. Workspace discovery in a signed-in IDE and its normal trust flow remain unverified. See [Google's IDE MCP documentation](https://antigravity.google/docs/mcp?tab=ide). |
-| Claude Code | 2.1.335 | The isolated Linux package install showed both its workspace trust prompt and a separate approval dialog naming the three Skills Companion-generated `.mcp.json` entries. The fixtures stayed idle through both prompts. After choosing **Enable selected**, the stdio child received the renamed environment variable and both HTTP entries authenticated through header expansion. A separate CLI probe also verified discovery with approval pending and successful connection after per-invocation approval. See [Claude Code's MCP documentation](https://code.claude.com/docs/en/mcp#project-scope). |
+| Claude Code | 2.1.335 | The isolated Linux package install showed both its workspace trust prompt and a separate approval dialog naming the three Agent Companion-generated `.mcp.json` entries. The fixtures stayed idle through both prompts. After choosing **Enable selected**, the stdio child received the renamed environment variable and both HTTP entries authenticated through header expansion. A separate CLI probe also verified discovery with approval pending and successful connection after per-invocation approval. See [Claude Code's MCP documentation](https://code.claude.com/docs/en/mcp#project-scope). |
 
 Skills Manager CLI 1.44.0 detected both interactive test profiles as
 installed. It reported `codex` with project skills in `.codex/skills` and
@@ -649,7 +649,7 @@ Both clients sent the candidate HTTP references `${VAR}` and `${env:VAR}`
 as literal strings. In stdio tests, a literal value in `env` reached the child
 and neither reference form yielded the environment value. These observations
 apply to the tested global config and versions. The signed-in CLI reproduced
-the same results in workspace config. Skills Companion requires credential
+the same results in workspace config. Agent Companion requires credential
 references for configured authentication. The literal-header controls verify
 the transport without establishing a supported credential reference.
 
@@ -659,13 +659,13 @@ Antigravity as enabled with project skills in `.agents/skills`, but returned
 `installed = false`. Adding `~/.gemini/antigravity` as a detection control
 changed the result to `installed = true`. The tagged Skills Manager adapter
 checks that app directory unless there is a user-configured skills path
-override. For MCP, Skills Companion uses executable `agy` on an absolute
+override. For MCP, Agent Companion uses executable `agy` on an absolute
 `PATH` directory as the Antigravity CLI installation check and uses Skills
 Manager for the `antigravity` enablement setting. Skill symlink eligibility
 continues to use the Skills Manager catalog. See the
 [Skills Manager 1.44.0 adapter](https://github.com/xingkongliang/skills-manager/blob/v1.44.0/src-tauri/src/core/tool_adapters.rs).
 
-Skills Companion generated plain stdio and unauthenticated `serverUrl` entries
+Agent Companion generated plain stdio and unauthenticated `serverUrl` entries
 using a real Skills Manager catalog from a disposable CLI-only profile with
 `installed = false` and `enabled = true`. The signed-in Antigravity CLI
 loaded both entries after workspace trust and initialized both fixtures.
@@ -680,8 +680,8 @@ See the
 
 Use the [live compatibility probe](../tests/live/mcp_compat.py) with Python 3.10
 or later. It uses disposable projects and homes and a local HTTP fixture. Omit
-`--skc` to test candidate native mappings on a new platform before enabling the
-renderer. Use `--skc` to check the actual renderers and confirm both clients
+`--companion` to test candidate native mappings on a new platform before enabling the
+renderer. Use `--companion` to check the actual renderers and confirm both clients
 connect using generated project configuration. The generated-config probe
 passed for both verified Linux clients. Add `--interactive` to exercise the
 native trust prompts in a disposable terminal. The interactive probe checks
@@ -692,6 +692,6 @@ configs.
 
 ```sh
 cargo build --locked
-python3 tests/live/mcp_compat.py --interactive --skc target/debug/skills-companion \
+python3 tests/live/mcp_compat.py --interactive --companion target/debug/agent-companion \
   --codex /path/to/codex --claude /path/to/claude
 ```

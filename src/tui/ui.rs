@@ -191,7 +191,7 @@ fn render_header_and_agents(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" skills-companion ")
+                .title(" agent-companion ")
                 .border_style(border_style),
         )
         .wrap(Wrap { trim: false });
@@ -749,7 +749,7 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
                     subject,
                     status_label: "Missing Preset",
                     status_color: Color::Red,
-                    detail: "enabled in .skills-companion.toml, not found in local Skills Manager (stale cleanup paused)"
+                    detail: "enabled in .agent-companion.toml, not found in local Skills Manager (stale cleanup paused)"
                         .to_string(),
                 };
             }
@@ -963,7 +963,7 @@ fn describe_skill_status(
                 .to_string()
         }
         SkillStatus::Unmanaged => format!(
-            "project-local skill in .agents/skills/{} not managed by skills-companion (read-only)",
+            "project-local skill in .agents/skills/{} not managed by agent-companion (read-only)",
             skill.name
         ),
         SkillStatus::GlobalOnly => format!(

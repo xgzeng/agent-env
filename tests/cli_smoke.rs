@@ -5,10 +5,10 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use skills_companion::config::Manifest;
+use agent_companion::config::Manifest;
 
 fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_skills-companion")
+    env!("CARGO_BIN_EXE_agent-companion")
 }
 
 fn setup_fixture_cli(tmp: &Path) -> (PathBuf, PathBuf, PathBuf) {
@@ -77,7 +77,7 @@ fn cli_smoke_covers_subcommands_shared_dir_notes_and_class_a_vs_b_errors() {
     // init
     let out = run(&["init"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(proj.join(".skills-companion.toml").is_file());
+    assert!(proj.join(".agent-companion.toml").is_file());
 
     // enable alpha
     let out = run(&["enable", "alpha"]);
@@ -237,7 +237,7 @@ fn skill_command_preserves_v2_mcp_selections() {
     assert_eq!(saved.mcp, manifest.mcp);
     assert!(
         !project
-            .join(".agents/.skills-companion-mcp-state.json")
+            .join(".agents/.agent-companion-mcp-state.json")
             .exists()
     );
 }
@@ -249,7 +249,7 @@ fn mcp_cli_stages_previews_adopts_and_reconciles_with_independent_scopes() {
     let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
-    let registry = settings.join("skills-companion/mcp.toml");
+    let registry = settings.join("agent-companion/mcp.toml");
     fs::create_dir(&project).unwrap();
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     fs::write(
@@ -305,8 +305,8 @@ command = "fixture-command"
 
     ok(&["preset", "enable", "--mcp", "tools"]);
     let native = project.join(".codex/config.toml");
-    let ownership = project.join(".agents/.skills-companion-mcp-state.json");
-    let skill_ledger = project.join(".agents/.skills-companion-state.json");
+    let ownership = project.join(".agents/.agent-companion-mcp-state.json");
+    let skill_ledger = project.join(".agents/.agent-companion-state.json");
     assert!(!native.exists());
     assert!(!ownership.exists());
     let skill_bytes = fs::read(&skill_ledger).unwrap();
@@ -412,11 +412,11 @@ command = "fixture-command"
     assert_eq!(fs::read(&ownership).unwrap(), b"invalid private MCP state");
     assert_eq!(fs::read(&native).unwrap(), b"invalid native TOML");
     let ignores = fs::read_to_string(project.join(".gitignore")).unwrap();
-    assert!(ignores.contains("/.agents/.skills-companion-mcp-state.json"));
+    assert!(ignores.contains("/.agents/.agent-companion-mcp-state.json"));
     assert!(!ignores.lines().any(|line| line == "/.codex/config.toml"));
     ok(&["disable", "--skill", "alpha"]);
     let ignores = fs::read_to_string(project.join(".gitignore")).unwrap();
-    assert!(ignores.contains("/.agents/.skills-companion-mcp-state.json"));
+    assert!(ignores.contains("/.agents/.agent-companion-mcp-state.json"));
 }
 
 #[test]
@@ -425,7 +425,7 @@ fn selection_matches_both_catalogs_and_accepts_explicit_scopes() {
     let (home, cli_path, _) = setup_fixture_cli(tmp.path());
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
-    let registry = settings.join("skills-companion/mcp.toml");
+    let registry = settings.join("agent-companion/mcp.toml");
     fs::create_dir(&project).unwrap();
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     fs::write(
@@ -529,7 +529,7 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
     let one = tmp.path().join("one");
     let two = tmp.path().join("two");
     let settings = tmp.path().join("settings");
-    let registry = settings.join("skills-companion/mcp.toml");
+    let registry = settings.join("agent-companion/mcp.toml");
     for path in [&one, &two, registry.parent().unwrap()] {
         fs::create_dir_all(path).unwrap();
     }
@@ -661,13 +661,13 @@ command = "local-tool"
 #[cfg(target_os = "linux")]
 #[test]
 fn mcp_blocks_mixed_capabilities_and_shares_the_skill_project_lock() {
-    use skills_companion::fs_ops::ProjectLock;
+    use agent_companion::fs_ops::ProjectLock;
 
     let tmp = TempDir::new().unwrap();
     let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
-    let registry = settings.join("skills-companion/mcp.toml");
+    let registry = settings.join("agent-companion/mcp.toml");
     fs::create_dir(&project).unwrap();
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     let initial = r#"
@@ -732,7 +732,7 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
     let tmp = TempDir::new().unwrap();
     let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
     let settings = tmp.path().join("settings");
-    let registry = settings.join("skills-companion/mcp.toml");
+    let registry = settings.join("agent-companion/mcp.toml");
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     let http = |url: &str| {
         fs::write(&registry, format!("version = 1\n[servers.search.connection]\ntransport = 'http'\nurl = '{url}'\nbearer_token_env_var = 'SEARCH_TOKEN'\n")).unwrap();
@@ -830,7 +830,7 @@ fn canonical_agents_stage_mcp_removal_and_respect_global_eligibility() {
     let (home, cli, _library) = setup_fixture_cli(tmp.path());
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
-    let registry = settings.join("skills-companion/mcp.toml");
+    let registry = settings.join("agent-companion/mcp.toml");
     fs::create_dir(&project).unwrap();
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     fs::write(&registry, "version = 1\n[servers.alpha]\nname = 'alpha'\n[servers.alpha.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n[presets.core]\nname = 'Core'\nmembers = ['alpha']\n").unwrap();
@@ -919,15 +919,15 @@ fn canonical_agents_stage_mcp_removal_and_respect_global_eligibility() {
 #[cfg(target_os = "linux")]
 #[test]
 fn antigravity_cli_respects_installation_mapping_and_ownership() {
-    use skills_companion::mcp::adapters::NativeConfig;
-    use skills_companion::mcp::journal::{STATE_PATH, State};
-    use skills_companion::mcp::paths::Target;
+    use agent_companion::mcp::adapters::NativeConfig;
+    use agent_companion::mcp::journal::{STATE_PATH, State};
+    use agent_companion::mcp::paths::Target;
 
     let tmp = TempDir::new().unwrap();
     let (home, cli, _library) = setup_fixture_cli(tmp.path());
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
-    let registry = settings.join("skills-companion/mcp.toml");
+    let registry = settings.join("agent-companion/mcp.toml");
     fs::create_dir_all(project.join(".agents")).unwrap();
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     let definition =

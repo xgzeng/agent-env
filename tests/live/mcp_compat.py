@@ -25,7 +25,7 @@ from time import monotonic
 
 TOKEN = "local-compatibility-fixture"
 TOOL = "fixture_tool"
-IDS = ("skc_stdio", "skc_http_bearer", "skc_http_header")
+IDS = ("fixture_stdio", "fixture_http_bearer", "fixture_http_header")
 
 
 def response(request):
@@ -50,7 +50,7 @@ def stdio_fixture(marker):
         request = json.loads(line)
         if "id" not in request:
             continue
-        if request["method"] == "initialize" and os.environ.get("SKC_CHILD_TOKEN") == TOKEN:
+        if request["method"] == "initialize" and os.environ.get("FIXTURE_CHILD_TOKEN") == TOKEN:
             marker.touch()
         print(json.dumps(response(request)), flush=True)
 
@@ -83,56 +83,56 @@ class HttpFixture(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def check_config(project, target, env, url, marker, skc):
+def check_config(project, target, env, url, marker, companion):
     argv = [str(Path(__file__).resolve()), "--fixture-child", str(marker)]
     if target == "codex":
         command = json.dumps(sys.executable)
         config = project / ".codex" / "config.toml"
         native = f"""
-[mcp_servers.skc_stdio]
+[mcp_servers.fixture_stdio]
 command = {command}
 args = {json.dumps(argv)}
-env_vars = ["SKC_CHILD_TOKEN"]
-[mcp_servers.skc_http_bearer]
+env_vars = ["FIXTURE_CHILD_TOKEN"]
+[mcp_servers.fixture_http_bearer]
 url = "{url}/bearer"
-bearer_token_env_var = "SKC_HTTP_TOKEN"
-[mcp_servers.skc_http_header]
+bearer_token_env_var = "FIXTURE_HTTP_TOKEN"
+[mcp_servers.fixture_http_header]
 url = "{url}/header"
-env_http_headers = {{ Authorization = "SKC_HTTP_HEADER" }}
+env_http_headers = {{ Authorization = "FIXTURE_HTTP_HEADER" }}
 """
     else:
         config = project / ".mcp.json"
         native = json.dumps({"mcpServers": {
-            IDS[0]: {"command": sys.executable, "args": argv, "env": {"SKC_CHILD_TOKEN": "${SKC_SOURCE_TOKEN}"}},
-            IDS[1]: {"type": "http", "url": f"{url}/bearer", "headers": {"Authorization": "Bearer ${SKC_HTTP_TOKEN}"}},
-            IDS[2]: {"type": "http", "url": f"{url}/header", "headers": {"Authorization": "${SKC_HTTP_HEADER}"}},
+            IDS[0]: {"command": sys.executable, "args": argv, "env": {"FIXTURE_CHILD_TOKEN": "${FIXTURE_SOURCE_TOKEN}"}},
+            IDS[1]: {"type": "http", "url": f"{url}/bearer", "headers": {"Authorization": "Bearer ${FIXTURE_HTTP_TOKEN}"}},
+            IDS[2]: {"type": "http", "url": f"{url}/header", "headers": {"Authorization": "${FIXTURE_HTTP_HEADER}"}},
         }})
 
-    if skc is None:
+    if companion is None:
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(native)
         return
 
     home = Path(env["HOME"])
-    registry = Path(env["XDG_CONFIG_HOME"]) / "skills-companion" / "mcp.toml"
+    registry = Path(env["XDG_CONFIG_HOME"]) / "agent-companion" / "mcp.toml"
     registry.parent.mkdir(parents=True)
-    source = "SKC_CHILD_TOKEN" if target == "codex" else "SKC_SOURCE_TOKEN"
+    source = "FIXTURE_CHILD_TOKEN" if target == "codex" else "FIXTURE_SOURCE_TOKEN"
     registry.write_text(f"""version = 1
 [presets.fixture]
 members = {json.dumps(IDS)}
-[servers.skc_stdio.connection]
+[servers.fixture_stdio.connection]
 transport = "stdio"
 command = {json.dumps(sys.executable)}
 args = {json.dumps(argv)}
-env = {{ SKC_CHILD_TOKEN = "{source}" }}
-[servers.skc_http_bearer.connection]
+env = {{ FIXTURE_CHILD_TOKEN = "{source}" }}
+[servers.fixture_http_bearer.connection]
 transport = "http"
 url = "{url}/bearer"
-bearer_token_env_var = "SKC_HTTP_TOKEN"
-[servers.skc_http_header.connection]
+bearer_token_env_var = "FIXTURE_HTTP_TOKEN"
+[servers.fixture_http_header.connection]
 transport = "http"
 url = "{url}/header"
-header_env = {{ Authorization = "SKC_HTTP_HEADER" }}
+header_env = {{ Authorization = "FIXTURE_HTTP_HEADER" }}
 """)
     manager = home / ".skills-manager"
     manager.mkdir()
@@ -141,13 +141,13 @@ header_env = {{ Authorization = "SKC_HTTP_HEADER" }}
     catalog = json.dumps([{"key": target, "display_name": target, "installed": True, "enabled": True}])
     cli.write_text(f"#!/bin/sh\n[ \"$*\" = '--json agents list' ] || exit 1\ncat <<'CATALOG'\n{catalog}\nCATALOG\n")
     cli.chmod(0o700)
-    base = [skc, "--project", str(project), "--skills-manager-cli", str(cli)]
+    base = [companion, "--project", str(project), "--skills-manager-cli", str(cli)]
     for args in (["preset", "enable", "--mcp", "fixture"], ["sync", "--mcp", "--dry-run"], ["sync", "--mcp"]):
         result = subprocess.run(base + args, env=env, text=True, capture_output=True, timeout=15)
         if TOKEN in result.stdout + result.stderr:
-            raise RuntimeError("Skills Companion disclosed the fixture credential")
+            raise RuntimeError("Agent Companion disclosed the fixture credential")
         if result.returncode != 0:
-            raise RuntimeError(f"Skills Companion {' '.join(args)} failed: {result.stderr.strip()}")
+            raise RuntimeError(f"Agent Companion {' '.join(args)} failed: {result.stderr.strip()}")
     if not config.is_file() or TOKEN in config.read_text():
         raise RuntimeError("generated native configuration must contain references only")
 
@@ -202,7 +202,7 @@ def probe_codex(binary, project, env, url):
         raise RuntimeError(f"Codex app-server exited during {method}")
 
     try:
-        rpc("initialize", {"clientInfo": {"name": "skc-live-compat", "version": "1"}}, 1)
+        rpc("initialize", {"clientInfo": {"name": "agent-companion-live-compat", "version": "1"}}, 1)
         rpc("initialized", {})
         thread = rpc("thread/start", {"cwd": str(project), "ephemeral": True}, 2)["thread"]["id"]
         for number, server in enumerate(IDS, start=3):
@@ -317,16 +317,16 @@ def probe_interactive(target, binary, project, env, url, marker, server):
         os.close(master)
 
 
-def run_probe(target, binary, skc, interactive):
-    with TemporaryDirectory(prefix=f"skc-{target}-") as directory:
+def run_probe(target, binary, companion, interactive):
+    with TemporaryDirectory(prefix=f"agent-companion-{target}-") as directory:
         root = Path(directory).resolve()
         project, home = root / "project", root / "home"
         project.mkdir()
         home.mkdir()
         env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(home),
-               "XDG_CONFIG_HOME": str(home / ".config"), "SKC_HTTP_TOKEN": TOKEN,
-               "SKC_HTTP_HEADER": f"Bearer {TOKEN}"}
-        env["SKC_CHILD_TOKEN" if target == "codex" else "SKC_SOURCE_TOKEN"] = TOKEN
+               "XDG_CONFIG_HOME": str(home / ".config"), "FIXTURE_HTTP_TOKEN": TOKEN,
+               "FIXTURE_HTTP_HEADER": f"Bearer {TOKEN}"}
+        env["FIXTURE_CHILD_TOKEN" if target == "codex" else "FIXTURE_SOURCE_TOKEN"] = TOKEN
         subprocess.run(["git", "init", "-q", str(project)], env=env, check=True)
         version = subprocess.run([binary, "--version"], env=env, capture_output=True, text=True,
                                  timeout=10, check=True).stdout.strip()
@@ -337,7 +337,7 @@ def run_probe(target, binary, skc, interactive):
             try:
                 url = f"http://127.0.0.1:{server.server_port}"
                 marker = root / "stdio-passed"
-                check_config(project, target, env, url, marker, skc)
+                check_config(project, target, env, url, marker, companion)
                 if marker.with_suffix(".started").exists() or server.contact_count:
                     raise RuntimeError("config generation launched a server or contacted the fixture endpoint")
                 if interactive:
@@ -357,7 +357,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codex", metavar="EXECUTABLE")
     parser.add_argument("--claude", metavar="EXECUTABLE")
-    parser.add_argument("--skc", metavar="EXECUTABLE", help="exercise configuration generated by Skills Companion")
+    parser.add_argument("--companion", metavar="EXECUTABLE", help="exercise configuration generated by Agent Companion")
     parser.add_argument("--interactive", action="store_true", help="exercise native trust and MCP approval prompts")
     parser.add_argument("--fixture-child", metavar="MARKER", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -374,9 +374,9 @@ def main():
             parser.error(f"executable unavailable: {path}")
         return str(Path(command).absolute())
 
-    skc = executable(args.skc) if args.skc else None
+    companion = executable(args.companion) if args.companion else None
     for target, binary in targets:
-        run_probe(target, executable(binary), skc, args.interactive)
+        run_probe(target, executable(binary), companion, args.interactive)
 
 
 if __name__ == "__main__":

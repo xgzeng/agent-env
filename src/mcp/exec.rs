@@ -355,7 +355,7 @@ pub(crate) fn write_state(
     })?;
     bytes.push(b'\n');
     let stage_relative = relative.with_file_name(format!(
-        ".skills-companion-mcp-state.tmp.{}",
+        ".agent-companion-mcp-state.tmp.{}",
         generate_nonce_hex16()
     ));
     let stage = checked_file_path(root, &stage_relative, protected)?;

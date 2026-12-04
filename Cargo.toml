@@ -1,9 +1,9 @@
 [package]
-name = "skills-companion"
+name = "agent-companion"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Project-level skills manager companion CLI and TUI backed by Skills Manager"
+description = "CLI and TUI for managing project-level coding agent skills and MCP servers"
 
 [dependencies]
 anyhow = "1.0"

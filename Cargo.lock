@@ -3,6 +3,28 @@
 version = 4
 
 [[package]]
+name = "agent-companion"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "crossterm",
+ "jiff",
+ "nucleo-matcher",
+ "ratatui",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+ "toml_edit",
+ "url",
+ "walkdir",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1663,28 +1685,6 @@ name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
-
-[[package]]
-name = "skills-companion"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "crossterm",
- "jiff",
- "nucleo-matcher",
- "ratatui",
- "rustix",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "thiserror 2.0.21",
- "toml",
- "toml_edit",
- "url",
- "walkdir",
-]
 
 [[package]]
 name = "slab"

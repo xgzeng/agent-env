@@ -1,4 +1,4 @@
-//! Deployment state ledger codec (`.agents/.skills-companion-state.json`).
+//! Deployment state ledger codec (`.agents/.agent-companion-state.json`).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -14,10 +14,10 @@ use crate::fs_ops::{
     ensure_dir_contained,
 };
 
-pub const LEDGER_REL_PATH: &str = ".agents/.skills-companion-state.json";
+pub const LEDGER_REL_PATH: &str = ".agents/.agent-companion-state.json";
 pub const CURRENT_LEDGER_VERSION: u32 = 1;
 
-/// Per-skill deployment metadata recorded in `.agents/.skills-companion-state.json`.
+/// Per-skill deployment metadata recorded in `.agents/.agent-companion-state.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeployedSkill {
     pub content_hash: String,
@@ -26,7 +26,7 @@ pub struct DeployedSkill {
     pub links: Vec<String>,
 }
 
-/// Local deployment state ledger at `<project-root>/.agents/.skills-companion-state.json`.
+/// Local deployment state ledger at `<project-root>/.agents/.agent-companion-state.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StateLedger {
     #[serde(default = "default_version")]
@@ -52,9 +52,9 @@ fn default_version() -> u32 {
 }
 
 impl StateLedger {
-    /// Returns the path to `.agents/.skills-companion-state.json` under `project_root`.
+    /// Returns the path to `.agents/.agent-companion-state.json` under `project_root`.
     pub fn path_in(project_root: &Path) -> PathBuf {
-        project_root.join(".agents").join(".skills-companion-state.json")
+        project_root.join(LEDGER_REL_PATH)
     }
 
     /// Loads the state ledger, returning `StateLedger::default()` when absent.
@@ -93,7 +93,7 @@ impl StateLedger {
         }
     }
 
-    /// Containment-checks `.agents/` and atomically writes `.agents/.skills-companion-state.json`.
+    /// Containment-checks `.agents/` and atomically writes `.agents/.agent-companion-state.json`.
     pub fn save(&self, project_root: &Path, protected: &[PathBuf]) -> Result<(), AppError> {
         let canonical_root = canonicalize_project_root(project_root)?;
         let agents_dir = project_root.join(".agents");

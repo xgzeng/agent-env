@@ -1,5 +1,5 @@
 .DS_Store
 /target
-# >>> skills-companion managed (do not edit) >>>
-/.agents/.skills-companion.lock
-# <<< skills-companion managed <<<
+# >>> agent-companion managed (do not edit) >>>
+/.agents/.agent-companion.lock
+# <<< agent-companion managed <<<

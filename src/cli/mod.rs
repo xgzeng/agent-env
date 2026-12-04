@@ -23,9 +23,9 @@ use crate::mcp::{
 use crate::skills_manager::{Catalog, load_agents_catalog, load_catalog};
 use crate::tui;
 
-/// Project-level skills manager companion CLI and TUI.
+/// Manage project-level coding agent skills and MCP servers.
 #[derive(Debug, Parser)]
-#[command(name = "skills-companion", version, about)]
+#[command(name = "agent-companion", version, about)]
 pub struct Cli {
     /// Target project directory (defaults to the current working directory).
     #[arg(short = 'p', long, global = true, value_name = "PATH")]
@@ -138,7 +138,7 @@ pub enum Command {
         remove: bool,
     },
 
-    /// Create a minimal `.skills-companion.toml` in the resolved project root.
+    /// Create a minimal `.agent-companion.toml` in the resolved project root.
     Init,
 }
 

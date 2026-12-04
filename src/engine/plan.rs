@@ -209,7 +209,7 @@ pub fn plan_mutation_with_protected(
     for meta_path in [
         toml_path.clone(),
         ledger_path,
-        project_root.join(".agents/.skills-companion.lock"),
+        project_root.join(".agents/.agent-companion.lock"),
         project_root.join(".gitignore"),
     ] {
         if let Err(hb) = check_containment(&meta_path, &canonical_root, protected) {

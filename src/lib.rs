@@ -1,4 +1,4 @@
-//! Reusable library surface for `skills-companion`.
+//! Reusable library surface for `agent-companion`.
 
 pub mod cli;
 pub mod config;

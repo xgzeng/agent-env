@@ -1,4 +1,4 @@
-//! Project root resolution and `.skills-companion.toml` manifest codec.
+//! Project root resolution and `.agent-companion.toml` manifest codec.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,14 +12,14 @@ use crate::fs_ops::{
 };
 
 /// Filename of the project selection manifest.
-pub const MANIFEST_FILE_NAME: &str = ".skills-companion.toml";
+pub const MANIFEST_FILE_NAME: &str = ".agent-companion.toml";
 /// Highest manifest schema version this binary can read.
 pub const CURRENT_MANIFEST_VERSION: u32 = 2;
 
 const LEGACY_MANIFEST_VERSION: u32 = 1;
 const MCP_MANIFEST_VERSION: u32 = 2;
 
-const MANIFEST_HEADER: &str = "# Project-level presets, skill overrides & agent exclusions for skills-companion.\n# Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.\n";
+const MANIFEST_HEADER: &str = "# Project-level presets, skill overrides & agent exclusions for agent-companion.\n# Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.\n";
 
 /// Enabled preset names for skills or stable preset IDs for MCP.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,7 +28,7 @@ pub struct PresetsConfig {
     pub enabled: Vec<String>,
 }
 
-/// `[skills]` section of `.skills-companion.toml`.
+/// `[skills]` section of `.agent-companion.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkillsConfig {
     #[serde(default)]
@@ -37,7 +37,7 @@ pub struct SkillsConfig {
     pub disabled: Vec<String>,
 }
 
-/// `[agents]` section of `.skills-companion.toml`.
+/// `[agents]` section of `.agent-companion.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentsConfig {
     #[serde(default)]
@@ -76,7 +76,7 @@ impl McpConfig {
     }
 }
 
-/// Declarative project manifest stored at `<project-root>/.skills-companion.toml`.
+/// Declarative project manifest stored at `<project-root>/.agent-companion.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     #[serde(default = "default_version")]
@@ -116,12 +116,12 @@ fn default_gitignore() -> bool {
 }
 
 impl Manifest {
-    /// Returns the path to `.skills-companion.toml` under `project_root`.
+    /// Returns the path to `.agent-companion.toml` under `project_root`.
     pub fn path_in(project_root: &Path) -> PathBuf {
         project_root.join(MANIFEST_FILE_NAME)
     }
 
-    /// Loads `.skills-companion.toml`, returning `Manifest::default()` when absent.
+    /// Loads `.agent-companion.toml`, returning `Manifest::default()` when absent.
     ///
     /// # Errors
     ///
@@ -181,7 +181,7 @@ impl Manifest {
         Ok(format!("{MANIFEST_HEADER}{body}"))
     }
 
-    /// Containment-checks and atomically writes `.skills-companion.toml`.
+    /// Containment-checks and atomically writes `.agent-companion.toml`.
     pub fn save(&self, project_root: &Path, protected: &[PathBuf]) -> Result<(), AppError> {
         let path = Self::path_in(project_root);
         let canonical_root = canonicalize_project_root(project_root)?;

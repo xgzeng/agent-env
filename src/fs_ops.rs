@@ -15,7 +15,7 @@ use crate::error::{AppError, HardBlocker};
 
 static NONCE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Advisory exclusive non-blocking project lock backed by `.agents/.skills-companion.lock`.
+/// Advisory exclusive non-blocking project lock backed by `.agents/.agent-companion.lock`.
 ///
 /// The underlying lock file is intentionally **never unlinked** on `Drop` to prevent
 /// Unix `flock` unlink/inode races across concurrent processes.
@@ -34,13 +34,13 @@ impl Drop for ProjectLock {
 
 impl ProjectLock {
     /// Ensures `<project_root>/.agents` is contained and acquires an exclusive non-blocking
-    /// advisory lock on `<project_root>/.agents/.skills-companion.lock`.
+    /// advisory lock on `<project_root>/.agents/.agent-companion.lock`.
     pub fn try_acquire(project_root: &Path, protected: &[PathBuf]) -> Result<Self, AppError> {
         let canonical_root = canonicalize_project_root(project_root)?;
         let agents_dir = project_root.join(".agents");
         ensure_dir_contained(&agents_dir, &canonical_root, protected)?;
 
-        let lock_path = agents_dir.join(".skills-companion.lock");
+        let lock_path = agents_dir.join(".agent-companion.lock");
         check_containment(&lock_path, &canonical_root, protected)?;
 
         // Reject symlinked lock file itself so a pre-planted symlink cannot redirect writes.

@@ -965,7 +965,7 @@ impl AppState {
                 } else if summary.gitignore_removed {
                     "Removed managed block from .gitignore".to_string()
                 } else if summary.manifest_written {
-                    "Updated .skills-companion.toml".to_string()
+                    "Updated .agent-companion.toml".to_string()
                 } else {
                     "Already in sync".to_string()
                 };

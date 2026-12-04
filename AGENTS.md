@@ -1,6 +1,6 @@
-# AGENTS.md — skills-companion
+# AGENTS.md — agent-companion
 
-> Guidelines for AI coding agents working in this Wireguard meshing solution project.
+> Guidelines for AI coding agents working on Agent Companion.
 
 **THE RULES IN THIS FILE SHOULD OVERRIDE RULES IN SKILLS**
 

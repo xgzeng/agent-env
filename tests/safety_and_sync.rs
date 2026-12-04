@@ -7,12 +7,12 @@ use std::os::unix::fs::symlink;
 
 use tempfile::TempDir;
 
-use skills_companion::config::Manifest;
-use skills_companion::engine::{MutationIntent, SkillStatus, evaluate_project};
-use skills_companion::fs_ops::relative_symlink_target;
-use skills_companion::ledger::StateLedger;
-use skills_companion::skills_manager::{AgentInfo, Catalog};
-use skills_companion::tui::app::{AppState, ModalState};
+use agent_companion::config::Manifest;
+use agent_companion::engine::{MutationIntent, SkillStatus, evaluate_project};
+use agent_companion::fs_ops::relative_symlink_target;
+use agent_companion::ledger::StateLedger;
+use agent_companion::skills_manager::{AgentInfo, Catalog};
+use agent_companion::tui::app::{AppState, ModalState};
 
 #[test]
 fn sync_dry_run_previews_changes_without_writing() {
@@ -44,7 +44,7 @@ fn sync_dry_run_previews_changes_without_writing() {
     assert!(ws.run_cli(&["sync"]).status.success());
     let local = ws.project.join(".agents/skills/review/SKILL.md");
     let link = ws.project.join(".codex/skills/review");
-    let lock = ws.project.join(".agents/.skills-companion.lock");
+    let lock = ws.project.join(".agents/.agent-companion.lock");
     let ledger = StateLedger::path_in(&ws.project);
     let gitignore = ws.project.join(".gitignore");
     let before_ledger = fs::read(&ledger).unwrap();
@@ -171,17 +171,23 @@ fn acceptance_2_missing_preset_safeguards() {
     assert!(manifest.skills.disabled.contains(&"rust-review".to_string()));
 
     // (c) .gitignore retains entries for preserved copies, symlinks, state ledger, and lock file;
-    // git status reports zero newly untracked managed files (ignore .gitignore & .skills-companion.toml check separately).
+    // git status reports zero newly untracked managed files (ignore .gitignore & .agent-companion.toml check separately).
     let gi = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
     assert!(gi.contains("/.agents/skills/rust-best-practices/"));
     assert!(gi.contains("/.codex/skills/rust-best-practices"));
-    assert!(gi.contains("/.agents/.skills-companion-state.json"));
-    assert!(gi.contains("/.agents/.skills-companion.lock"));
+    assert!(gi.contains("/.agents/.agent-companion-state.json"));
+    assert!(gi.contains("/.agents/.agent-companion.lock"));
 
     let porcelain = common::git_status_porcelain(&ws.project);
     assert!(!porcelain.contains("rust-best-practices"), "porcelain: {porcelain}");
-    assert!(!porcelain.contains(".skills-companion-state.json"), "porcelain: {porcelain}");
-    assert!(!porcelain.contains(".skills-companion.lock"), "porcelain: {porcelain}");
+    assert!(
+        !porcelain.contains(".agent-companion-state.json"),
+        "porcelain: {porcelain}"
+    );
+    assert!(
+        !porcelain.contains(".agent-companion.lock"),
+        "porcelain: {porcelain}"
+    );
 
     // While Rust is still missing, explicit `disable rust-best-practices` removes it and records override
     assert!(ws.run_cli(&["disable", "rust-best-practices"]).status.success());
@@ -548,12 +554,12 @@ fn acceptance_12_obsolete_links_shared_dirs_and_final_skill_gitignore_cleanlines
     assert!(ws.project.join(".trae/skills/local.txt").is_file());
     assert!(ws.project.join(".trae/skills").is_dir());
 
-    // (c) Disable final skill -> zero untracked .agents/.skills-companion-* files in git status
+    // (c) Disable final skill -> zero untracked .agents/.agent-companion-* files in git status
     assert!(ws.run_cli(&["disable", "alpha"]).status.success());
     let porcelain = common::git_status_porcelain(&ws.project);
     assert!(
-        !porcelain.contains(".skills-companion-state.json")
-            && !porcelain.contains(".skills-companion.lock"),
+        !porcelain.contains(".agent-companion-state.json")
+            && !porcelain.contains(".agent-companion.lock"),
         "expected lock & ledger ignored in git status, got:\n{porcelain}"
     );
 
@@ -590,7 +596,7 @@ fn gitignore_stays_synced_with_subsequent_changes_until_removed() {
     assert!(gi2.contains("/.agents/skills/beta/"));
     assert!(gi2.contains("/.codex/skills/beta"));
 
-    // Even if `gitignore = false` in `.skills-companion.toml` while a managed block exists,
+    // Even if `gitignore = false` in `.agent-companion.toml` while a managed block exists,
     // subsequent mutations keep the managed block in sync.
     let mut m = Manifest::load(&ws.project).unwrap();
     m.gitignore = false;
@@ -601,19 +607,19 @@ fn gitignore_stays_synced_with_subsequent_changes_until_removed() {
     assert!(gi3.contains("/.agents/skills/alpha/"));
     assert!(!gi3.contains("/.agents/skills/beta/"));
 
-    // `skc gitignore --remove` strips the block and sets `gitignore = false`;
+    // `agc gitignore --remove` strips the block and sets `gitignore = false`;
     // subsequent mutations no longer touch `.gitignore`.
     assert!(ws.run_cli(&["gitignore", "--remove"]).status.success());
     assert!(!Manifest::load(&ws.project).unwrap().gitignore);
     let gi4 = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
-    assert!(!gi4.contains("skills-companion managed"));
+    assert!(!gi4.contains("agent-companion managed"));
 
     assert!(ws.run_cli(&["enable", "beta"]).status.success());
     let gi5 = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
-    assert!(!gi5.contains("skills-companion managed"));
+    assert!(!gi5.contains("agent-companion managed"));
     assert!(!gi5.contains("/.agents/skills/beta/"));
 
-    // Running `skc gitignore` re-enables `gitignore = true` and repopulates `.gitignore`.
+    // Running `agc gitignore` re-enables `gitignore = true` and repopulates `.gitignore`.
     assert!(ws.run_cli(&["gitignore"]).status.success());
     assert!(Manifest::load(&ws.project).unwrap().gitignore);
     let gi6 = fs::read_to_string(ws.project.join(".gitignore")).unwrap();

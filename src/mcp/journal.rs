@@ -12,10 +12,10 @@ use super::paths::{Target, read_project_file};
 use super::registry::valid_id;
 
 /// Project-relative path to private MCP state.
-pub const STATE_PATH: &str = ".agents/.skills-companion-mcp-state.json";
+pub const STATE_PATH: &str = ".agents/.agent-companion-mcp-state.json";
 
 /// Prefix reserved for MCP native staging filenames.
-pub const STAGING_PREFIX: &str = ".skills-companion-mcp-stage.";
+pub const STAGING_PREFIX: &str = ".agent-companion-mcp-stage.";
 
 const STATE_VERSION: u32 = 1;
 
