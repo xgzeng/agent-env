@@ -112,11 +112,9 @@ Empirically verified against `skills-manager-cli 1.44.0`:
 
 ### 3.1 Project Root Resolution
 
-`project_root` is resolved in strict priority order:
-1. Explicit `--project <PATH>` CLI flag (error if path does not exist or is not a directory).
-2. Nearest ancestor directory (walking upward from `cwd`, inclusive) containing `.skills-companion.toml`.
-3. Nearest Git repository root (walking upward from `cwd` for a `.git` directory or worktree gitfile, or `git rev-parse --show-toplevel`).
-4. Current working directory (`cwd`).
+`project_root` defaults to the current working directory. An explicit
+`--project <PATH>` overrides it. Resolve relative paths from the current
+working directory and reject missing paths and paths that are not directories.
 
 ### 3.2 Project Manifest (`.skills-companion.toml`)
 

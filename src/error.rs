@@ -169,7 +169,7 @@ pub enum AppError {
     #[error("failed running '{command}': {detail}")]
     SkillsManagerExec { command: String, detail: String },
 
-    /// Explicit `--project` path or discovered project root is invalid.
+    /// Explicit `--project` path is invalid.
     #[error("invalid project root '{}': {reason}", path.display())]
     InvalidProjectRoot { path: PathBuf, reason: String },
 

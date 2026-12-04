@@ -154,6 +154,53 @@ fn cli_smoke_covers_subcommands_shared_dir_notes_and_class_a_vs_b_errors() {
 }
 
 #[test]
+fn cli_uses_working_directory_inside_a_repository() {
+    let tmp = TempDir::new().unwrap();
+    let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
+    let repo = tmp.path().join("repo");
+    let nested = repo.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    let git = Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(
+        git.status.success(),
+        "{}",
+        String::from_utf8_lossy(&git.stderr)
+    );
+    let parent_manifest = Manifest::path_in(&repo);
+    let original = "# Keep the parent manifest\nversion = 1\n";
+    fs::write(&parent_manifest, original).unwrap();
+
+    let run = |args: &[&str]| {
+        let result = Command::new(bin())
+            .current_dir(&nested)
+            .env("HOME", &home)
+            .arg("--skills-manager-cli")
+            .arg(&cli_path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+
+    run(&["enable", "alpha"]);
+    assert_eq!(fs::read_to_string(&parent_manifest).unwrap(), original);
+    assert!(nested.join(".agents/skills/alpha/SKILL.md").is_file());
+    assert!(!repo.join(".agents").exists());
+
+    run(&["--project", "..", "enable", "beta"]);
+    assert!(repo.join(".agents/skills/beta/SKILL.md").is_file());
+    assert!(!nested.join(".agents/skills/beta/SKILL.md").exists());
+}
+
+#[test]
 fn skill_command_preserves_v2_mcp_selections() {
     let tmp = TempDir::new().unwrap();
     let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());

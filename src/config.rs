@@ -196,44 +196,31 @@ fn sort_dedup(vec: &mut Vec<String>) {
     vec.dedup();
 }
 
-/// Resolves `project_root` in strict priority order (`02_DESIGN.md §3.1`):
-/// 1. Explicit `--project <PATH>` CLI flag (errors if missing or not a directory).
-/// 2. Nearest ancestor directory (walking upward from `cwd`, inclusive) containing `.skills-companion.toml`.
-/// 3. Nearest Git repository root (walking upward from `cwd`, inclusive, for `.git` dir or worktree file).
-/// 4. `cwd`.
+/// Uses an explicit `--project` path or defaults to the current working directory.
+///
+/// # Errors
+///
+/// Returns an error if the explicit path is missing, inaccessible, or not a directory.
 pub fn resolve_project_root(explicit: Option<&Path>, cwd: &Path) -> Result<PathBuf, AppError> {
-    if let Some(p) = explicit {
-        let candidate = if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            lexical_normalize(&cwd.join(p))
-        };
-        let meta = fs::metadata(&candidate).map_err(|e| AppError::InvalidProjectRoot {
-            path: candidate.clone(),
-            reason: e.to_string(),
-        })?;
-        if !meta.is_dir() {
-            return Err(AppError::InvalidProjectRoot {
-                path: candidate,
-                reason: "path is not a directory".to_string(),
-            });
-        }
-        return Ok(candidate);
+    let Some(path) = explicit else {
+        return Ok(cwd.to_path_buf());
+    };
+    let candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        lexical_normalize(&cwd.join(path))
+    };
+    let metadata = fs::metadata(&candidate).map_err(|error| AppError::InvalidProjectRoot {
+        path: candidate.clone(),
+        reason: error.to_string(),
+    })?;
+    if !metadata.is_dir() {
+        return Err(AppError::InvalidProjectRoot {
+            path: candidate,
+            reason: "path is not a directory".to_string(),
+        });
     }
-
-    for ancestor in cwd.ancestors() {
-        if ancestor.join(MANIFEST_FILE_NAME).is_file() {
-            return Ok(ancestor.to_path_buf());
-        }
-    }
-
-    for ancestor in cwd.ancestors() {
-        if fs::symlink_metadata(ancestor.join(".git")).is_ok() {
-            return Ok(ancestor.to_path_buf());
-        }
-    }
-
-    Ok(cwd.to_path_buf())
+    Ok(candidate)
 }
 
 /// Computes the SHA-256 hash of raw file bytes at `path`, or `Ok(None)` if absent.
@@ -259,7 +246,7 @@ mod tests {
     use super::{MANIFEST_FILE_NAME, Manifest, resolve_project_root, snapshot_hash};
 
     #[test]
-    fn resolve_project_root_follows_four_step_priority() {
+    fn resolve_project_root_uses_only_explicit_path_or_cwd() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("workspace");
         let git_root = root.join("repo");
@@ -271,26 +258,24 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         fs::create_dir_all(&explicit_dir).unwrap();
 
-        // Step 4: fallback to cwd when neither .git nor manifest exists
-        let plain = tmp.path().join("plain/sub");
-        fs::create_dir_all(&plain).unwrap();
-        assert_eq!(resolve_project_root(None, &plain).unwrap(), plain);
+        assert_eq!(resolve_project_root(None, &nested).unwrap(), nested);
 
-        // Step 3: nearest .git root
-        assert_eq!(resolve_project_root(None, &nested).unwrap(), git_root);
+        let manifest = manifest_root.join(MANIFEST_FILE_NAME);
+        fs::write(&manifest, "version = 1\n").unwrap();
+        assert_eq!(resolve_project_root(None, &nested).unwrap(), nested);
 
-        // Step 2: nearest .skills-companion.toml overrides .git root
-        fs::write(manifest_root.join(MANIFEST_FILE_NAME), "version = 1\n").unwrap();
-        assert_eq!(resolve_project_root(None, &nested).unwrap(), manifest_root);
-
-        // Step 1: explicit --project overrides everything and validates directory
         assert_eq!(
             resolve_project_root(Some(&explicit_dir), &nested).unwrap(),
             explicit_dir
         );
-        let missing = tmp.path().join("does-not-exist");
-        let err = resolve_project_root(Some(&missing), &nested).unwrap_err();
-        assert!(matches!(err, AppError::InvalidProjectRoot { .. }));
+        assert_eq!(
+            resolve_project_root(Some(std::path::Path::new("../..")), &nested).unwrap(),
+            manifest_root
+        );
+        for invalid in [tmp.path().join("does-not-exist"), manifest] {
+            let err = resolve_project_root(Some(&invalid), &nested).unwrap_err();
+            assert!(matches!(err, AppError::InvalidProjectRoot { path, .. } if path == invalid));
+        }
     }
 
     #[test]

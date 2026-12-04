@@ -21,7 +21,7 @@ use crate::tui;
 #[derive(Debug, Parser)]
 #[command(name = "skills-companion", version, about)]
 pub struct Cli {
-    /// Target project directory (defaults to nearest manifest, Git root, or cwd).
+    /// Target project directory (defaults to the current working directory).
     #[arg(long, global = true, value_name = "PATH")]
     pub project: Option<PathBuf>,
 

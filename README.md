@@ -26,7 +26,8 @@ for the bundled CLI at `~/.skills-manager/bin/skills-manager-cli`. Set
 
 ## Quickstart
 
-In the repository where you want to use skills, run:
+Run these commands from the directory you want Skills Companion to use as
+the project root:
 
 ```sh
 skc                      # Open the terminal UI
@@ -38,8 +39,8 @@ skc preset enable Rust   # Example. Substitute a preset from your library.
 
 In the TUI, use `/` to search, `Enter` to preview a skill, `Space` to stage a
 toggle, and `s` to save. Press `?` for the full keybindings. To enable one skill
-from the CLI, use `skc enable <skill>`. Use `--project <path>` to target another
-repository.
+from the CLI, use `skc enable <skill>`. From a subdirectory, use
+`skc --project <path>` to target the repository root.
 
 ## Preview and apply a sync
 

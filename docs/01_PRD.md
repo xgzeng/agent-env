@@ -78,8 +78,11 @@ Within `<project-root>`:
 
 ## 5. Project Configuration (`.skills-companion.toml`)
 
-### 5.1 Project Root Discovery
-Resolved in order: (1) `--project <PATH>`, (2) nearest ancestor containing `.skills-companion.toml`, (3) nearest Git repository root, or (4) current working directory.
+### 5.1 Project Root Resolution
+
+The current working directory is the project root by default. Use
+`--project <PATH>` to select another existing directory. Relative paths are
+resolved from the current working directory.
 
 ### 5.2 Manifest Format & Override Precedence
 `.skills-companion.toml` is created lazily on the first change (or `skc init`). When absent, zero project skills/presets are enabled and all Skills Manager-enabled non-canonical agents are active.
