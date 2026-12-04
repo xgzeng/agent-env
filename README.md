@@ -1,16 +1,34 @@
 # skills-companion
 
-Manage AI coding agent skills per repository from your terminal. Skills Companion
-reads your library and presets from [Skills Manager](https://skillsmanager.dev/),
-records your selection in `.skills-companion.toml`, and deploys one copy of each
-enabled skill under `.agents/skills/`. Eligible agents that use other project
-directories get relative symlinks to those copies.
+Manage project-level AI coding agent **skills** and **MCP servers** from your
+terminal. Skills Companion pairs a keyboard-driven terminal UI (`ratatui`) with
+concise CLI commands (`skc`) so each repository can declare its own active toolset
+without bloating global agent configurations.
+
+For each project, Skills Companion:
+
+- Reads your central skill library, skill presets, and global agent settings from
+  [Skills Manager](https://skillsmanager.dev/), and reads your reusable server
+  definitions and MCP presets from a local per-user MCP registry
+  (`~/.config/skills-companion/mcp.toml`).
+- Records both skill and MCP selections in a single declarative manifest
+  (`.skills-companion.toml`).
+- Deploys one canonical copy of each enabled skill under `.agents/skills/` with
+  portable relative symlinks in active non-canonical agent directories, and
+  renders enabled MCP servers into project-native agent configuration files
+  (preserving unrelated settings, unmanaged entries, and secret values).
 
 ## Install
 
-Use macOS or Linux with Git, Rust, and an initialized Skills Manager installation
-with `skills-manager-cli` 1.44.0 or newer. Import the skills or presets you plan
-to use in Skills Manager first.
+Use Linux or macOS with Git, Rust, and an initialized Skills Manager installation
+with `skills-manager-cli` 1.44.0 or newer. Import the skills or skill presets you
+plan to use in Skills Manager first.
+
+> **Platform support:** Skill management supports Linux and macOS. Project MCP
+> deployment currently supports Codex, Claude Code, and Google Antigravity CLI
+> (`agy`) on Linux; Antigravity IDE and native macOS MCP verification are planned
+> for later releases. See the
+> [compatibility matrix](docs/02_DESIGN.md#94-target-verification-and-open-design-work).
 
 From this checkout, install the CLI and optionally give it the shorter `skc`
 name in your shell:
@@ -24,49 +42,14 @@ Make sure Cargo's binary directory is on your `PATH`. Skills Companion looks
 for the bundled CLI at `~/.skills-manager/bin/skills-manager-cli`. Set
 `SKILLS_MANAGER_CLI` or pass `--skills-manager-cli <path>` to use another location.
 
-## Quickstart
+## Configure the per-user MCP registry (optional)
 
-Run these commands from the directory you want Skills Companion to use as
-the project root:
-
-```sh
-skc                      # Open the terminal UI
-skc status               # Inspect the project's current configuration
-skc list                 # Browse skills from your local library
-skc preset list          # Find a preset to enable
-skc preset enable Rust   # Example. Substitute a preset from your library.
-```
-
-In the TUI, use `/` to search, `Enter` to preview a skill, `Space` to stage a
-toggle, and `s` to save. Press `?` for the full keybindings. To enable one skill
-from the CLI, use `skc enable <skill>`. From a subdirectory, use
-`skc --project <path>` to target the repository root.
-
-## Preview and apply a sync
-
-```sh
-skc sync --dry-run           # Preview hydration, link repairs, and stale cleanup
-skc sync                     # Apply those changes
-skc sync --update --dry-run  # Include updates from the central library in the preview
-```
-
-The preview reports planned skill, symlink, and MCP actions, warnings, and blockers
-without writing project files or taking the project lock. A hard blocker or a
-destructive change that requires confirmation produces a nonzero exit status.
-Adding `--force` to the preview lets you check whether the plan can proceed
-with those destructive changes confirmed. The preview still makes no project
-changes. Run `skc sync --update` to apply library updates after reviewing them.
-
-## Select project MCP servers
-
-Project MCP deployment supports Codex, Claude Code, and Antigravity CLI on
-Linux. Antigravity IDE and native macOS MCP support are planned for later releases.
-See the [compatibility matrix](docs/02_DESIGN.md#94-target-verification-and-open-design-work).
-
-Create `~/.config/skills-companion/mcp.toml` once for your user account. If
-`XDG_CONFIG_HOME` is an absolute path, use its `skills-companion/mcp.toml` instead.
-Each table key is the stable server or preset ID written to the project manifest.
-Use letters, digits, hyphens, or underscores in IDs.
+If you plan to manage project MCP servers, create
+`~/.config/skills-companion/mcp.toml` once for your user account (or
+`$XDG_CONFIG_HOME/skills-companion/mcp.toml` when `XDG_CONFIG_HOME` is an
+absolute path). Each table key is the stable server or preset ID written to
+`.skills-companion.toml` and used verbatim as the native entry key. Use ASCII
+letters, digits, hyphens, or underscores in IDs.
 
 ```toml
 version = 1
@@ -90,46 +73,89 @@ members = ["local-search", "remote-search"]
 ```
 
 Replace the executable and URL with your actual MCP servers. Put credential
-values in the target agent's environment. The registry stores variable names.
-For Codex, stdio forwarding uses the same variable name in the source and
-child. Claude Code can also map a source variable to a different name in the
-child. Both renderers support a bearer variable or `header_env`, which maps
-HTTP header names to environment variable names. The agent handles server
-startup, workspace trust, and project MCP approval.
+values in the target agent's environment — the registry and generated project
+files store only environment variable names, never resolved secrets:
 
-Antigravity CLI supports plain stdio and Streamable HTTP without configured
-credentials. Enable the `antigravity` agent in Skills Manager and ensure
-`agy` is executable on your absolute `PATH`. If a selected server requires
-an explicit environment or HTTP credential reference, use
-`skc agents disable antigravity` in that project before syncing.
+- **Codex (`.codex/config.toml`)**: forwards stdio environment variables when the
+  source and child variable names match (`env_vars`), and supports HTTP
+  `bearer_token_env_var` and `header_env` (`env_http_headers`).
+- **Claude Code (`.mcp.json`)**: supports stdio `env` (including renaming a
+  source variable for the child process) and HTTP `bearer_token_env_var` or
+  `header_env` via `${VAR}` header expansion.
+- **Antigravity CLI (`.agents/mcp_config.json`)**: supports plain stdio and
+  unauthenticated Streamable HTTP. Enable `antigravity` in Skills Manager and
+  ensure `agy` is executable on an absolute `PATH` directory. If a selected
+  server requires explicit environment or HTTP credential references, exclude
+  Antigravity in that project (`skc agents disable antigravity`) before syncing.
+
+Target agents handle workspace trust, project MCP approval prompts, OAuth login,
+and server startup.
+
+## Quickstart
+
+Run these commands from the directory you want Skills Companion to use as the
+project root (or pass `--project <path>` from a subdirectory):
 
 ```sh
+skc                            # Open the unified skills + MCP terminal UI
+skc status                     # Inspect active agents, skills, MCP targets, and Git state
+skc list                       # Browse skills, skill presets, MCP servers, and MCP presets
+
+# Select skills or skill presets (applied immediately on CLI)
+skc preset list
+skc preset enable Rust         # Substitute a preset or skill from your library
+skc enable idea-wizard
+
+# Stage MCP servers or MCP presets, then sync
 skc mcp list
-skc mcp preset enable search
-skc mcp sync --dry-run
-skc mcp sync
+skc mcp preset enable search   # Stages selection in .skills-companion.toml
+skc sync                       # Reconciles both skills and MCP native configs
 ```
 
-Each repository can stage its own selections from the same registry. Plain
-`skc sync` reconciles skills and MCP together. Use `skc sync --skills-only`
-to reconcile skills when the registry is unavailable. The TUI reviews pending
-MCP actions before saving, including changes driven by the registry.
+In the TUI, skills, skill presets, MCP servers, and MCP presets appear in one
+searchable list:
 
-After an interruption, run `skc mcp sync --dry-run` to review which writes
-landed and which actions remain. Run `skc mcp sync` to record verified
-ownership and continue. For a conflicted entry you want to manage yourself,
-run `skc mcp relinquish AGENT ID` using the agent key and server ID in the
-report. Review the reported entry, then repeat the command with `--force`
-to confirm relinquishment. The native entry stays as it is. If its selection
-is still enabled and its config differs from the registry, either disable
-that selection or reconcile the native entry before syncing again.
+- Press `/` to fuzzy-search, `Tab` or `f` to filter, and `Enter` to preview
+  `SKILL.md` docs or per-target MCP actions.
+- Press `a` to focus the inline Agents strip and toggle project-level agent
+  targeting (`Space` to toggle, `R` to reset).
+- Press `Space` on any preset, skill, or MCP row to stage changes in memory,
+  then press `s` to review pending MCP actions or destructive guards and save
+  everything in one transaction. Press `?` for all keybindings.
 
-## Share skills with your team
+## Preview, sync, and conflict recovery
+
+```sh
+skc sync --dry-run             # Preview combined skill, symlink, and MCP actions
+skc sync                       # Reconcile skills and MCP together
+skc sync --update --dry-run    # Include skill content updates from Skills Manager
+skc sync --update              # Apply skill library updates and reconcile MCP
+skc sync --skills-only         # Reconcile skills only (skips MCP registry and state)
+skc mcp sync --dry-run         # Preview MCP native file actions only
+skc mcp sync                   # Reconcile MCP native configs only
+```
+
+Dry-run previews report planned skill, symlink, and native MCP actions, warnings,
+and blockers without writing project files, taking the project lock, launching
+MCP servers, or connecting to remote endpoints. Hard blockers always exit
+nonzero; confirmable destructive guards (local skill edits, unmanaged conflicts,
+embedded `.git`, or manual edits to managed MCP entries) exit nonzero unless
+`--force` is supplied.
+
+If an interrupted write leaves a recovery record, run `skc mcp sync --dry-run`
+to inspect which writes landed and which remain, then run `skc mcp sync` to
+finish recording verified ownership and converge. If a native MCP entry was
+edited into a conflicting state that you want to manage manually instead, run
+`skc mcp relinquish <agent> <id>` to review it and repeat with `--force` to
+clear ownership while leaving the native file untouched.
+
+## Share configuration with your team
 
 | Workflow | Commit | After cloning |
 | --- | --- | --- |
-| Manifest only (default) | `.skills-companion.toml` and the managed block in `.gitignore` | Install the matching skills and presets in Skills Manager, then run `skc sync` to deploy project copies and links. |
-| Vendored copies | Run `skc gitignore --remove`, then commit the manifest, skill copies under `.agents/skills/`, relative agent symlinks, and any resulting `.gitignore` change. Keep the deployment ledger and lock file local. | The skill copies and links come with the checkout. Run `skc sync` with a matching Skills Manager library to adopt the copies into the local ledger. |
+| **Manifest + native MCP configs** (default) | `.skills-companion.toml`, the managed block in `.gitignore` (which ignores managed skill copies, symlinks, and private `.agents/.skills-companion-*` state/staging files), and any shared native MCP files you choose to version (`.mcp.json`, `.codex/config.toml`, `.agents/mcp_config.json`). | Install matching skills/presets in Skills Manager and configure `~/.config/skills-companion/mcp.toml`, then run `skc sync` to hydrate skills and adopt matching native MCP entries cleanly. |
+| **Vendored skill copies** | Run `skc gitignore --remove`, then commit `.skills-companion.toml`, `.agents/skills/`, relative agent symlinks, any shared native MCP files, and `.gitignore` while keeping `.agents/.skills-companion-*` state and lock files local. | Skill copies and links come with the checkout. Run `skc sync` with matching catalog/registry definitions to adopt vendored skills and matching MCP entries into local ownership state. |
 
 See the [product requirements](docs/01_PRD.md) and [technical design](docs/02_DESIGN.md)
-for the full command reference, layout, and sync behavior.
+for the complete command reference, manifest schema, safety invariants, and
+recovery model.

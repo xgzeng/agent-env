@@ -1,96 +1,116 @@
 # `skills-companion` — Product Requirements Document (PRD)
 
-> **Status:** Finalized v0.1 baseline with accepted project MCP requirements in §10\
-> **Companion Documents:** [02_DESIGN.md](02_DESIGN.md) (Technical Design & Specification) · [v0.1_implementation_plan.md](plans/archive/v0.1_implementation_plan.md) (Archived Implementation Plan)\
+> **Status:** Active Product Specification (Integrated Skills & Project MCP Management)\
+> **Companion Documents:** [02_DESIGN.md](02_DESIGN.md) (Technical Design & Specification) · [v0.1_implementation_plan.md](plans/archive/v0.1_implementation_plan.md) (Archived Skills Plan) · [mcp_implementation_plan.md](plans/archive/mcp_implementation_plan.md) (Archived MCP Plan)\
 > **Project:** `skills-companion` (recommended symlink alias: `skc`)  
 > **Stack:** Rust + `ratatui`  
-> **Platforms:** macOS & Linux (Unix symlinks in v0.1; Windows deferred)
+> **Platforms:** Linux & macOS (Unix symlinks on Linux & macOS; project MCP rendering verified on Linux, with macOS MCP verification & Windows deferred)
 
 ---
 
 ## 1. Overview & Motivation
 
-`skills-companion` is a fast, keyboard-driven Terminal UI (TUI) and companion CLI for managing **project-level AI coding agent skills** inside a repository. It is a **strict companion** to [Skills Manager](https://skillsmanager.dev/) (`xingkongliang/skills-manager`).
+`skills-companion` is a fast, keyboard-driven Terminal UI (TUI) and CLI for managing **project-level AI coding agent skills and MCP (Model Context Protocol) servers** inside a repository. It acts as a terminal-native project companion to [Skills Manager](https://skillsmanager.dev/) (`xingkongliang/skills-manager`) while maintaining a lightweight per-user MCP registry for reusable server and preset definitions.
 
 ### Why It Exists
 
-Skills Manager provides an excellent desktop app and central library (`~/.skills-manager/`) for installing, organizing, tagging, presetting, and globally deploying skills across 50+ AI coding agents. However, many developers prefer **not** to enable skills globally — keeping global agent directories lean avoids context bloat, prevents unrelated skills from triggering in the wrong codebase, and keeps each repository's active skill set explicit and isolated.
+AI coding agents rely on both **skills** (curated instructions and reference workflows) and **MCP servers** (local stdio tools and remote HTTP endpoints). Enabling every skill and MCP server globally bloats agent context windows, slows down startup, exposes irrelevant tools in unrelated repositories, and makes a repository's required capabilities implicit.
 
-For developers who treat Skills Manager as their central library and curate skills per repository, day-to-day terminal work needs a lightweight, terminal-native workflow to:
+While Skills Manager provides a rich desktop app and central library (`~/.skills-manager/`) for installing, organizing, tagging, presetting, and globally deploying skills across 50+ AI coding agents, day-to-day repository work needs a fast, unified terminal workflow to curate **both skills and MCP servers per project**:
 
-1. See which skills and presets exist in the central library, which are deployed globally, and which are active in the current project.
-2. Enable or disable presets and individual skills for the current project across enabled coding agents — without leaving the terminal or duplicating skill files across every agent folder.
-3. Maintain a clean, single-copy project layout: **canonical copies in `.agents/skills/`** and **relative symlinks** in each non-canonical agent directory (e.g., `.codex/skills/`, `.claude/skills/`).
-4. Detect drift between project copies and the central library, inspect Git tracking status, and optionally maintain a managed `.gitignore` block.
-5. Run quick one-shot manual CLI commands (`status`, `list`, `enable`, `disable`, `sync`, `preset`, `agents`, `gitignore`) without launching the full TUI.
+1. Inspect central skills, skill presets, global skill deployments (from Skills Manager) alongside reusable MCP servers and MCP presets (from `~/.config/skills-companion/mcp.toml`) and see what is active in the current repository.
+2. Enable or disable presets and individual skills or MCP servers for the current project across eligible coding agents from a single TUI or concise CLI — without duplicating skill trees or hand-editing every agent's native config file.
+3. Maintain clean, non-destructive project files:
+   - **Skills**: one canonical copy per enabled skill in `.agents/skills/<skill>` plus portable **relative symlinks** in active non-canonical agent directories (e.g., `.codex/skills/`, `.claude/skills/`).
+   - **MCP servers**: targeted, surgical updates to project-native agent config files (`.codex/config.toml`, `.mcp.json`, `.agents/mcp_config.json`) using credential **environment variable references** (never writing resolved secrets) while preserving unrelated settings and unmanaged entries.
+4. Detect drift, local edits, missing definitions, and conflicts across both skills and MCP entries; inspect Git tracking status; and maintain a marker-fenced `.gitignore` block for local copies and private state.
+5. Run quick one-shot CLI commands (`status`, `list`, `enable`, `disable`, `sync`, `preset`, `mcp`, `agents`, `gitignore`, `init`) or stage multi-item changes in the interactive TUI with full preflight review.
 
 ---
 
 ## 2. Scope & Non-Goals
 
-### In Scope (v0.1)
-- **Declarative project manifest (`.skills-companion.toml`)**: stores enabled presets (`[presets] enabled`), per-skill overrides (`[skills] enabled` / `[skills] disabled`), project-level agent symlink exclusions (`[agents] disabled`), and `.gitignore` auto-sync (`gitignore = true` by default).
-- **Read-only visibility** into Skills Manager's central skill library, agent registry, presets, tags, and global deployments.
-- **Single-copy project deployment**: copies enabled skills from the central library into `.agents/skills/<skill>` and creates relative symlinks in active non-canonical agent directories.
-- **Project-level agent configuration (disable-only subset)**: canonical `.agents/skills/` copies are always deployed for enabled skills; users can disable symlinking per project for any subset of non-canonical agents that are already installed and enabled in Skills Manager.
-- **Interactive TUI (`ratatui`)**: inline agent toggles in the main view, unified presets & skills list with fuzzy search and filters, `SKILL.md` preview pane, drift badges, and Git-awareness indicators.
-- **Managed `.gitignore` support**: populates and maintains a marker-fenced `.gitignore` block for managed files while preserving user-authored rules, unmanaged local skills, and `.skills-companion.toml`.
-- **Manual CLI subcommands**: concise human-readable commands for everyday terminal usage, including a sync preview.
+### In Scope
+- **Unified declarative project manifest (`.skills-companion.toml`)**: stores skill preset selections (`[presets] enabled`), per-skill overrides (`[skills] enabled` / `disabled`), MCP preset selections (`[mcp.presets] enabled`), per-server MCP selections/overrides (`[mcp.servers] enabled` / `disabled`), shared project-level agent exclusions (`[agents] disabled`), and `.gitignore` auto-sync (`gitignore = true` by default).
+- **Dual read-only catalog sources**:
+  - Live read-only visibility into Skills Manager's central skill library, agent registry, skill presets, tags, and global deployments.
+  - Read-only consumption of the user's local MCP registry (`$XDG_CONFIG_HOME/skills-companion/mcp.toml` or `~/.config/skills-companion/mcp.toml`) defining stdio and Streamable HTTP servers and MCP presets under stable IDs.
+- **Single-copy skill deployment**: copies enabled skills from Skills Manager into `.agents/skills/<skill>` and creates relative symlinks in active non-canonical agent directories.
+- **Project-native MCP deployment**: renders enabled MCP servers into supported project config files (Codex `.codex/config.toml`, Claude Code `.mcp.json`, Google Antigravity CLI `.agents/mcp_config.json` on Linux), tracking verified ownership in `.agents/.skills-companion-mcp-state.json` and preserving unrelated native config, comments, approval flags, and unmanaged entries.
+- **Shared project-level agent targeting (`[agents] disabled`)**: controls both non-canonical skill symlinking and MCP target eligibility per repository for agents enabled in Skills Manager.
+- **Unified interactive TUI (`ratatui`)**: inline Agents strip, single searchable & filterable table combining skill presets, skills, MCP presets, and MCP servers, contextual preview pane, explicit MCP & destructive-action review before saving, drift badges, and Git-awareness indicators.
+- **Managed `.gitignore` support**: maintains a marker-fenced `.gitignore` block covering managed skill copies, managed symlinks, and private `.agents/.skills-companion-*` state/lock/staging files while leaving `.skills-companion.toml`, unmanaged local skills, and shared native MCP config files outside the ignore block.
+- **Scoped & combined CLI workflows**: supports combined reconciliation (`skc sync`), skills-only reconciliation (`skc sync --skills-only`), and MCP-only reconciliation (`skc mcp sync`), each with `--dry-run` preview and crash-safe recovery.
 
-### Explicit Non-Goals (v0.1)
-- **Never mutating Skills Manager's central state**: `skills-companion` never writes to `~/.skills-manager/` skill files or settings, nor to any global agent directory (`~/.codex/skills`, `~/.claude/skills`, etc.).
-- **No scripting or automation interface**: machine-readable output (`--json`), CI automation contracts, and custom exit-code tables are out of scope for v0.1.
-- **No skill installation or marketplace browsing**: installing skills from Git, `skills.sh`, or `.zip` remains Skills Manager's responsibility.
-- **No per-skill × per-agent matrix**: enabled project skills apply uniformly across all active project agents.
-- **No `skills-disabled` staging directory**: disabling a skill removes its managed symlinks and deletes `.agents/skills/<skill>` (guarded against data loss).
-- **No Windows support in v0.1**: Unix symlinks on macOS and Linux only.
+### Explicit Non-Goals (Current Baseline)
+- **Never mutating external global state**: `skills-companion` never writes to `~/.skills-manager/`, `~/.config/skills-companion/mcp.toml` (populated manually in this iteration), or global agent config/skill directories (`~/.codex/`, `~/.claude/`, `~/.gemini/`, etc.).
+- **Never storing or resolving secret values**: `skills-companion` never reads secret values from the environment into generated files, logs, previews, or state journals, nor does it launch MCP servers, perform OAuth flows, or bypass client workspace trust/approval prompts.
+- **No skill marketplace or MCP registry editor UI yet**: installing skills from Git/`skills.sh`/`.zip` remains Skills Manager's responsibility; interactive TUI/CLI editing of `mcp.toml` definitions is deferred to a later iteration.
+- **No scripting/CI JSON contract**: human-readable CLI output only (no `--json` output contract).
+- **No per-item × per-agent matrix**: enabled project skills and enabled MCP servers apply uniformly across all eligible active project agents (`[agents] disabled` operates at the agent level).
+- **Platform boundaries**: Windows support is deferred; Antigravity IDE workspace MCP support and native macOS MCP target verification are planned for follow-up releases.
 
 ---
 
-## 3. Companion Relationship with Skills Manager
+## 3. Catalog Sources & Companion Architecture
 
+### 3.1 Skills Manager Companion Contract (Skills & Global Agent Enablement)
 - **Prerequisite**: Requires an initialized local Skills Manager installation (`skills-manager-cli >= 1.44.0` under `~/.skills-manager/`, overridable via `--skills-manager-cli` or `SKILLS_MANAGER_CLI`).
-- **Fail-fast when uninitialized**: If Skills Manager is missing or has not been initialized yet, `skills-companion` exits immediately without creating any files or directories under `~/.skills-manager/`, displaying an actionable message referencing `skillsmanager.dev`.
-- **Single source of catalog truth**: Central library paths (including custom `repo set-path` locations), agent directory mappings, global deployments, and preset definitions are read live from Skills Manager rather than duplicated.
+- **Fail-fast when uninitialized**: If Skills Manager is missing or uninitialized, `skills-companion` exits immediately without creating any files or directories under `~/.skills-manager/`, printing an actionable message referencing `skillsmanager.dev`.
+- **Source of truth for skills & agents**: Central skill paths (including custom `repo set-path` locations), agent directory mappings, global skill deployments, global agent enablement, and skill presets are read live from Skills Manager. MCP-only CLI commands (`skc mcp ...`) load only Skills Manager's agent catalog.
 
-*(See [02_DESIGN.md §2](file:///Users/zengxg/projects/skills-companion/docs/02_DESIGN.md) for the subprocess integration contract and pre-flight specification.)*
+### 3.2 Per-User MCP Registry (`mcp.toml`)
+- **Location**: `$XDG_CONFIG_HOME/skills-companion/mcp.toml` (when `XDG_CONFIG_HOME` is an absolute path) or `~/.config/skills-companion/mcp.toml`.
+- **Role**: Stores reusable MCP server definitions (`stdio` command/args/env mappings and Streamable `http` endpoint/bearer/header env mappings) and MCP presets (`members = [...]`) under portable, stable IDs (`[A-Za-z0-9_-]+`).
+- **Optional until needed**: Projects that do not use MCP work without creating `mcp.toml`. The registry is only required when enabling MCP selections or reconciling a project with active MCP selections, managed MCP entries, or pending MCP recovery.
+
+*(See [02_DESIGN.md §2 & §9](02_DESIGN.md) for the Skills Manager subprocess contract and MCP registry/adapter specifications.)*
 
 ---
 
 ## 4. User Mental Model & Team Workflows
 
-### 4.1 Project Directory Layout
+### 4.1 Project File Layout
 Within `<project-root>`:
-1. **Canonical skill copy (`.agents/skills/<skill-name>/`)**:
-   - Always populated for every effectively enabled project skill.
-   - Agents that read `.agents/skills/` directly (e.g., Antigravity, Cline, Warp, GitLab Duo, as well as tools like Codex that scan `.agents/skills/` natively) discover skills here with zero symlinks.
-2. **Relative agent symlinks (`<agent-skills-dir>/<skill-name>`)**:
-   - Created for active Skills Manager agents whose project directory differs from `.agents/skills` (e.g., `.claude/skills/<name>` → `../../.agents/skills/<name>`, `.codex/skills/<name>` → `../../.agents/skills/<name>`).
-   - Relative targets keep repositories portable across machines, worktrees, and containers.
-3. **Symlink-scoped agent toggles & shared directories**:
-   - Project agent toggles control **only** whether `skills-companion` creates symlinks in that agent's directory. The UI and CLI transparently note when an agent can still see skills via canonical `.agents/skills/` or via a directory shared with another active agent (e.g., `TRAE IDE` and `TRAE CN` sharing `.trae/skills`, which stays linked while either agent remains active).
+1. **Declarative project manifest (`.skills-companion.toml`)**:
+   - Single human-editable manifest recording enabled skill presets, skill overrides, MCP presets, MCP server overrides, and project-disabled agents.
+2. **Canonical skill copies & relative symlinks**:
+   - **`.agents/skills/<skill-name>/`**: always populated for every effectively enabled project skill. Agents scanning `.agents/skills/` natively discover skills here with zero symlinks.
+   - **`<agent-skills-dir>/<skill-name>`**: relative symlinks (e.g., `.claude/skills/<name>` → `../../.agents/skills/<name>`, `.codex/skills/<name>` → `../../.agents/skills/<name>`) for active non-canonical agents, keeping repositories portable across machines, worktrees, and containers.
+3. **Project-native MCP configuration files**:
+   - **`.codex/config.toml`** (`[mcp_servers.<id>]`) for Codex.
+   - **`.mcp.json`** (`mcpServers.<id>`) for Claude Code.
+   - **`.agents/mcp_config.json`** (`mcpServers.<id>`) for Google Antigravity CLI (`agy`).
+   - Unrelated settings, comments (in TOML), tool/approval keys, and unmanaged servers in these shared files are preserved intact.
+4. **Private local state & lock files (under `.agents/`, gitignored)**:
+   - `.agents/.skills-companion-state.json` (deployed skill hashes, created symlinks, and skill cleanup staging).
+   - `.agents/.skills-companion-mcp-state.json` (verified MCP entry ownership fingerprints and crash-recovery journal).
+   - `.agents/.skills-companion.lock` (advisory project lock serializing all skill and MCP mutations).
+5. **Unified project-level agent toggles**:
+   - Project agent exclusions (`[agents] disabled`) control **both** non-canonical skill symlinks and MCP target deployment.
+   - Canonical `.agents/skills/` copies remain available whenever skills are enabled; for MCP targets that use `.agents/skills` (such as Antigravity CLI), disabling the agent removes its managed MCP entries from `.agents/mcp_config.json` while keeping canonical skills in `.agents/skills/`. Shared skill directories (e.g., `trae` and `trae_cn` sharing `.trae/skills`) stay linked while at least one peer agent remains active.
 
 ### 4.2 Supported Team Git Workflows
-- **Manifest-Only Workflow (Default)**: With `gitignore = true` by default, `skills-companion` automatically creates and keeps the managed `.gitignore` block synced when skill, preset, and agent changes are applied. Commit both `.skills-companion.toml` and `.gitignore`; teammates pull and run `skc sync` (or queue sync with `S` and save with `s` in the TUI) to hydrate skills from their local Skills Manager library.
-- **Vendored Workflow**: Opt out of managed ignoring via `skc gitignore --remove` (which strips the managed block and sets `gitignore = false`), then commit `.skills-companion.toml` together with `.agents/skills/` and relative symlinks. On a fresh clone, `skc sync` recognizes matching vendored copies and adopts them cleanly without conflict prompts.
+- **Manifest + Shared Native MCP Configs (Default)**: With `gitignore = true` by default, `skills-companion` automatically maintains the managed `.gitignore` block for deployed skill copies, symlinks, and private `.agents/.skills-companion-*` files, while leaving `.skills-companion.toml` and native MCP config files (`.mcp.json`, `.codex/config.toml`, `.agents/mcp_config.json`) trackable. Teammates pull, ensure matching Skills Manager skills and `mcp.toml` definitions exist locally, and run `skc sync` to hydrate skills and adopt matching native MCP entries without rewriting clean files.
+- **Vendored Skill Copies Workflow**: Opt out of managed ignoring via `skc gitignore --remove` (stripping the managed block and setting `gitignore = false`), then commit `.skills-companion.toml`, `.agents/skills/`, relative agent symlinks, and any desired native MCP config files (keeping `.agents/.skills-companion-*` local). On a fresh clone, `skc sync` adopts matching vendored skill copies and matching native MCP entries cleanly without conflict prompts.
 
 ---
 
 ## 5. Project Configuration (`.skills-companion.toml`)
 
 ### 5.1 Project Root Resolution
+The current working directory is the project root by default. Use `--project <PATH>` to target another existing directory (relative paths are resolved from the current working directory).
 
-The current working directory is the project root by default. Use
-`--project <PATH>` to select another existing directory. Relative paths are
-resolved from the current working directory.
+### 5.2 Manifest Format & Schema Versioning
+`.skills-companion.toml` is created lazily on the first mutating command (or `skc init`). When absent, zero project skills, MCP servers, or presets are enabled and all eligible agents are active.
 
-### 5.2 Manifest Format & Override Precedence
-`.skills-companion.toml` is created lazily on the first change (or `skc init`). When absent, zero project skills/presets are enabled and all Skills Manager-enabled non-canonical agents are active.
+- Skill-only manifests default to `version = 1` and omit `[mcp]` tables so existing skill-only workflows stay minimal.
+- Persisting the first MCP preset, server selection, or server override automatically writes `version = 2` (and retains `version = 2` even if MCP selections are later cleared). Non-empty `[mcp]` sections in a `version = 1` manifest are rejected with a clear schema error.
 
 ```toml
 # Project-level presets, skill overrides & agent exclusions for skills-companion.
 # Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.
-version = 1
+version = 2
 # Automatically keep the managed .gitignore block synced on changes (default: true).
 gitignore = true
 
@@ -98,176 +118,192 @@ gitignore = true
 enabled = ["Rust"]
 
 [skills]
-# Explicitly enabled skills (in addition to enabled presets)
+# Explicitly enabled skills (in addition to enabled skill presets)
 enabled = ["idea-wizard"]
-# Explicitly disabled skills (overrides any enabled preset containing them)
+# Explicitly disabled skills (overrides any enabled skill preset containing them)
 disabled = ["rust-review"]
 
 [agents]
-# Non-canonical agents enabled in Skills Manager to exclude from symlinking here.
+# Eligible agents excluded from skill symlinking and MCP deployment in this project.
 disabled = ["codex"]
+
+[mcp.presets]
+enabled = ["search"]
+
+[mcp.servers]
+enabled = ["local-search"]
+disabled = ["remote-search"]
 ```
 
-### 5.3 User-Facing Toggle Rules
-- **Presets + single-skill overrides**: Enabling a preset enables all of its member skills except those listed in `[skills] disabled`. Single-skill enable/disable always overrides preset membership:
-  - Enabling a skill already active through an enabled preset does **not** redundantly pin it in `[skills] enabled` (so disabling the preset later still removes the skill).
-  - Enabling a skill that is currently inactive guarantees it becomes enabled (clearing any stale `[skills] disabled` override and adding it to `[skills] enabled` if no enabled preset covers it).
-  - Disabling a member of an enabled preset records an override in `[skills] disabled`.
-- **Disable-only agent subset**: `[agents] disabled` applies only to non-canonical agents already installed and enabled in Skills Manager. Enabling brand-new agents happens in Skills Manager first; `skc agents reset` (or `R` in TUI) restores all Skills Manager-enabled agents for the project.
-- **Graceful handling of missing catalog items**: Presets or skills listed in `.skills-companion.toml` that are not installed locally are surfaced as **`Missing Preset`** or **`Missing from Library`** without crashing or erasing them from `.skills-companion.toml`. Unknown or globally-disabled entries in `[agents] disabled` are ignored gracefully.
+### 5.3 User-Facing Selection & Override Rules
+- **Presets + per-item overrides (Skills & MCP)**:
+  - Enabling a skill preset enables all of its member skills except those in `[skills] disabled`. Enabling an MCP preset enables all of its member servers except those in `[mcp.servers] disabled`.
+  - Explicit per-item `disabled` overrides always win over direct or preset enablement.
+  - For skills, enabling a skill already active via an enabled preset does **not** redundantly pin it in `[skills] enabled` (so disabling the preset later still removes it); enabling an inactive skill clears any `[skills] disabled` entry and adds it to `[skills] enabled` if not covered by an enabled preset.
+  - For MCP, `skc mcp enable <id>` clears `<id>` from `[mcp.servers] disabled` and records `<id>` in `[mcp.servers] enabled` (staged in the manifest until reconciled by `sync` or TUI save); `skc mcp disable <id>` removes `<id>` from `[mcp.servers] enabled` and records `<id>` in `[mcp.servers] disabled`.
+- **Disable-only agent subset**: `[agents] disabled` applies to eligible agents enabled in Skills Manager (non-canonical skill symlink agents as well as supported MCP target agents). Enabling brand-new agents happens in Skills Manager first; `skc agents reset` (or `R` in TUI) clears `[agents] disabled`.
+- **Graceful handling of missing catalog/registry items**: Missing skill presets, skills, MCP presets, or MCP servers referenced in `.skills-companion.toml` are surfaced clearly in TUI/CLI status and warnings without crashing or silently erasing them from `.skills-companion.toml`.
 
 ---
 
-## 6. Skill States, Safety Guarantees & Git Integration
+## 6. States, Safety Guarantees & Git Integration
 
-### 6.1 User-Visible Skill Statuses
+### 6.1 User-Visible Item Statuses
 
+#### Skill Statuses
 | Status | User-Facing Meaning |
 |---|---|
 | `Enabled (In Sync)` | Enabled in this project; `.agents/skills/<name>` matches the central library and all active agent symlinks are healthy. |
-| `Enabled (Outdated)` | Clean locally, but the central library has a newer version (update on demand via `skc sync --update` or `u` in TUI). |
+| `Enabled (Outdated)` | Clean locally, but Skills Manager's central library has a newer version (update on demand via `skc sync --update` or `u` in TUI). |
 | `Enabled (Modified)` | Locally edited inside `.agents/skills/<name>` since deployment; protected against accidental overwrite or deletion. |
 | `Enabled (NeedRepair)` | Enabled in `.skills-companion.toml`, but files, ledger metadata, or symlinks need hydration/repair (`skc sync` or `S` fixes cleanly). |
-| `Conflict (Unmanaged)` | Enabled in `.skills-companion.toml`, but a differing pre-existing `.agents/skills/<name>` folder already exists locally; requires confirmation before overwriting. |
+| `Conflict (Unmanaged)` | Enabled in `.skills-companion.toml`, but a differing pre-existing `.agents/skills/<name>` folder exists locally; requires confirmation before overwriting. |
 | `Stale` | Previously deployed by `skills-companion` and no longer enabled; cleaned up on `skc sync` (subject to safety guards). |
-| `Disabled (Override)` | Member of an enabled preset, but explicitly turned off for this project via `[skills] disabled`. |
+| `Disabled (Override)` | Member of an enabled skill preset, explicitly turned off for this project via `[skills] disabled`. |
 | `Missing from Library` | Listed in `[skills] enabled`, but not installed in local Skills Manager yet. |
 | `Library Only` | Available in Skills Manager's central library; neither enabled in this project nor deployed globally. |
 | `Global Only` | Deployed globally in Skills Manager (shown read-only with global agent badges so users can avoid redundant copies unless wanted). |
 | `Enabled + Global` | Enabled in this project and also deployed globally (badged to note project/global coexistence). |
 | `Unmanaged` | Project-local skill in `.agents/skills/<name>/` not managed by `skills-companion` — shown read-only and never linked, modified, or deleted. |
 
-### 6.2 Core User Safety Guarantees
-1. **All-or-nothing preflight**: Multi-skill and preset commands validate every affected skill and path up front. Cancelling a prompt or hitting a blocker makes zero changes to `.skills-companion.toml` or disk.
-2. **Unconditional hard refusals (never bypassed by `--force`)**:
-   - Requesting to enable a skill or preset that does not exist in local Skills Manager.
-   - Any symlinked parent or path that resolves outside `<project-root>` or into `~/.skills-manager` / global agent directories.
-   - Concurrent changes by another `skills-companion` process.
-3. **Confirmable destructive-action guards (require TUI confirmation or CLI `--force`)**:
-   - **Edit-loss guard**: Deleting or overwriting a deployed skill with unsaved local edits (`Enabled (Modified)`).
-   - **Unmanaged conflict guard**: Replacing a pre-existing unmanaged file, directory, or foreign symlink.
-   - **Embedded Git guard**: Deleting or overwriting `.agents/skills/<name>` if someone initialized a `.git` repository/worktree inside it (even if skill files themselves are unchanged).
-   - If a file changes on disk while a TUI confirmation dialog is open, `skills-companion` catches the new edit before committing and re-prompts with the updated warning list.
-4. **Missing-preset safeguard**: If an enabled preset is missing locally (`Missing Preset`), passive `skc sync` preserves previously deployed skills and `[skills] disabled` overrides rather than mistaking them for stale removals — while an explicit `skc disable <skill>` still records the exclusion and removes that skill.
+#### MCP Selection & Target Deployment Statuses
+| Status / Action | User-Facing Meaning |
+|---|---|
+| `In sync` | Native entry in the target config matches the rendered registry definition and has verified `skills-companion` ownership. |
+| `Create` / `Adopt` / `Update` / `Remove` | Pending native config or ownership action to apply on `skc sync`, `skc mcp sync`, or TUI save (`Adopt` records ownership of an exact-match existing entry without rewriting the file). |
+| `Recover` / `Clear missing ownership` | Pending convergent cleanup from an interrupted prior write or an already-removed entry. |
+| `Disabled override` | Excluded via `[mcp.servers] disabled` (overrides any enabled MCP preset). |
+| `Retained (missing definition)` / `Retained (unresolved preset)` | Verified deployment preserved on eligible agents because its server definition or an enabled MCP preset is missing from `mcp.toml`. |
+| `Unmanaged conflict` | An unmanaged same-name entry already exists in the native config with different contents (hard blocker). |
+| `Recovery conflict` | An interrupted write's target entry now matches neither the recorded before nor after state (hard blocker until resolved or relinquished via `skc mcp relinquish`). |
+| `Unsupported mapping` | Selected server uses a transport or credential reference that the target agent cannot represent on this platform (hard blocker). |
 
-*(See [02_DESIGN.md §4–§5](file:///Users/zengxg/projects/skills-companion/docs/02_DESIGN.md) for the exact transaction, locking, and crash-recovery specifications.)*
+### 6.2 Core User Safety Guarantees
+1. **Serialized locking & all-or-nothing preflight**: Every mutating CLI and TUI operation validates path containment, catalog/registry inputs, and target files up front before writing, then re-verifies snapshots under `.agents/.skills-companion.lock`. Hitting a blocker or cancelling a prompt makes zero changes to `.skills-companion.toml` or project files.
+2. **Unconditional hard blockers (never bypassed by `--force`)**:
+   - Requesting to enable a skill, skill preset, MCP server, or MCP preset that is absent from its local catalog/registry, or using an invalid ID.
+   - Missing, unreadable, or malformed `mcp.toml` when the operation includes MCP and the project has active MCP selections, managed MCP entries, or pending MCP recovery.
+   - Unsupported target transport/credential mappings, malformed native MCP config files, differing same-name unmanaged native MCP entries, or unresolved MCP recovery conflicts.
+   - Any symlinked parent, symlinked native config destination, or path that resolves outside `<project-root>` or into `~/.skills-manager` / global agent directories.
+   - Concurrent lock contention or file/snapshot modification during planning/apply.
+3. **Confirmable destructive-action guards (require TUI confirmation or CLI `--force`)**:
+   - **Skill edit-loss guard**: Deleting or overwriting a deployed skill with local edits (`Enabled (Modified)`).
+   - **Skill unmanaged conflict guard**: Replacing a pre-existing unmanaged skill directory or foreign entry at `<agent-skills-dir>/<skill>`.
+   - **Embedded Git guard**: Deleting or overwriting `.agents/skills/<name>` when an embedded `.git` directory or worktree gitfile exists inside it.
+   - **MCP manual-edit & extra-field guard**: Updating or removing a managed native MCP entry whose connection fields were manually edited, or removing a managed entry that also carries unrelated agent-specific keys (listing the extra field names that would be discarded).
+   - If disk state or native MCP plans change while a TUI review/confirmation dialog is open, `skills-companion` aborts before writing and re-prompts with the updated review list.
+4. **Missing-definition & missing-preset safeguards**: If an enabled skill preset or MCP preset/server definition is temporarily missing locally, passive sync preserves existing verified deployments and explicit disable overrides rather than mistaking them for stale removals — while explicit user disables and agent exclusions still take effect.
+5. **Strict secret hygiene**: Registry definitions and rendered native configs store only environment variable names. Error messages, previews, confirmation prompts, and recovery journals store cryptographic fingerprints rather than raw config values or parser excerpts.
+
+*(See [02_DESIGN.md §4–§5 & §9](02_DESIGN.md) for the transaction, locking, native adapter, and crash-recovery specifications.)*
 
 ### 6.3 Git-Awareness Badge & Managed `.gitignore`
-- **Git-awareness indicator**: In Git repositories, the TUI header and `skc status` report whether managed skills are **`Ignored`**, **`Tracked`**, or **`Untracked / Mixed ⚠`** (helping prevent accidental commits).
+- **Git-awareness indicator**: In Git repositories, the TUI header and `skc status` report whether managed skill paths are **`Ignored`**, **`Tracked`**, or **`Untracked / Mixed ⚠`**.
 - **Managed fenced `.gitignore` block**:
-  - Enabled by default (`gitignore = true` in `.skills-companion.toml`) and kept synced automatically on every skill, preset, or agent mutation (as well as whenever a managed block is already present in `.gitignore`).
-  - Refreshable on demand via `skc gitignore` / `i` in TUI (which also sets `gitignore = true` if `.skills-companion.toml` exists), and removable via `skc gitignore --remove` (which strips the block and sets `gitignore = false`).
-  - Maintains only lines inside `# >>> skills-companion managed (do not edit) >>>` ... `# <<< skills-companion managed <<<`, listing per-skill managed copies, managed symlinks, preserved deployments, and `.agents/.skills-companion-*` local metadata files.
-  - Never uses a blanket `.agents/skills/` ignore (keeping `Unmanaged` local skills trackable), never ignores `.skills-companion.toml`, never leaves lock/state metadata untracked after disabling the last skill, and never runs `git rm --cached` automatically (emitting a notice if paths are already tracked).
+  - Enabled by default (`gitignore = true`) and kept synced automatically across skill, MCP, preset, and agent mutations (or whenever a managed block already exists in `.gitignore`).
+  - Refreshable via `skc gitignore` (`i` in TUI) and removable via `skc gitignore --remove` (which strips the fenced block and sets `gitignore = false`).
+  - Updates only lines inside `# >>> skills-companion managed (do not edit) >>>` ... `# <<< skills-companion managed <<<`, covering per-skill managed copies, managed symlinks, preserved deployments, `.agents/.skills-companion-state.json`, `.agents/.skills-companion-mcp-state.json`, `.agents/.skills-companion.lock`, and temporary MCP staging files.
+  - Scoped mutations preserve the other domain's ignore entries. Never uses a blanket `.agents/skills/` ignore, never ignores `.skills-companion.toml` or shared native MCP config files (`.mcp.json`, `.codex/config.toml`, `.agents/mcp_config.json`), and never runs `git rm --cached` automatically.
 
 ---
 
 ## 7. Functional Requirements — TUI (`ratatui`)
 
-Running `skills-companion` (or `skc`) with no subcommand opens the interactive TUI.
+Running `skills-companion` (or `skc`) with no subcommand opens the unified interactive TUI.
 
-### 7.1 Layout
+### 7.1 Layout & Unified Workflow
 1. **Top Header & Inline Agents Bar**:
-   - Project name & shortened path, Git-awareness badge (`git: ignored`, `git: tracked`, `git: untracked ⚠`), and summary counters (`X enabled · Y drifted · Z global`).
-   - **Interactive Inline Agents Strip** directly in the main view (no separate modal/drawer):
-     - Displays a read-only `.agents/skills (canonical)` badge plus interactive symlink toggles for each installed & enabled **non-canonical agent** in Skills Manager (e.g., `[x] Codex (.codex/skills)  [ ] Claude Code (.claude/skills)`).
-     - Transparently notes symlink-only semantics when an agent also reads `.agents/skills/` natively or shares a target directory with another active agent.
+   - Project name & path, Git-awareness badge (`git: ignored`, `git: tracked`, `git: untracked ⚠`), and skill summary counters (`X enabled · Y drifted · Z global`).
+   - **Interactive Inline Agents Strip** directly in the main view:
+     - Displays the `.agents/skills canonical` indicator plus interactive toggles for each eligible agent enabled in Skills Manager — covering both non-canonical skill symlink agents and canonical-dir MCP targets such as Antigravity CLI.
+     - Notes shared-directory linkage and clarifies when toggling a canonical-dir agent affects MCP targeting only while canonical skills remain in `.agents/skills/`.
 2. **Main Single-Pane View** (List by default; full-pane Preview on `Enter`, `Esc` to return):
-   - **List View (Default) — Unified Presets & Skills Table + Filters**:
-     - Fuzzy search bar (`/`) matching preset/skill `name`, `description`, `tags`, and preset membership.
-     - Displays **Presets** with their member skills nested beneath them (`  |- <skill>`), followed by a virtual **`Other`** group containing any matching **Skills** not covered by a preset (also nested as `  |- <skill>`), in a single navigable table (`Name`, `On`, `Status`, `Global`, `Description`).
+   - **List View (Default) — Unified Presets, Skills & MCP Table + Filters**:
+     - Fuzzy search bar (`/`) matching skill/preset/MCP `name`, ID, `description`, `tags`, and preset membership.
+     - Displays **Skill Presets** with nested member skills (`  |- <skill>`), a virtual non-selectable **`Other`** group for uncovered skills, **MCP Presets** (`[MCP preset] <label>`) with nested member servers (`  |- [MCP server] <label>`), and standalone **MCP Servers** (`[MCP server] <label>`) in one navigable table (`Name`, `On`, `Status`, `Global`, `Description`).
      - Filter controls:
-       - Status filter (`Tab`): `All` | `Project Enabled` | `Drifted / NeedRepair` | `Global` | `Available`
-       - Preset / Tag filter (`f`): filter by specific preset or tag.
-     - **`On` column**: single-character enabled indicator (`●` enabled, `◐` partially enabled preset, `○` disabled).
-     - **Preset rows**: preset name (magenta, or red when `Missing`), enabled indicator (`●` / `◐` / `○`), blank `Status` (or `Missing` if unresolved), and description.
-     - **Virtual `Other` group row**: shown only when at least one matching skill is not covered by any preset; styled in a distinct color from presets (cyan), has no toggle indicator, and is **not selectable** (automatically skipped by list cursor navigation).
-     - **Skill rows**: skill name (prefixed with `  |- ` under its preset or the virtual `Other` group), enabled indicator (`●` / `○`), status/drift info (`In Sync`, `Outdated`, `Modified`, `NeedRepair`, `Conflict`, `Override`, etc.), global indicator, and description.
-   - **Preview View (`Enter` to open, `Esc` to return to List) — Contextual Preview & Metadata**:
-     - **Skill selected**: parsed `SKILL.md` frontmatter, provenance, source (`local` / `skillssh` / `git`), central & project paths, per-agent symlink health, global deployments, tags/presets, and scrollable `SKILL.md` body.
-     - **Preset selected**: preset description, enabled state, and member list with each skill's effective status.
-     - **Agent focused**: agent display name, target directory, shared-directory status, symlink count/health, and symlink-control note.
-3. **Overlays & Footer**:
-   - **Confirmation Dialog**: lists all confirmable warnings (local edits, unmanaged conflicts, embedded `.git`) before destructive/overwriting actions.
-   - **Help Overlay (`?`)**: full keybinding reference.
-   - The **Selected Item Status Line** appears in a bordered panel above the footer. It explains the status of the selected skill (including repair reasons, provenance, embedded `.git`, and global coexistence), preset (enabled/partial/override/drift counts or missing state), or focused agent (active/disabled and shared-directory linkage). Long messages wrap and the panel grows with the available terminal height.
-   - **Bottom Status Bar**: context-sensitive key hints and action feedback messages.
+       - Status filter (`Tab`): `All` | `Project Enabled` | `Drifted / NeedRepair` | `Global` | `Available` (applying to both skills and MCP items; `Global` shows global skills).
+       - Preset / Tag filter (`f`): filter by skill preset or tag.
+     - **`On` column**: enabled indicator (`●` enabled, `◐` partially enabled skill preset, `○` disabled). MCP presets show preset selection in `On` and active member counts (`X/Y members`) in `Description`.
+   - **Preview View (`Enter` to open, `Esc` to return to List)**:
+     - **Skill selected**: parsed `SKILL.md` frontmatter & body, provenance, source, central & project paths, per-agent symlink state, global deployments, and tags/presets.
+     - **Skill preset selected**: description, project enabled state, and member skills with effective or pending status.
+     - **MCP preset selected**: preset ID and member server IDs with effective enabled/disabled state.
+     - **MCP server selected**: server ID and per-target deployment status or planned action (`Create`, `Adopt`, `Update`, `Remove`, `In sync`, conflicts, etc.) with native config paths.
+     - **Agent focused**: agent display name & key, target directory or MCP-only targeting note, project state, and shared-directory peers.
+3. **Overlays, Status Panel & Footer**:
+   - **Review / Confirmation Dialog**: shown before saving whenever confirmable destructive blockers exist **or** whenever saving would modify MCP native files or MCP ownership (listing every proposed MCP action and any confirmable skill/MCP warnings).
+   - **Hard Blocker & Interrupted Apply Modals**: clear, non-bypassable error reporting for Class A blockers, and partial-completion summaries (showing manifest status, completed actions, and pending actions) if an I/O failure interrupts apply.
+   - **Unsaved-Changes Quit Dialog**: offers **Save & quit** and **Discard & quit** (`←`/`→`, `Enter`, `S`/`D`, `Esc`).
+   - **Help Overlay (`?`)**, dynamic **Status Panel** above the footer explaining the selected skill, preset, MCP item, or focused agent, and **Bottom Status Bar** with key hints and toast messages.
 
-The TUI stages project changes in memory and previews the requested settings. Unsaved skill enables, disables, and symlink changes show as pending, while drift counts and filters reflect the saved project. Saving applies the draft together, with confirmation required for destructive or overwriting changes. Cancelling confirmation keeps the draft for editing. When quitting with unsaved changes, the dialog shows **Save & quit** and **Discard & quit** side by side, with the first letters underlined as shortcuts. The arrow keys move the highlight, `Enter` activates the highlighted action, and `Esc` closes the dialog.
+The TUI stages skill, MCP, agent, sync, and `.gitignore` actions in memory as a draft. Saving (`s` / `Ctrl+S`) plans skills and MCP together in one transaction against live catalog, registry, and filesystem snapshots; cancelling review or hitting a blocker preserves the draft.
 
 ### 7.2 Keybindings
-- **Navigation**: `j`/`k` or `↑`/`↓` (move in list / scroll in preview), `h`/`l` or `←`/`→` (Agents strip when focused), `g`/`G` (top/bottom), `J`/`K` or `PgUp`/`PgDn` (page scroll in preview)
-- **View switching**: `Enter` (switch to Preview of selected item), `Esc` (exit Preview back to List, clear search, or unfocus Agents strip)
-- **Focus**: `a` (toggle focus between main list and inline Agents strip)
-- **Search & Filter**: `/` (fuzzy search), `Esc` (clear/unfocus), `Tab` (cycle status filter), `f` (preset/tag filter)
-- **Staged actions**
-  - `Space`: toggle selected agent (in Agents strip), preset, or skill
+- **Navigation**: `j`/`k` or `↑`/`↓` (move in list / scroll in preview or modal), `h`/`l` or `←`/`→` (Agents strip when focused), `g`/`G` (top/bottom), `J`/`K` or `PgUp`/`PgDn` (page scroll in preview)
+- **View & Focus**: `Enter` (open Preview), `Esc` (return to List, clear search, or unfocus Agents strip), `a` (toggle focus between main list and Agents strip)
+- **Search & Filter**: `/` (fuzzy search), `Tab` (cycle status filter), `f` (skill preset/tag filter)
+- **Staged actions**:
+  - `Space`: toggle selected agent (in Agents strip), skill preset, skill, MCP preset, or MCP server
   - `R`: reset all project-disabled agents (`[agents] disabled = []`) when Agents strip is focused
-  - `u`: update / re-sync selected drifted skill from central library
-  - `S`: sync / materialize all effectively enabled skills and reconcile symlinks
-  - `i`: populate / update managed `.gitignore` block
-- **Draft controls**
-  - Press `s` or `Ctrl+S` to save.
-  - Press `d` to discard the draft.
-  - Press `r` to refresh the catalog and filesystem view while keeping the draft.
+  - `u`: queue library content update for selected drifted skill
+  - `S`: queue project sync / repair
+  - `i`: queue managed `.gitignore` refresh
+- **Draft & Session controls**:
+  - `s` / `Ctrl+S`: review (when needed) and save draft
+  - `d`: discard unsaved draft
+  - `r`: refresh catalog, registry, and filesystem view while keeping draft
   - `?`: toggle help · `q` / `Ctrl+C`: quit
 
 ---
 
-## 8. Functional Requirements — Manual CLI Subcommands
+## 8. Functional Requirements — CLI Subcommands
 
 ### 8.1 Binary, Output & Global Options
-- **Binary**: Single Rust binary `skills-companion` (`skc` symlink created by users or package managers like Homebrew).
-- **Output**: Clean, human-readable text output only for v0.1.
+- **Binary**: Single Rust binary `skills-companion` (recommended shell alias or package symlink: `skc`).
+- **Output**: Clean, human-readable text output, never echoing secret values.
 - **Global flags**:
-  - `--project <PATH>` — target project directory
-  - `--skills-manager-cli <PATH>` — override `skills-manager-cli` binary path
-  - `--force` — confirm destructive/overwriting guards (edit-loss, unmanaged conflict, embedded `.git`); never bypasses hard blockers (missing source, path containment, concurrent edits)
+  - `--project <PATH>` — target project directory (defaults to current working directory)
+  - `--skills-manager-cli <PATH>` (or `SKILLS_MANAGER_CLI`) — override `skills-manager-cli` binary path
+  - `--force` — confirm Class B destructive/overwriting guards (skill edit-loss, unmanaged skill/link conflict, embedded `.git`, manual edits or discarded extra fields on managed MCP entries, or MCP relinquishment); never bypasses Class A hard blockers
 
 ### 8.2 Subcommand Reference
 
 | Command | Purpose |
 |---|---|
-| `skc` (no args) | Launch interactive TUI |
-| `skc status` | Show project root, active/disabled non-canonical agents, enabled presets/skills, drift/repair summary, and Git-awareness state |
-| `skc list [--enabled \| --global \| --drifted \| --preset <NAME> \| --tag <TAG>]` | List library skills with project & global status |
+| `skc` (no args) | Launch unified interactive TUI for skills, presets, agents, and MCP |
+| `skc status` | Show project root, Git awareness, enabled skill presets & skills, active/disabled agents, eligible MCP targets, MCP deployment status, and pending MCP actions/blockers |
+| `skc list [--enabled \| --global \| --drifted \| --preset <NAME> \| --tag <TAG>]` | Unfiltered `skc list` shows skills, skill presets, MCP registry servers/presets, and MCP target statuses together; filter flags narrow to matching skills |
 | `skc enable <SKILL>...` | Enable skill(s) in `.skills-companion.toml` per effective-set rules, copy to `.agents/skills/`, and symlink to active non-canonical agents |
 | `skc disable <SKILL>...` | Disable skill(s) in `.skills-companion.toml`, unlink managed symlinks, and delete `.agents/skills/<skill>` (guarded unless `--force`) |
-| `skc sync [--update] [--dry-run]` | Materialize missing enabled skills, repair deployments and symlinks, and clean up stale deployments when all enabled presets resolve. `--update` includes library content updates. `--dry-run` previews the plan without writing project files or taking the project lock. |
-| `skc preset list` | List Skills Manager presets, project enabled state, and active/overridden member counts |
-| `skc preset enable <PRESET>...` | Enable preset(s) in `.skills-companion.toml` and deploy non-overridden member skills |
-| `skc preset disable <PRESET>...` | Disable preset(s) in `.skills-companion.toml`, prune obsolete overrides when safe, and remove skills no longer enabled |
-| `skc agents list` | List Skills Manager-enabled non-canonical agents, target directory, shared-directory status, and project symlink state (`active` / `disabled`) |
-| `skc agents disable <AGENT>...` | Exclude non-canonical agent(s) in `[agents] disabled` and remove managed symlinks if no other active agent shares that directory |
-| `skc agents enable <AGENT>...` | Re-enable symlinking for previously excluded agent(s) (errors if agent is not enabled in Skills Manager or uses `.agents/skills`) |
-| `skc agents reset` | Clear `[agents] disabled` and restore symlinks for all Skills Manager-enabled non-canonical agents |
+| `skc preset list \| enable <PRESET>... \| disable <PRESET>...` | List, enable, or disable Skills Manager skill presets for the project and reconcile affected skills |
+| `skc mcp list` | List MCP registry servers & presets with project selection status, per-target deployment status, planned actions/blockers, and target verification status |
+| `skc mcp enable <ID>` / `skc mcp disable <ID>` | Stage a direct MCP server selection or disable override in `.skills-companion.toml` (reconciled on next `skc sync` or `skc mcp sync`) |
+| `skc mcp preset enable <ID>` / `skc mcp preset disable <ID>` | Stage or remove an MCP preset selection in `.skills-companion.toml` (reconciled on next `skc sync` or `skc mcp sync`) |
+| `skc mcp sync [--dry-run]` | Reconcile MCP native config files and ownership only (skipping skill ledger/tree reads); `--dry-run` previews target files, actions, and blockers with zero writes |
+| `skc mcp relinquish <AGENT> <ID>` | Review (and with `--force`, clear) a conflicted MCP recovery/ownership record while leaving the live native config entry untouched |
+| `skc sync [--update] [--skills-only] [--dry-run]` | Reconcile both skills and MCP together (or skills alone with `--skills-only`). `--update` refreshes outdated skill copies from Skills Manager (MCP definitions always track `mcp.toml` on sync). `--dry-run` previews planned actions, warnings, and blockers without writing or locking. |
+| `skc agents list \| enable <AGENT>... \| disable <AGENT>... \| reset` | Inspect or update `[agents] disabled` for project skill symlinking and MCP targeting (reconciling skill symlinks immediately and noting that MCP targeting reconciles on the next MCP-inclusive sync) |
 | `skc gitignore [--remove]` | Populate/update (or `--remove`) the marker-fenced managed block in `.gitignore` |
 | `skc init` | Create a minimal `.skills-companion.toml` |
 
-Sync previews show planned changes, warnings, and preflight blockers. A hard
-blocker always produces a nonzero exit status. A confirmable blocker produces a
-nonzero exit status unless `--force` is present, and stays visible either way.
-An actual sync checks again under the project lock before writing.
+Dry-run previews (`skc sync --dry-run`, `skc sync --skills-only --dry-run`, `skc mcp sync --dry-run`) perform zero project writes, acquire no locks, launch no subprocess servers, and make no network requests. Hard blockers always exit nonzero; confirmable blockers exit nonzero unless `--force` is passed.
 
 ---
 
 ## 9. Product Non-Functional Requirements
 
-- **Performance**: TUI cold start to first rendered frame < 150 ms on local SSDs; responsive navigation with 50+ agents and 100+ library skills.
+- **Performance**: TUI cold start to first rendered frame < 150 ms on local SSDs; responsive navigation with 50+ agents, 100+ library skills, and MCP registry entries.
 - **Terminal Hygiene**: Always restore raw mode and alternate screen on normal exit, errors, and panics.
-- **Idempotency & Convergent Recovery**: Repeating `enable`, `disable`, or `sync` on an already-converged project is a clean no-op; if an unexpected I/O failure interrupts file operations after `.skills-companion.toml` updates, both retrying the command and running `skc sync` converge to the same target state.
-- **Verification**: Validated by the 12 end-to-end integration and fault-injection acceptance tests specified in [02_DESIGN.md §7](file:///Users/zengxg/projects/skills-companion/docs/02_DESIGN.md).
+- **Idempotency & Crash-Safe Convergence**: Repeating `enable`, `disable`, `sync`, or `mcp sync` on a converged project is a clean no-op. Interrupted multi-file skill swaps or native MCP config replacements recover deterministically on retry via `.agents/.skills-companion-state.json` and `.agents/.skills-companion-mcp-state.json`.
+- **Security & Secret Redaction**: Never follow symlinks below `<project-root>` when reading or replacing native MCP files; create staging files with owner-only permissions; keep resolved credentials and raw native config values out of all generated files, diagnostics, and journals.
+- **Verification**: Validated by the 12 skill integration & fault-injection scenarios in [02_DESIGN.md §7](02_DESIGN.md#7-verification--acceptance-test-specification), the MCP acceptance scenarios in [mcp-support.md](proposals/archive/mcp-support.md#acceptance-scenarios), and live client verification probes (`tests/live/mcp_compat.py`).
 
+---
 
 ## 10. Project MCP support
 
-This milestone adds repository-level MCP selection and deployment on Linux.
-Antigravity IDE support and native macOS MCP verification are planned for later
-releases. Sections 1–9 describe the v0.1 skill workflow on macOS and Linux.
-For the MCP milestone,
-the combined sync, agent eligibility, and TUI save rules below extend that
-workflow. Skills Manager remains the source of skill availability and
-global agent enablement. Skills Companion owns the per-user MCP registry.
+Detailed requirements for project-level MCP selection, native rendering, ownership tracking, and recovery are specified below (`MCP-1` through `MCP-14`). In the current release, project MCP rendering is verified on Linux for Codex, Claude Code, and Google Antigravity CLI (`agy`); Antigravity IDE support and native macOS MCP verification are planned for follow-up releases. Skills Manager remains the source of skill availability and global agent enablement, while `skills-companion` owns the per-user MCP registry (`mcp.toml`).
 
 | ID | Requirement |
 | --- | --- |
@@ -292,58 +328,12 @@ global agent enablement. Skills Companion owns the per-user MCP registry.
 | Claude Code | Root `.mcp.json`, subject to Claude Code's approval rules. [Claude Code MCP configuration](https://code.claude.com/docs/en/mcp#project-scope) |
 | Google Antigravity CLI | `.agents/mcp_config.json` in the CLI workspace. [Antigravity MCP configuration](https://antigravity.google/docs/mcp#global-and-workspace-server-configs) |
 
-Verify each supported credential mapping through a successful authenticated
-connection using a test credential. Agent discovery alone verifies that the
-config loads. Credentials stay out of generated files and diagnostics.
+### Verification, Ownership & Recovery Rules
 
-An exact match compares the complete parsed server entry with the configuration
-Skills Companion would write for that agent. Formatting and key order do not
-affect the comparison. A dry run reports the match without recording ownership.
-Apply rechecks the entry before recording management. Later syncs can update
-the entry or remove it when disabled, subject to the usual ownership guards.
-
-For both created and adopted entries, compare the canonical connection fields
-against their last deployed state. Each adapter defines the full set of
-transport, process, environment, endpoint, header, and authentication keys,
-including their absence. A manually added optional connection key counts as
-an edit. On update, clear owned keys omitted from the new definition. Preserve other fields, including agent approval and tool settings, on update. If removal would discard such fields, list their names and require confirmation for that removal. Whole-entry equality remains the adoption rule.
-
-For a manual edit to the managed connection fields of a verified entry, report the server ID, agent,
-config path, and proposed replacement or removal. The user can resolve the
-entry in the native config, or approve the specific change with CLI
-`--force` on apply or through the TUI confirmation. Apply rechecks the
-reviewed entry to catch edits made after preflight. Differing unmanaged
-entries, malformed input, unavailable required registry data, unsafe paths,
-and unresolved recovery or concurrency conflicts are hard blockers.
-
-The project lock serializes cooperating writers. For each native file, plan
-against a snapshot of the complete file, including whether it exists. Under
-the lock, recheck that snapshot before applying the plan and again immediately
-before replacing the file. A detected change anywhere in the file invalidates
-the plan. Stop before replacing that file and require a fresh plan based on the
-current contents. Atomic replacement prevents partial files. External writers
-that ignore the lock can still race the final check and replacement.
-
-For each affected server entry, persist the agent, server ID, intended ownership
-transition, and before and after fingerprints. Compute recovery-journal fingerprints from the
-complete canonical parsed entry and use a distinct marker for an absent entry.
-Persist only fingerprints or absence markers for entry contents. This rule
-also covers manually edited entries that contain literal credentials. Show
-the operation, server ID, agent, and path in confirmations and diagnostics.
-If a late failure interrupts apply, report whether the manifest was saved and
-which actions completed or remain pending. The TUI reloads saved state and
-retains outstanding intent for review.
-
-Agent controls must cover MCP targets that use the canonical skill directory.
-For example, disabling the Antigravity target for the project removes its managed MCP
-entries from `.agents/mcp_config.json` on apply. Canonical skill copies remain
-available under `.agents/skills/`. The CLI should explain the effect on both
-MCP configuration and skill discovery.
-
-### Release acceptance
-
-The milestone includes the numbered scenarios and additional release checks in
-the [reviewed proposal](proposals/archive/mcp-support.md#acceptance-scenarios).
-These cover cross-version data preservation, degraded TUI operation, safe
-credential handling, and convergence after interrupted multi-file writes.
-Target and credential support claims require recorded live verification.
+- **Live authentication verification**: Verify each supported credential mapping through a successful authenticated connection using a test credential. Agent discovery alone verifies only that the config loads. Credentials stay out of generated files and diagnostics.
+- **Exact-match adoption**: An exact match compares the complete parsed server entry with the configuration `skills-companion` would write for that agent (ignoring formatting and key order). A dry run reports the match without recording ownership; apply rechecks the entry under lock before recording management.
+- **Canonical connection drift vs. preserved extra fields**: For both created and adopted entries, compare canonical adapter-owned connection keys (transport, process, environment, endpoint, header, and authentication keys, including absent optional keys) against the last deployed fingerprint. Manually added optional connection keys count as edits. Updates replace owned connection keys while preserving unrelated fields (such as agent approval or tool settings); removals that would discard unrelated fields list those field names and require confirmation.
+- **Edit-loss review & hard blockers**: Manual edits to managed connection fields report the server ID, agent, config path, and proposed replacement or removal, requiring CLI `--force` or TUI confirmation (rechecked under lock). Differing unmanaged entries, malformed input, unavailable required registry data, unsafe paths, and unresolved recovery or concurrency conflicts are hard blockers.
+- **Atomic file snapshots**: Under `.agents/.skills-companion.lock`, each native file is planned and rechecked against a full-file byte snapshot immediately before atomic sibling replacement. Any concurrent change anywhere in the file invalidates the plan before replacement.
+- **Redacted recovery journal**: Before writing a native file, `.agents/.skills-companion-mcp-state.json` persists the agent, server ID, intended ownership transition, and whole-entry SHA-256 fingerprints or absence markers (never raw entry contents or literal credentials). If a late failure interrupts apply, CLI and TUI report whether the manifest was saved and which actions completed or remain pending.
+- **Release acceptance**: Covered by the numbered scenarios and release checks in [mcp-support.md](proposals/archive/mcp-support.md#acceptance-scenarios), including cross-version data preservation, degraded TUI operation, credential redaction, and convergence after interrupted multi-file writes.

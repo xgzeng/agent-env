@@ -620,7 +620,7 @@ observed result for each tested combination. The initial implementation uses
 versioned TOML at `$XDG_CONFIG_HOME/skills-companion/mcp.toml` or
 `~/.config/skills-companion/mcp.toml`. Server and preset IDs are table keys.
 Connections distinguish stdio from Streamable HTTP and store credential
-references by environment variable name. The [README](../README.md#select-project-mcp-servers)
+references by environment variable name. The [README](../README.md#configure-the-per-user-mcp-registry-optional)
 shows the registry format and manual bootstrap. Enable additional mappings
 only after live verification. Validate the milestone against the
 [release scenarios](proposals/archive/mcp-support.md#acceptance-scenarios).
