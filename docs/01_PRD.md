@@ -340,7 +340,7 @@ MCP configuration and skill discovery.
 ### Release acceptance
 
 The milestone includes the numbered scenarios and additional release checks in
-the [reviewed proposal](proposals/mcp-support.md#acceptance-scenarios).
+the [reviewed proposal](proposals/archive/mcp-support.md#acceptance-scenarios).
 These cover cross-version data preservation, degraded TUI operation, safe
 credential handling, and convergence after interrupted multi-file writes.
 Target and credential support claims require recorded live verification.

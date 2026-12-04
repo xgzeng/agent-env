@@ -481,7 +481,7 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
 ## 9. Project MCP milestone — initial design
 
 The [MCP requirements](01_PRD.md#10-project-mcp-support) extend the v0.1
-planner and executor. The [implementation plan](plans/mcp_implementation_plan.md) sequences verification, preview, and apply. The following interfaces are proposed for implementation.
+planner and executor. The [archived implementation plan](plans/archive/mcp_implementation_plan.md) records the implementation sequence and acceptance results.
 
 ### 9.1 Commands and project data
 
@@ -625,7 +625,7 @@ Connections distinguish stdio from Streamable HTTP and store credential
 references by environment variable name. The [README](../README.md#select-project-mcp-servers)
 shows the registry format and manual bootstrap. Enable additional mappings
 only after live verification. Validate the milestone against the
-[release scenarios](proposals/mcp-support.md#acceptance-scenarios).
+[release scenarios](proposals/archive/mcp-support.md#acceptance-scenarios).
 
 Observations from Linux x86-64 during the 2026-12-03 compatibility run:
 

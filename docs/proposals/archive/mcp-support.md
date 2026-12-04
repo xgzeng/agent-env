@@ -1,6 +1,6 @@
 # Proposal for Project MCP Support
 
-**Status:** Accepted for technical design. The [PRD](../01_PRD.md#10-project-mcp-support) carries the product requirements.
+**Status:** Implemented for the Linux MCP milestone (archived). The [PRD](../../01_PRD.md#10-project-mcp-support) carries the product requirements.
 
 Skills Companion already lets users choose which skills belong in a repository.
 The proposed milestone extends that workflow to Model Context Protocol (MCP)
@@ -8,7 +8,7 @@ servers. Skills Companion owns a local MCP registry that each user can reuse
 across projects. It holds server definitions and MCP presets. Skills Manager
 continues to supply skills, skill presets, and agent availability. Users browse
 both catalogs in one list and choose what to enable for the current project.
-[Current product requirements](../01_PRD.md)
+[Current product requirements](../../01_PRD.md)
 
 ## First-Release Scope
 
@@ -34,7 +34,7 @@ through a Skills Manager–style UI is planned for a later iteration.
 | MCP-6 | Serialize all project writes through the existing project lock, including combined sync, MCP-only sync, TUI save, and CLI selection or agent changes. Revalidate the relevant manifest, ownership and recovery records, registry inputs, and target files under the lock before applying the plan. Check path containment and replace each native config atomically using the file-level concurrency checks below. Persist recovery information before each planned MCP write. After interruption, verify completed writes against the expected result, finish recording ownership, and continue reconciliation. If the live entry differs from both the recorded before and after states, report a conflict and preserve it. Repeating a successful sync is a no-op. |
 | MCP-7 | Write credential references to target files. Keep resolved secret values out of generated project data, previews, logs, and deployment metadata, including recovery records and confirmation output. Preserve agent-managed approval settings, global config files, and the Git index. Create or update native MCP entries on explicit apply. |
 | MCP-8 | If an ID is absent from a valid registry, report it and preserve project selections and overrides. Retain verified deployments on eligible agents when the missing definition prevents determining whether they are still wanted. Explicit server or agent disables can still remove verified entries. If the registry file itself is absent, unreadable, or malformed, report the path and block apply in a scope that includes MCP when the project has an enabled MCP selection, managed MCP entries, or pending MCP recovery. Preserve the existing deployments. In any project, `skc sync --skills-only` can preview and apply skill reconciliation without reading the MCP registry. |
-| MCP-9 | Deploy an enabled server only to supported agents enabled in Skills Manager, installed locally, and active under the existing `[agents].disabled` setting. Determine installation as specified in [PRD §10](../01_PRD.md#10-project-mcp-support). Reuse `skc agents list/enable/disable/reset` for project-level MCP targeting. CLI agent changes take effect for MCP on the next explicit sync that includes MCP. Apply removes verified managed entries from agents that become ineligible and restores eligible entries when agents are re-enabled. The project's server selection stays in effect throughout. |
+| MCP-9 | Deploy an enabled server only to supported agents enabled in Skills Manager, installed locally, and active under the existing `[agents].disabled` setting. Determine installation as specified in [PRD §10](../../01_PRD.md#10-project-mcp-support). Reuse `skc agents list/enable/disable/reset` for project-level MCP targeting. CLI agent changes take effect for MCP on the next explicit sync that includes MCP. Apply removes verified managed entries from agents that become ineligible and restores eligible entries when agents are re-enabled. The project's server selection stays in effect throughout. |
 | MCP-10 | Show skills, MCP servers, skill presets, and MCP presets together in the main TUI list and the CLI project listing. Identify each row by type so matching names are unambiguous. In the TUI, show preset members within their groups and use the existing search, preview, toggle, and save workflow for both item types. |
 | MCP-11 | An enabled MCP preset enables its member servers. Project-level per-server overrides take precedence. A server stays enabled if explicitly selected or covered by another enabled preset, unless explicitly disabled. Show preset selection separately from whether all or only some of its members are enabled. |
 | MCP-12 | Document how to populate the local registry for this iteration. Build the registry management UI for editing server definitions, presets, and preset membership in a later iteration. Project enable, disable, and apply operations use the registry as a read-only source. |
