@@ -239,14 +239,29 @@ pub fn evaluate_project(
     let mut active_target_dirs = BTreeSet::new();
 
     for agent in &catalog.agents {
-        if !agent.installed || !agent.enabled {
+        if !agent.enabled {
             continue;
         }
-        let Some(raw_dir) = agent.project_relative_skills_dir.as_deref() else {
+        if !agent.installed {
+            if crate::mcp::agent_installed_for_mcp(agent) {
+                // A CLI-only Antigravity install is available for MCP targeting.
+                eligible_agents.push((agent, ".agents/skills".to_owned()));
+            }
             continue;
-        };
-        let norm_dir = raw_dir.trim_matches('/').to_string();
+        }
+        let norm_dir = agent
+            .project_relative_skills_dir
+            .as_deref()
+            .unwrap_or_default()
+            .trim_matches('/')
+            .to_string();
         if norm_dir.is_empty() || norm_dir == ".agents/skills" {
+            if crate::mcp::paths::Target::ALL
+                .iter()
+                .any(|target| target.agent_key() == agent.key)
+            {
+                eligible_agents.push((agent, norm_dir));
+            }
             continue;
         }
         if !disabled_agents.contains(agent.key.as_str()) {

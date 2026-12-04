@@ -1,0 +1,364 @@
+//! Read-only per-user MCP registry and transport validation.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use url::Url;
+
+const REGISTRY_VERSION: u32 = 1;
+
+/// Server definitions and preset membership shared by the user's projects.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Registry {
+    version: u32,
+    /// Definitions by stable server ID.
+    #[serde(default)]
+    pub servers: BTreeMap<String, Server>,
+    /// Preset member IDs by stable preset ID.
+    #[serde(default)]
+    pub presets: BTreeMap<String, Preset>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            version: REGISTRY_VERSION,
+            servers: BTreeMap::new(),
+            presets: BTreeMap::new(),
+        }
+    }
+}
+
+/// A named registry preset and its stable server references.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preset {
+    /// Optional display name. The ID is the default label.
+    pub name: Option<String>,
+    /// Server IDs selected by the preset.
+    pub members: BTreeSet<String>,
+}
+
+/// A centrally defined MCP server.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Server {
+    /// Optional display name. The ID remains the native entry key.
+    pub name: Option<String>,
+    /// Process or endpoint and its credential references.
+    pub connection: Connection,
+}
+
+impl std::fmt::Debug for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Server")
+            .field("name", &self.name)
+            .field("connection", &self.connection)
+            .finish()
+    }
+}
+
+/// A transport definition with credential references resolved only by the target agent.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Connection {
+    /// Local subprocess with configurable environment forwarding.
+    Stdio {
+        /// Executable name or path.
+        command: String,
+        /// Literal arguments. Store credentials in environment references instead.
+        #[serde(default)]
+        args: Vec<String>,
+        /// Child environment variable names mapped to source environment names.
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+    },
+    /// Streamable HTTP with environment-based authentication references.
+    Http {
+        /// HTTP or HTTPS endpoint.
+        url: String,
+        /// Source variable for the bearer token, when configured.
+        bearer_token_env_var: Option<String>,
+        /// HTTP header names mapped to source environment variables.
+        #[serde(default)]
+        header_env: BTreeMap<String, String>,
+    },
+}
+
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stdio { .. } => f.write_str("Stdio { .. }"),
+            Self::Http { .. } => f.write_str("Http { .. }"),
+        }
+    }
+}
+
+/// Failure to read or validate a private registry file.
+#[derive(Debug, thiserror::Error)]
+pub enum RegistryError {
+    /// Input could not be read.
+    #[error("cannot read MCP registry '{}': {source}", path.display())]
+    Unreadable {
+        /// Registry path.
+        path: PathBuf,
+        /// Underlying I/O failure.
+        source: std::io::Error,
+    },
+    /// Input does not describe a valid registry.
+    #[error("invalid MCP registry '{}': {reason}", path.display())]
+    Malformed {
+        /// Registry path.
+        path: PathBuf,
+        /// Redacted explanation that omits values and parser excerpts.
+        reason: &'static str,
+    },
+}
+
+/// Locates the private registry for the current home and absolute XDG config directory.
+#[must_use]
+pub fn registry_path(home: &Path, xdg_config_home: Option<&Path>) -> PathBuf {
+    let settings = xdg_config_home
+        .filter(|path| path.is_absolute())
+        .map_or_else(|| home.join(".config"), Path::to_path_buf);
+    settings.join("skills-companion/mcp.toml")
+}
+
+/// Loads the registry, preserving absence separately from unreadable or malformed input.
+///
+/// # Errors
+///
+/// Reports unsafe input shapes and I/O failures with the registry path.
+pub fn load(path: &Path) -> Result<Option<Registry>, RegistryError> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    let unreadable = |source| RegistryError::Unreadable {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut file = match open(
+        path,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )
+    .map(fs::File::from)
+    .map_err(std::io::Error::from)
+    {
+        Ok(file) => file,
+        Err(source) if source.kind() == ErrorKind::NotFound => {
+            // A dangling registry symlink names an unavailable file, not an empty catalog.
+            return if fs::symlink_metadata(path).is_ok() {
+                Err(unreadable(source))
+            } else {
+                Ok(None)
+            };
+        }
+        Err(source) => return Err(unreadable(source)),
+    };
+    if !file.metadata().map_err(unreadable)?.is_file() {
+        return Err(unreadable(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "expected a regular registry file",
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(unreadable)?;
+    let malformed = |reason| RegistryError::Malformed {
+        path: path.to_path_buf(),
+        reason,
+    };
+    let text = std::str::from_utf8(&bytes).map_err(|_| malformed("registry must be UTF-8"))?;
+    let registry: Registry =
+        toml::from_str(text).map_err(|_| malformed("malformed TOML or invalid fields"))?;
+    if registry.version != REGISTRY_VERSION {
+        return Err(malformed("unsupported registry version"));
+    }
+    if registry.servers.keys().any(|id| !valid_id(id))
+        || registry.presets.iter().any(|(id, preset)| {
+            !valid_id(id) || preset.members.iter().any(|member| !valid_id(member))
+        })
+    {
+        return Err(malformed("invalid server or preset ID"));
+    }
+    for server in registry.servers.values() {
+        if let Some(reason) = invalid_connection(&server.connection) {
+            return Err(malformed(reason));
+        }
+    }
+    Ok(Some(registry))
+}
+
+/// Tests the portable native key syntax used by registry and project selections.
+#[must_use]
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn invalid_connection(connection: &Connection) -> Option<&'static str> {
+    match connection {
+        Connection::Stdio { command, args, env } => {
+            if command.trim().is_empty()
+                || command.contains('\0')
+                || args.iter().any(|arg| arg.contains('\0'))
+            {
+                return Some("invalid stdio command or argument");
+            }
+            if env
+                .iter()
+                .any(|(target, source)| !valid_env_name(target) || !valid_env_name(source))
+            {
+                return Some("invalid stdio environment reference");
+            }
+        }
+        Connection::Http {
+            url,
+            bearer_token_env_var,
+            header_env,
+        } => {
+            let valid_url = Url::parse(url).is_ok_and(|parsed| {
+                matches!(parsed.scheme(), "http" | "https")
+                    && parsed.host().is_some()
+                    && parsed.username().is_empty()
+                    && parsed.password().is_none()
+                    && parsed.fragment().is_none()
+            });
+            if !valid_url || url.chars().any(char::is_whitespace) {
+                return Some("invalid HTTP endpoint or embedded credentials");
+            }
+            if bearer_token_env_var
+                .as_deref()
+                .is_some_and(|name| !valid_env_name(name))
+                || header_env
+                    .iter()
+                    .any(|(header, source)| !valid_header_name(header) || !valid_env_name(source))
+            {
+                return Some("invalid HTTP credential reference");
+            }
+            let headers: BTreeSet<_> = header_env
+                .keys()
+                .map(|header| header.to_ascii_lowercase())
+                .collect();
+            if headers.len() != header_env.len()
+                || (bearer_token_env_var.is_some() && headers.contains("authorization"))
+            {
+                return Some("conflicting HTTP credential references");
+            }
+        }
+    }
+    None
+}
+
+fn valid_env_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn valid_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use tempfile::TempDir;
+
+    use super::{Connection, RegistryError, load, registry_path};
+
+    #[test]
+    fn loads_registry_without_resolving_credentials_or_missing_preset_members() {
+        let home = TempDir::new().unwrap();
+        let path = registry_path(home.path(), None);
+        assert!(load(&path).unwrap().is_none());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"
+version = 1
+[presets.work]
+members = ["local", "retired"]
+[servers.local.connection]
+transport = "stdio"
+command = "example-server"
+env = { TOKEN = "WORK_TOKEN" }
+[servers.remote.connection]
+transport = "http"
+url = "https://example.test/mcp"
+bearer_token_env_var = "REMOTE_TOKEN"
+"#,
+        )
+        .unwrap();
+        let registry = load(&path).unwrap().unwrap();
+        assert!(registry.presets["work"].members.contains("retired"));
+        assert!(matches!(
+            registry.servers["remote"].connection,
+            Connection::Http { .. }
+        ));
+        assert!(!format!("{:?}", registry.servers["remote"]).contains("REMOTE_TOKEN"));
+    }
+
+    #[test]
+    fn rejects_duplicate_definitions_and_credential_values_without_echoing_them() {
+        let home = TempDir::new().unwrap();
+        let path = home.path().join("mcp.toml");
+        for (input, expected) in [
+            (
+                "version = 1\n[presets.dup]\nmembers = []\n[presets.dup]\nmembers = []",
+                "malformed TOML",
+            ),
+            (
+                "version = 1\n[presets.work]\nmembers = ['../outside']",
+                "invalid server or preset ID",
+            ),
+            (
+                "version = 1\n[servers.remote.connection]\ntransport = 'stdio'\ncommand = 'program'\nurl = 'https://example.org/mcp'",
+                "malformed TOML",
+            ),
+            (
+                "version = 1\n[servers.remote.connection]\ntransport = 'stdio'\ncommand = ''",
+                "invalid stdio command",
+            ),
+            (
+                "version = 1\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://user:fixture-secret@example.org/mcp'",
+                "embedded credentials",
+            ),
+            (
+                "version = 1\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://example.org/mcp'\nheaders = { Authorization = 'fixture-secret' }",
+                "malformed TOML",
+            ),
+            (
+                "version = 1\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://example.org/mcp'\nbearer_token_env_var = 'fixture-secret'",
+                "invalid HTTP credential",
+            ),
+        ] {
+            fs::write(&path, input).unwrap();
+            let error = load(&path).unwrap_err();
+            assert!(matches!(error, RegistryError::Malformed { .. }));
+            assert!(error.to_string().contains(expected));
+            assert!(!error.to_string().contains("fixture-secret"));
+        }
+    }
+
+    #[test]
+    fn distinguishes_absent_and_unreadable_registry() {
+        let home = TempDir::new().unwrap();
+        let path = home.path().join("mcp.toml");
+        assert!(load(&path).unwrap().is_none());
+        symlink("missing", &path).unwrap();
+        assert!(matches!(load(&path), Err(RegistryError::Unreadable { .. })));
+    }
+}

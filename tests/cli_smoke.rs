@@ -5,6 +5,8 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
+use skills_companion::config::Manifest;
+
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_skills-companion")
 }
@@ -149,4 +151,777 @@ fn cli_smoke_covers_subcommands_shared_dir_notes_and_class_a_vs_b_errors() {
     let dis_forced = run(&["--force", "disable", "alpha"]);
     assert!(dis_forced.status.success(), "{}", String::from_utf8_lossy(&dis_forced.stderr));
     assert!(!proj.join(".agents/skills/alpha").exists());
+}
+
+#[test]
+fn skill_command_preserves_v2_mcp_selections() {
+    let tmp = TempDir::new().unwrap();
+    let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
+    let project = tmp.path().join("project");
+    fs::create_dir(&project).unwrap();
+
+    let mut manifest = Manifest::default();
+    manifest.mcp.presets.enabled.push("tools".into());
+    manifest.mcp.servers.enabled.push("shared-server".into());
+    manifest.mcp.servers.disabled.push("missing-server".into());
+    manifest.save(&project, &[]).unwrap();
+
+    let output = Command::new(bin())
+        .env("HOME", home)
+        .arg("--project")
+        .arg(&project)
+        .arg("--skills-manager-cli")
+        .arg(cli_path)
+        .args(["enable", "alpha"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let saved = Manifest::load(&project).unwrap();
+    assert_eq!(saved.version, 2);
+    assert_eq!(saved.skills.enabled, ["alpha"]);
+    assert_eq!(saved.mcp, manifest.mcp);
+    assert!(
+        !project
+            .join(".agents/.skills-companion-mcp-state.json")
+            .exists()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mcp_cli_stages_previews_adopts_and_reconciles_with_independent_scopes() {
+    let tmp = TempDir::new().unwrap();
+    let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
+    let project = tmp.path().join("project");
+    let settings = tmp.path().join("settings");
+    let registry = settings.join("skills-companion/mcp.toml");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::write(
+        &registry,
+        r#"
+version = 1
+[presets.tools]
+members = ["example"]
+[servers.example.connection]
+transport = "stdio"
+command = "fixture-command"
+"#,
+    )
+    .unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(bin())
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &settings)
+            .arg("--project")
+            .arg(&project)
+            .arg("--skills-manager-cli")
+            .arg(&cli_path)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let ok = |args: &[&str]| {
+        let output = run(args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    ok(&["enable", "alpha"]);
+    ok(&["mcp", "preset", "enable", "tools"]);
+    let native = project.join(".codex/config.toml");
+    let ownership = project.join(".agents/.skills-companion-mcp-state.json");
+    let skill_ledger = project.join(".agents/.skills-companion-state.json");
+    assert!(!native.exists());
+    assert!(!ownership.exists());
+    let skill_bytes = fs::read(&skill_ledger).unwrap();
+    fs::write(&skill_ledger, "malformed skill ledger").unwrap();
+
+    let entry =
+        b"# preserve exact native bytes\n[mcp_servers.example]\ncommand = 'fixture-command'\n";
+    let unmanaged = b"[mcp_servers.example]\ncommand = 'different-unmanaged-command'\n";
+    fs::write(&native, unmanaged).unwrap();
+    let collision = run(&["--force", "mcp", "sync"]);
+    assert!(!collision.status.success());
+    let diagnostic = String::from_utf8_lossy(&collision.stderr);
+    assert!(diagnostic.contains("MCP server 'example' for codex at '.codex/config.toml'"));
+    assert!(diagnostic.contains("unmanaged entry does not match"));
+    assert_eq!(fs::read(&native).unwrap(), unmanaged);
+    assert!(!ownership.exists());
+    fs::write(&native, entry).unwrap();
+    assert!(ok(&["mcp", "sync", "--dry-run"]).contains("Adopt MCP server 'example'"));
+    assert!(!ownership.exists());
+    assert!(ok(&["mcp", "sync"]).contains("Adopt MCP server 'example'"));
+    assert!(ownership.exists());
+    assert_eq!(fs::read(&skill_ledger).unwrap(), b"malformed skill ledger");
+    assert_eq!(fs::read(&native).unwrap(), entry);
+    assert!(ok(&["mcp", "sync"]).contains("already in sync"));
+    assert!(
+        ok(&["mcp", "list"]).contains("MCP preset [tools] tools: Enabled (1/1 members enabled)")
+    );
+
+    let registry_bytes = fs::read(&registry).unwrap();
+    let saved_ownership = fs::read(&ownership).unwrap();
+    let saved_manifest = fs::read(Manifest::path_in(&project)).unwrap();
+    let blocked_registry = |reason: &str| {
+        let rejected = run(&["--force", "mcp", "sync"]);
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains(reason));
+        assert_eq!(fs::read(&native).unwrap(), entry);
+        assert_eq!(fs::read(&ownership).unwrap(), saved_ownership);
+        assert_eq!(
+            fs::read(Manifest::path_in(&project)).unwrap(),
+            saved_manifest
+        );
+    };
+    fs::remove_file(&registry).unwrap();
+    blocked_registry("required MCP registry is missing");
+    std::os::unix::fs::symlink("absent-registry.toml", &registry).unwrap();
+    blocked_registry("cannot read MCP registry");
+    fs::remove_file(&registry).unwrap();
+    fs::write(&registry, "invalid registry TOML").unwrap();
+    blocked_registry("invalid MCP registry");
+    let duplicate = format!(
+        "{}\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'duplicate'\n",
+        String::from_utf8_lossy(&registry_bytes)
+    );
+    fs::write(&registry, duplicate).unwrap();
+    blocked_registry("invalid MCP registry");
+
+    fs::write(&skill_ledger, skill_bytes).unwrap();
+    fs::write(&registry, &registry_bytes).unwrap();
+    ok(&["agents", "disable", "codex"]);
+    assert_eq!(fs::read(&native).unwrap(), entry);
+    assert!(ok(&["sync", "--dry-run"]).contains("Remove MCP server 'example'"));
+    ok(&["sync"]);
+    assert!(native.exists());
+    assert!(
+        !fs::read_to_string(&native)
+            .unwrap()
+            .contains("fixture-command")
+    );
+    ok(&["agents", "enable", "codex"]);
+    ok(&["sync"]);
+
+    let link = project.join(".codex/skills/alpha");
+    fs::remove_file(&link).unwrap();
+    let changed_registry =
+        String::from_utf8_lossy(&registry_bytes).replace("fixture-command", "new-command");
+    fs::write(&registry, changed_registry).unwrap();
+    let preview = ok(&["sync", "--dry-run"]);
+    assert!(preview.contains("Create symlink: .codex/skills/alpha"));
+    assert!(preview.contains("Update MCP server 'example'"));
+    ok(&["sync"]);
+    assert!(link.is_symlink());
+    assert!(fs::read_to_string(&native).unwrap().contains("new-command"));
+
+    fs::write(&native, "invalid native TOML").unwrap();
+    fs::remove_file(&link).unwrap();
+    let preview = run(&["sync", "--dry-run"]);
+    assert!(!preview.status.success());
+    assert!(
+        String::from_utf8_lossy(&preview.stdout).contains("Create symlink: .codex/skills/alpha")
+    );
+    assert!(String::from_utf8_lossy(&preview.stderr).contains("invalid TOML"));
+    assert!(!run(&["--force", "sync"]).status.success());
+    assert!(!link.is_symlink());
+
+    fs::write(&ownership, "invalid private MCP state").unwrap();
+    fs::write(&registry, "invalid registry TOML").unwrap();
+    assert!(
+        ok(&["sync", "--skills-only", "--dry-run"]).contains("Create symlink: .codex/skills/alpha")
+    );
+    ok(&["sync", "--skills-only"]);
+    assert!(link.is_symlink());
+    assert_eq!(fs::read(&ownership).unwrap(), b"invalid private MCP state");
+    assert_eq!(fs::read(&native).unwrap(), b"invalid native TOML");
+    let ignores = fs::read_to_string(project.join(".gitignore")).unwrap();
+    assert!(ignores.contains("/.agents/.skills-companion-mcp-state.json"));
+    assert!(!ignores.lines().any(|line| line == "/.codex/config.toml"));
+    ok(&["disable", "alpha"]);
+    let ignores = fs::read_to_string(project.join(".gitignore")).unwrap();
+    assert!(ignores.contains("/.agents/.skills-companion-mcp-state.json"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn one_registry_drives_two_repositories_without_cross_project_changes() {
+    let tmp = TempDir::new().unwrap();
+    let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
+    let one = tmp.path().join("one");
+    let two = tmp.path().join("two");
+    let settings = tmp.path().join("settings");
+    let registry = settings.join("skills-companion/mcp.toml");
+    for path in [&one, &two, registry.parent().unwrap()] {
+        fs::create_dir_all(path).unwrap();
+    }
+    let definitions = r#"
+[servers.search]
+name = "Original display name"
+[servers.search.connection]
+transport = "http"
+url = "https://example.test/one"
+bearer_token_env_var = "SHARED_TOKEN"
+[servers.local.connection]
+transport = "stdio"
+command = "local-tool"
+"#;
+    let original = format!(
+        "version = 1\n[presets.tools]\nmembers = ['search', 'local']\n[presets.uncertain]\nmembers = ['search']\n{definitions}"
+    );
+    fs::write(&registry, &original).unwrap();
+    let run = |root: &Path, args: &[&str]| {
+        let result = Command::new(bin())
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &settings)
+            .env("SHARED_TOKEN", "local-secret-never-persisted")
+            .arg("--project")
+            .arg(root)
+            .arg("--skills-manager-cli")
+            .arg(&cli_path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        assert!(!stdout.contains("local-secret-never-persisted"));
+        stdout
+    };
+    run(&one, &["mcp", "preset", "enable", "tools"]);
+    run(&one, &["mcp", "preset", "enable", "uncertain"]);
+    run(&two, &["mcp", "enable", "search"]);
+    let one_manifest = Manifest::load(&one).unwrap();
+    assert_eq!(one_manifest.mcp.presets.enabled, ["tools", "uncertain"]);
+    assert!(one_manifest.mcp.servers.enabled.is_empty());
+    let two_manifest = Manifest::load(&two).unwrap();
+    assert!(two_manifest.mcp.presets.enabled.is_empty());
+    assert_eq!(two_manifest.mcp.servers.enabled, ["search"]);
+    let one_preview = run(&one, &["mcp", "sync", "--dry-run"]);
+    assert!(one_preview.contains("'local'") && one_preview.contains("'search'"));
+    run(&one, &["sync"]);
+    run(&two, &["mcp", "sync"]);
+    let one_native = one.join(".codex/config.toml");
+    let two_native = two.join(".codex/config.toml");
+    let second_bytes = fs::read(&two_native).unwrap();
+    assert!(String::from_utf8_lossy(&second_bytes).contains("SHARED_TOKEN"));
+    assert!(!String::from_utf8_lossy(&second_bytes).contains("local-secret-never-persisted"));
+    assert_eq!(fs::read_to_string(&registry).unwrap(), original);
+
+    let changed_definition = definitions
+        .replace("example.test/one", "example.test/two")
+        .replace("Original display name", "Updated display name");
+    fs::write(
+        &registry,
+        format!("version = 1\n[presets.tools]\nmembers = ['search']\n{changed_definition}"),
+    )
+    .unwrap();
+    let preview = run(&one, &["sync", "--dry-run"]);
+    assert!(preview.contains("Update MCP server 'search'"));
+    assert!(preview.contains("missing MCP preset 'uncertain'"));
+    assert!(!preview.contains("Remove MCP server 'local'"));
+    assert!(
+        fs::read_to_string(&one_native)
+            .unwrap()
+            .contains("local-tool")
+    );
+    run(&one, &["mcp", "preset", "disable", "uncertain"]);
+    let preview = run(&one, &["sync", "--dry-run"]);
+    assert!(preview.contains("Remove MCP server 'local'"));
+    run(&one, &["sync"]);
+    let changed_native = fs::read_to_string(&one_native).unwrap();
+    assert!(changed_native.contains("example.test/two"));
+    assert!(changed_native.contains("[mcp_servers.search]"));
+    assert!(!changed_native.contains("local-tool"));
+    assert_eq!(fs::read(&two_native).unwrap(), second_bytes);
+
+    run(&one, &["mcp", "disable", "local"]);
+    fs::write(&registry, format!("version = 1\n{changed_definition}")).unwrap();
+    assert!(run(&one, &["mcp", "sync"]).contains("missing MCP preset 'tools'"));
+    assert_eq!(fs::read_to_string(&one_native).unwrap(), changed_native);
+    assert!(
+        Manifest::load(&one)
+            .unwrap()
+            .mcp
+            .servers
+            .disabled
+            .contains(&"local".to_string())
+    );
+
+    // Removing a definition keeps the verified deployment until explicit disable.
+    fs::write(
+        &registry,
+        "version = 1\n[presets.tools]\nmembers = ['search']\n",
+    )
+    .unwrap();
+    assert!(run(&one, &["mcp", "sync"]).contains("missing MCP server 'search'"));
+    assert_eq!(fs::read_to_string(&one_native).unwrap(), changed_native);
+    run(&one, &["mcp", "disable", "search"]);
+    run(&one, &["mcp", "sync"]);
+    assert!(
+        !fs::read_to_string(&one_native)
+            .unwrap()
+            .contains("example.test/two")
+    );
+    assert_eq!(fs::read(&two_native).unwrap(), second_bytes);
+
+    let first_project = fs::read(&one_native).unwrap();
+    let registry_bytes = fs::read(&registry).unwrap();
+    run(&two, &["mcp", "disable", "search"]);
+    run(&two, &["mcp", "sync"]);
+    assert!(
+        !fs::read_to_string(&two_native)
+            .unwrap()
+            .contains("example.test/one")
+    );
+    assert_eq!(fs::read(&one_native).unwrap(), first_project);
+    assert_eq!(fs::read(&registry).unwrap(), registry_bytes);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mcp_blocks_mixed_capabilities_and_shares_the_skill_project_lock() {
+    use skills_companion::fs_ops::ProjectLock;
+
+    let tmp = TempDir::new().unwrap();
+    let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
+    let project = tmp.path().join("project");
+    let settings = tmp.path().join("settings");
+    let registry = settings.join("skills-companion/mcp.toml");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    let initial = r#"
+version = 1
+[presets.pair]
+members = ["normal", "renamed"]
+[servers.normal.connection]
+transport = "http"
+url = "https://example.test/mcp"
+[servers.renamed.connection]
+transport = "stdio"
+command = "fixture-command"
+env = { CHILD_TOKEN = "SOURCE_TOKEN" }
+"#;
+    fs::write(&registry, initial).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(bin())
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &settings)
+            .arg("--project")
+            .arg(&project)
+            .arg("--skills-manager-cli")
+            .arg(&cli_path)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let mut manifest = Manifest::default();
+    manifest.mcp.presets.enabled.push("pair".into());
+    manifest.save(&project, &[]).unwrap();
+    let files_before = fs::read_dir(&project).unwrap().count();
+    let mixed = run(&["mcp", "sync", "--dry-run"]);
+    assert!(!mixed.status.success());
+    let preview = String::from_utf8_lossy(&mixed.stdout);
+    assert!(preview.contains("Create MCP server 'normal'"));
+    assert!(preview.contains("MCP server 'renamed' for codex"));
+    assert!(preview.contains("renaming a forwarded stdio environment variable"));
+    assert!(!preview.contains("SOURCE_TOKEN"));
+    assert_eq!(fs::read_dir(&project).unwrap().count(), files_before);
+    assert!(!project.join(".agents").exists());
+    assert!(!run(&["--force", "sync"]).status.success());
+    let native = project.join(".codex/config.toml");
+    assert!(!native.exists());
+
+    fs::write(&registry, initial.replace("CHILD_TOKEN", "SOURCE_TOKEN")).unwrap();
+    let lock = ProjectLock::try_acquire(&project, &[]).unwrap();
+    for args in [&["sync"][..], &["mcp", "sync"][..]] {
+        let blocked = run(args);
+        assert!(!blocked.status.success());
+        assert!(String::from_utf8_lossy(&blocked.stderr).contains("held by another"));
+        assert!(!native.exists());
+    }
+    drop(lock);
+    assert!(run(&["sync"]).status.success());
+    assert!(native.exists());
+    assert!(String::from_utf8_lossy(&run(&["mcp", "sync"]).stdout).contains("already in sync"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_connection_edits() {
+    let tmp = TempDir::new().unwrap();
+    let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
+    let settings = tmp.path().join("settings");
+    let registry = settings.join("skills-companion/mcp.toml");
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    let http = |url: &str| {
+        fs::write(&registry, format!("version = 1\n[servers.search.connection]\ntransport = 'http'\nurl = '{url}'\nbearer_token_env_var = 'SEARCH_TOKEN'\n")).unwrap();
+    };
+    let literal = "fixture-secret-in-manually-added-header";
+    for (directory, first_action) in [("new", "Create"), ("adopt", "Adopt")] {
+        let project = tmp.path().join(directory);
+        fs::create_dir_all(project.join(".codex")).unwrap();
+        let native = project.join(".codex/config.toml");
+        let unrelated =
+            "# user comment\nmodel = 'user-choice'\n\n[mcp_servers.user]\ncommand = 'user-tool'\n";
+        let unmanaged = if first_action == "Adopt" {
+            format!(
+                "{unrelated}\n[mcp_servers.search]\nurl = 'https://example.test/v1'\nbearer_token_env_var = 'SEARCH_TOKEN'\n"
+            )
+        } else {
+            unrelated.to_string()
+        };
+        fs::write(&native, unmanaged).unwrap();
+        let run = |args: &[&str], success| {
+            let output = Command::new(bin())
+                .env("HOME", &home)
+                .env("XDG_CONFIG_HOME", &settings)
+                .arg("--project")
+                .arg(&project)
+                .arg("--skills-manager-cli")
+                .arg(&cli_path)
+                .args(args)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!stdout.contains(literal) && !stderr.contains(literal));
+            assert_eq!(
+                output.status.success(),
+                success,
+                "{args:?}: {stdout}{stderr}"
+            );
+            format!("{stdout}{stderr}")
+        };
+        http("https://example.test/v1");
+        run(&["mcp", "enable", "search"], true);
+        assert!(
+            run(&["mcp", "sync", "--dry-run"], true)
+                .contains(&format!("{first_action} MCP server 'search'"))
+        );
+        run(&["mcp", "sync"], true);
+        let baseline = fs::read_to_string(&native).unwrap();
+        fs::write(
+            &native,
+            format!("{baseline}approval = 'local-tool-approval'\n"),
+        )
+        .unwrap();
+
+        http("https://example.test/v2");
+        run(&["sync"], true);
+        let updated = fs::read_to_string(&native).unwrap();
+        assert!(updated.contains("https://example.test/v2"));
+        assert!(updated.contains("local-tool-approval") && updated.starts_with(unrelated));
+
+        let with_header =
+            format!("{updated}\n[mcp_servers.search.http_headers]\nAuthorization = '{literal}'\n");
+        fs::write(&native, &with_header).unwrap();
+        fs::write(&registry, "version = 1\n[servers.search.connection]\ntransport = 'stdio'\ncommand = 'new-stdio-tool'\n").unwrap();
+        assert!(run(&["mcp", "sync", "--dry-run"], false).contains("confirm MCP Update"));
+        run(&["mcp", "sync"], false);
+        assert_eq!(fs::read_to_string(&native).unwrap(), with_header);
+        run(&["--force", "mcp", "sync"], true);
+        let switched = fs::read_to_string(&native).unwrap();
+        assert!(switched.contains("new-stdio-tool") && switched.contains("local-tool-approval"));
+        for obsolete in [
+            "https://example.test/v2",
+            "bearer_token_env_var",
+            "http_headers",
+            literal,
+        ] {
+            assert!(!switched.contains(obsolete));
+        }
+
+        run(&["mcp", "disable", "search"], true);
+        let removal_review = run(&["mcp", "sync", "--dry-run"], false);
+        assert!(removal_review.contains("also removes fields approval"));
+        assert!(!removal_review.contains("local-tool-approval"));
+        run(&["--force", "mcp", "sync"], true);
+        let final_config = fs::read_to_string(&native).unwrap();
+        assert!(final_config.starts_with(unrelated));
+        assert!(!final_config.contains("mcp_servers.search"));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn canonical_agents_stage_mcp_removal_and_respect_global_eligibility() {
+    let tmp = TempDir::new().unwrap();
+    let (home, cli, _library) = setup_fixture_cli(tmp.path());
+    let project = tmp.path().join("project");
+    let settings = tmp.path().join("settings");
+    let registry = settings.join("skills-companion/mcp.toml");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::write(&registry, "version = 1\n[servers.alpha]\nname = 'alpha'\n[servers.alpha.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n[presets.core]\nname = 'Core'\nmembers = ['alpha']\n").unwrap();
+    let canonical = fs::read_to_string(&cli).unwrap().replace(
+        r#""project_relative_skills_dir":".codex/skills""#,
+        r#""project_relative_skills_dir":".agents/skills""#,
+    );
+    fs::write(&cli, &canonical).unwrap();
+    let run = |args: &[&str], expected| {
+        let output = Command::new(bin())
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &settings)
+            .arg("--project")
+            .arg(&project)
+            .arg("--skills-manager-cli")
+            .arg(&cli)
+            .args(args)
+            .output()
+            .unwrap();
+        let diagnostic = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.success(), expected, "{args:?}: {diagnostic}");
+        diagnostic
+    };
+    run(&["enable", "alpha"], true);
+    run(&["mcp", "preset", "enable", "core"], true);
+    run(&["sync"], true);
+    let copy = project.join(".agents/skills/alpha/SKILL.md");
+    let native = project.join(".codex/config.toml");
+    let snapshot = fs::read(&native).unwrap();
+    assert!(copy.is_file());
+    assert!(
+        run(&["agents", "list"], true)
+            .contains("MCP targeting only; canonical skills stay available")
+    );
+    let list = run(&["list"], true);
+    for label in [
+        "Skills:",
+        "Skill presets:",
+        "MCP server [alpha] alpha",
+        "MCP preset [core] Core",
+    ] {
+        assert!(list.contains(label), "missing {label:?} in {list}");
+    }
+    assert!(list.contains("MCP server 'alpha' for codex at .codex/config.toml: In sync"));
+
+    run(&["agents", "disable", "codex"], true);
+    assert_eq!(fs::read(&native).unwrap(), snapshot);
+    run(&["sync"], true);
+    assert!(copy.is_file());
+    assert!(
+        !fs::read_to_string(&native)
+            .unwrap()
+            .contains("mcp_servers.alpha")
+    );
+    run(&["agents", "enable", "codex"], true);
+    run(&["sync"], true);
+    assert!(
+        fs::read_to_string(&native)
+            .unwrap()
+            .contains("mcp_servers.alpha")
+    );
+
+    fs::write(
+        &cli,
+        canonical.replacen(r#""enabled":true"#, r#""enabled":false"#, 1),
+    )
+    .unwrap();
+    assert!(run(&["agents", "enable", "codex"], false).contains("disabled globally"));
+    run(&["mcp", "sync"], true);
+    assert!(copy.is_file());
+    assert!(
+        !fs::read_to_string(&native)
+            .unwrap()
+            .contains("mcp_servers.alpha")
+    );
+    assert_eq!(
+        Manifest::load(&project).unwrap().mcp.presets.enabled,
+        ["core"]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn antigravity_cli_respects_installation_mapping_and_ownership() {
+    use skills_companion::mcp::adapters::NativeConfig;
+    use skills_companion::mcp::journal::{STATE_PATH, State};
+    use skills_companion::mcp::paths::Target;
+
+    let tmp = TempDir::new().unwrap();
+    let (home, cli, _library) = setup_fixture_cli(tmp.path());
+    let project = tmp.path().join("project");
+    let settings = tmp.path().join("settings");
+    let registry = settings.join("skills-companion/mcp.toml");
+    fs::create_dir_all(project.join(".agents")).unwrap();
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    let definition =
+        "version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n";
+    fs::write(&registry, definition).unwrap();
+    let path = tmp.path().join("bin");
+    fs::create_dir(&path).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/cat", path.join("cat")).unwrap();
+    let fixture_cli = fs::read_to_string(&cli).unwrap().replace(
+        r#""project_relative_skills_dir":".trae/skills"}]"#,
+        r#""project_relative_skills_dir":".trae/skills"},{"key":"claude_code","display_name":"Claude Code","installed":true,"enabled":true,"project_relative_skills_dir":".claude/skills"},{"key":"antigravity","display_name":"Antigravity","installed":true,"enabled":true,"project_relative_skills_dir":".agents/skills"}]"#,
+    );
+    fs::write(&cli, &fixture_cli).unwrap();
+
+    let antigravity_native = project.join(Target::Antigravity.relative_path());
+    let user_config = br#"{"extra":true,"mcpServers":{"example":{"command":"fixture"},"user":{"command":"unmanaged"}}}"#;
+    fs::write(&antigravity_native, user_config).unwrap();
+    let claude_native = project.join(Target::ClaudeCode.relative_path());
+    let claude_user_config = br#"{"mcpServers":{"user":{"command":"local-claude-tool"}}}"#;
+    fs::write(&claude_native, claude_user_config).unwrap();
+    let codex_native = project.join(Target::Codex.relative_path());
+    fs::create_dir(codex_native.parent().unwrap()).unwrap();
+    let codex_user_config = b"# User settings stay in place\nmodel = 'local-choice'\n";
+    fs::write(&codex_native, codex_user_config).unwrap();
+    // Seed local ownership to exercise cleanup of a deployment from another installation.
+    let owned = NativeConfig::parse(Target::Antigravity, Some(user_config))
+        .unwrap()
+        .entries()
+        .unwrap()["example"]
+        .connection_fingerprint(Target::Antigravity)
+        .unwrap();
+    let mut state = State::default();
+    state
+        .owned
+        .entry(Target::Antigravity)
+        .or_default()
+        .insert("example".into(), owned);
+    fs::write(
+        project.join(STATE_PATH),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    let mut manifest = Manifest::default();
+    manifest.mcp.servers.enabled.push("example".into());
+    manifest.save(&project, &[]).unwrap();
+
+    let run = |args: &[&str], expected| {
+        let result = Command::new(bin())
+            .env("HOME", &home)
+            .env("PATH", &path)
+            .env("XDG_CONFIG_HOME", &settings)
+            .arg("--project")
+            .arg(&project)
+            .arg("--skills-manager-cli")
+            .arg(&cli)
+            .args(args)
+            .output()
+            .unwrap();
+        let diagnostic = format!(
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.status.success(), expected, "{args:?}: {diagnostic}");
+        diagnostic
+    };
+    // An installed desktop catalog entry alone must never make the CLI eligible.
+    let ide_only = run(&["mcp", "sync", "--dry-run"], true);
+    assert!(ide_only.contains("Remove MCP server 'example' for antigravity"));
+    // Model a CLI-only install which Skills Manager does not mark installed.
+    fs::write(
+        &cli,
+        fixture_cli.replace(
+            r#""display_name":"Antigravity","installed":true"#,
+            r#""display_name":"Antigravity","installed":false"#,
+        ),
+    )
+    .unwrap();
+    let agy = path.join("agy");
+    fs::write(&agy, "#!/bin/sh\n: > \"$0.launched\"\nexit 1\n").unwrap();
+    assert!(
+        run(&["mcp", "sync", "--dry-run"], true)
+            .contains("Remove MCP server 'example' for antigravity")
+    );
+    fs::set_permissions(&agy, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(run(&["agents", "list"], true).contains("Antigravity"));
+    for (unsupported, reason) in [
+        (format!("{definition}env = {{ TOKEN = 'TOKEN' }}\n"), "stdio environment references"),
+        ("version = 1\n[servers.example.connection]\ntransport = 'http'\nurl = 'https://example.test/mcp'\nbearer_token_env_var = 'TOKEN'\n".into(), "HTTP credential references"),
+    ] {
+        fs::write(&registry, unsupported).unwrap();
+        let blocked = run(&["--force", "sync"], false);
+        assert!(
+            blocked.contains("MCP server 'example' for antigravity at '.agents/mcp_config.json'")
+        );
+        assert!(blocked.contains(reason));
+        assert_eq!(fs::read(&codex_native).unwrap(), codex_user_config);
+        assert_eq!(fs::read(&claude_native).unwrap(), claude_user_config);
+    }
+    fs::write(&registry, definition).unwrap();
+    run(&["sync"], true);
+    assert_eq!(fs::read(&antigravity_native).unwrap(), user_config);
+
+    run(&["agents", "disable", "antigravity"], true);
+    assert_eq!(fs::read(&antigravity_native).unwrap(), user_config);
+    let preview = run(&["sync", "--dry-run"], true);
+    assert!(preview.contains("Remove MCP server 'example' for antigravity"));
+    run(&["sync"], true);
+    let antigravity_after: serde_json::Value =
+        serde_json::from_slice(&fs::read(&antigravity_native).unwrap()).unwrap();
+    assert_eq!(
+        antigravity_after,
+        serde_json::json!({"extra": true, "mcpServers": {"user": {"command": "unmanaged"}}})
+    );
+    assert!(run(&["sync"], true).contains("no changes"));
+    let codex = fs::read(project.join(Target::Codex.relative_path())).unwrap();
+    let claude = fs::read(project.join(Target::ClaudeCode.relative_path())).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&claude).unwrap()["mcpServers"]["user"],
+        serde_json::json!({"command": "local-claude-tool"})
+    );
+    run(&["agents", "enable", "antigravity"], true);
+    run(&["sync"], true);
+    let restored = NativeConfig::parse(
+        Target::Antigravity,
+        Some(&fs::read(&antigravity_native).unwrap()),
+    )
+    .unwrap()
+    .entries()
+    .unwrap();
+    assert!(restored.contains_key("example") && restored.contains_key("user"));
+    assert!(!path.join("agy.launched").exists());
+    assert_eq!(
+        fs::read(project.join(Target::Codex.relative_path())).unwrap(),
+        codex
+    );
+    assert_eq!(
+        fs::read(project.join(Target::ClaudeCode.relative_path())).unwrap(),
+        claude
+    );
+
+    run(&["mcp", "disable", "example"], true);
+    run(&["sync"], true);
+    assert!(
+        fs::read(&codex_native)
+            .unwrap()
+            .starts_with(codex_user_config)
+    );
+    for (target, path) in [
+        (Target::Codex, &codex_native),
+        (Target::ClaudeCode, &claude_native),
+        (Target::Antigravity, &antigravity_native),
+    ] {
+        let bytes = fs::read(path).unwrap();
+        let entries = NativeConfig::parse(target, Some(&bytes))
+            .unwrap()
+            .entries()
+            .unwrap();
+        assert!(!entries.contains_key("example"));
+        if target != Target::Codex {
+            assert!(entries.contains_key("user"));
+        }
+    }
+    assert!(run(&["sync"], true).contains("no changes"));
 }

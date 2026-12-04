@@ -1,6 +1,6 @@
 # `skills-companion` — Technical Design & Specification
 
-> **Status:** Finalized v0.1  
+> **Status:** Finalized v0.1 baseline with an initial MCP milestone design in §9\
 > **Companion Documents:** [01_PRD.md](01_PRD.md) (Product Requirements & UX) · [v0.1_implementation_plan.md](plans/archive/v0.1_implementation_plan.md) (Archived Implementation Plan)\
 > **Project:** `skills-companion` (recommended symlink alias: `skc`)  
 > **Stack:** Rust + `ratatui`  
@@ -143,7 +143,7 @@ disabled = ["codex"]
 
 **Serialization & default invariants**:
 - Missing file is valid and represents the empty default (`version = 1`, `gitignore = true`, all arrays `[]`). Created lazily on first mutating command or `skc init`.
-- Unsupported `version` (> 1) fails fast with a clear upgrade error rather than misparsing.
+- Unsupported schema versions fail with an upgrade error. The v0.1 binary accepts v1. See [§9.1](#91-commands-and-project-data) for MCP manifest version rules.
 - All string arrays (`presets.enabled`, `skills.enabled`, `skills.disabled`, `agents.disabled`) are deduplicated and sorted lexicographically before writing for deterministic Git diffs.
 - Unknown/missing presets in `presets.enabled` and missing skills in `skills.enabled` are **preserved verbatim** on read/write (never silently dropped). Unknown or globally-disabled agent keys in `agents.disabled` are ignored during symlink calculation without erroring.
 
@@ -477,3 +477,220 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
 | Agent toggle semantics | Controls `skills-companion`-managed symlinks for non-canonical directories (`project_relative_skills_dir != ".agents/skills"`), respecting shared target directories and transparently noting canonical/shared visibility |
 | Empty `<agent>/skills/` directories | Leave intact when empty (do not prune) |
 | Packaging & `skc` alias | Single `skills-companion` binary; `skc` created via symlink by users or package managers (e.g., Homebrew) |
+
+## 9. Project MCP milestone — initial design
+
+The [MCP requirements](01_PRD.md#10-project-mcp-support) extend the v0.1
+planner and executor. The [implementation plan](plans/mcp_implementation_plan.md) sequences verification, preview, and apply. The following interfaces are proposed for implementation.
+
+### 9.1 Commands and project data
+
+| Interface | Effect |
+| --- | --- |
+| `skc list` / `skc mcp list` | Show typed project rows / filter to MCP rows. Include effective selection, eligibility, drift, and recovery blockers. |
+| `skc mcp enable ID` / `disable ID` | Stage a server override in the manifest. |
+| `skc mcp preset enable ID` / `disable ID` | Stage a preset selection. |
+| `skc sync` / `skc mcp sync` / `skc sync --skills-only` | Reconcile both domains, MCP alone, or skills alone. Each accepts `--dry-run`. The existing skill update flag applies only to skill content. |
+| `skc mcp relinquish AGENT ID` | Review and clear one conflicted ownership and recovery record under lock, binding confirmation to the observed entry or its absence. |
+
+Extend the manifest codec with sorted ID arrays in `[mcp.presets].enabled` and
+`[mcp.servers].enabled` and `.disabled`. Resolve the union of direct and known
+preset selections, then subtract explicit disables. Keep the accepted schema
+ceiling separate from the v1 default for absent and versionless manifests.
+Omit MCP tables when writing v1 and reject nonempty MCP selections or
+overrides in a v1 manifest. Write explicit version 2 with the first persisted
+MCP selection or override and retain v2 through cleanup. Store MCP ownership
+and pending writes in `.agents/.skills-companion-mcp-state.json` so the v1
+skill ledger codec cannot discard them. Maintain ignore coverage for private
+state and staging files across all mutation scopes. Leave shared native config
+paths outside that block.
+
+### 9.2 Planning and rendering
+
+Extend `engine::plan::PlannedMutation` with an explicit sync scope and a list
+of native file edits. Dispatch the scope before loading domain-specific
+inputs. Skills-only operations skip MCP registry, native config, ownership,
+and recovery reads. MCP-only operations skip the skill ledger, skill tree,
+and skill reconciliation. Both scopes use the shared manifest, project lock,
+and relevant Skills Manager agent data. When updating the managed `.gitignore`
+block, carry forward the other scope's entries and use fixed, narrowly scoped
+rules for MCP state and staging files. These rules can be generated from known
+paths without opening either domain's state file.
+
+Resolve eligible agents from the catalog and manifest, including agents with
+canonical skill directories. Report unresolved enabled presets separately
+from missing server definitions. If a still-selected server definition is
+missing, retain its verified deployment on eligible agents.
+When any enabled preset is unresolved, retain a verified deployment on an
+eligible agent if its server is otherwise unselected and the missing membership
+could still cover it. Without membership history, treat every otherwise
+unselected server as potentially covered. Reevaluate removals when the preset
+returns or is deselected. Explicit server disables and agent ineligibility take
+precedence, subject to the usual ownership checks.
+
+Check containment before reading or replacing MCP native config and private
+state. Reject symlinked components below the resolved project root, including
+dangling final symlinks. Accept an absent file or a regular file at the
+destination. Recheck path type and containment under the lock and again before
+replacement. For each target file, take one snapshot and combine all its
+server actions into one replacement. Each adapter owns its path, parser,
+connection key set, capability checks, and renderer.
+Patch the Codex TOML document in place in memory to preserve unrelated
+comments and formatting. Keep credential references opaque.
+
+Use three comparisons for different decisions. Compare complete parsed
+entries for adoption and interrupted-write recovery. Compare canonical
+connection fields, including absent optional keys, for ordinary drift.
+Compare the complete file bytes and existence for write concurrency.
+Report actions and field names in the review model. Keep native values and
+parser excerpts out of diagnostics. TUI save plans against both catalogs
+even with an empty draft and binds review to the proposed MCP actions.
+
+### 9.3 Commit and recovery
+
+Extend `engine::exec::commit_mutation` to re-read scoped inputs under the
+existing project lock and replan before the manifest-first commit. Compare the
+full reviewed MCP action set with the locked replan, including ownership-only
+adoption. Bind approval to the operation, agent, server ID, path, and before
+and after fingerprints or absence markers. Review also covers any named fields
+the action would discard. Return a revised plan for fresh review when a
+reviewed action changes or the set gains or loses an action. CLI `--force`
+approves confirmable actions in that invocation's plan.
+
+Use the following persistence order on the supported local filesystems.
+
+1. Commit any changed manifest and sync its contents and parent directory
+   before recording deployment work. Sync newly created parent directory
+   entries before relying on files within them.
+2. For each native file, durably record its entry transitions and reserved
+   sibling staging filename before creating the staging file. Record the agent,
+   server ID, ownership action, whole-entry fingerprints or absence markers,
+   and approval for the exact transition. Persist state updates with atomic
+   replacement and sync the state file and its parent directory.
+3. Create the staging file exclusively with owner-only access. Record its
+   filesystem identity in the journal before writing contents. Preserve native
+   access restrictions, sync the completed staging file, and recheck path
+   safety and the full native snapshot just before atomically replacing the
+   destination. Sync the native parent directory before finalizing ownership.
+4. Commit that file's ownership transitions and clear its journal together in
+   one durable state update. For ownership-only adoption, recheck the complete
+   entry under lock and persist ownership directly.
+
+For retry cleanup, accept only the recorded sibling filename and a regular
+file whose filesystem identity matches the journal. Sync the parent directory
+after cleanup before dropping the verified staging record. A crash before
+identity was recorded can leave an unverified empty staging file. Leave it in
+place, report its path, and allocate a fresh staging path when retrying.
+Apply the same path validation used for native files.
+
+| Observed entry on retry | Action |
+| --- | --- |
+| Matches journal after state | Use the recorded ownership transition when planning against today's inputs. |
+| Matches before state | Replan. Reuse approval only for the identical transition. |
+| Matches neither | Preserve the file and report the conflict. Explicit relinquishment accepts the reviewed fingerprint or absence marker. |
+
+Classify each affected entry against the same live file snapshot. If one entry
+matches the after state and another matches neither state, preview the first
+as recovered and flag the second as a hard blocker. Keep the native file and
+journal intact on that blocked retry. Relinquishment clears only the reviewed
+conflicting entry's ownership and transition record. Retain any verified
+staging record through cleanup. A later unblocked apply syncs the native
+parent directory before persisting recovered transitions and uses current
+inputs for remaining before-state entries. Status and dry run perform this
+classification in memory. Skills-only sync bypasses MCP recovery.
+
+When a conflict or I/O failure occurs after a commit begins, stop remaining
+writes and return a partial outcome with the manifest save status, completed
+actions, and pending actions. Keep unresolved records for retry. Completed
+files retain their finalized ownership. The TUI reloads durable state and
+retains outstanding intent for fresh review. Extend executor fault hooks to
+cover staging creation, native replacement, and ownership finalization.
+
+### 9.4 Target verification and open design work
+
+| Candidate target | Project file | Evidence required before enabling a mapping |
+| --- | --- | --- |
+| Codex | `.codex/config.toml` | Discovery in a trusted workspace and an authenticated connection for each claimed mapping. |
+| Claude Code | `.mcp.json` | Project discovery through client approval and authenticated connection for each claimed mapping. |
+| Antigravity CLI (`agy`) | `.agents/mcp_config.json` | Verify workspace discovery, HTTP keys, credential references, and eligibility on a CLI-only install. An IDE-only installation does not qualify for the CLI target. |
+
+Antigravity IDE support is deferred to `skills-companion-t1-cargo-scaffold-antigravity-ide-mcp-8tb`.
+Its earlier results are retained below for that follow-up.
+
+Record OS, client version, transport, credential mapping, eligibility, and
+observed result for each tested combination. The initial implementation uses
+versioned TOML at `$XDG_CONFIG_HOME/skills-companion/mcp.toml` or
+`~/.config/skills-companion/mcp.toml`. Server and preset IDs are table keys.
+Connections distinguish stdio from Streamable HTTP and store credential
+references by environment variable name. The [README](../README.md#select-project-mcp-servers)
+shows the registry format and manual bootstrap. Enable additional mappings
+only after live verification. Validate the milestone against the
+[release scenarios](proposals/mcp-support.md#acceptance-scenarios).
+
+Observations from Linux x86-64 during the 2026-12-03 compatibility run:
+
+| Surface | Local version | Observation |
+| --- | --- | --- |
+| Codex CLI | 0.173.0 | The installed Linux CLI showed its folder trust prompt in an isolated home. Before trust, the workspace stdio process had not started and the local HTTP fixture had received no requests. After choosing **Trust and continue**, Codex saved the trust decision, the Skills Companion-generated stdio entry forwarded its environment variable through `env_vars`, and both `bearer_token_env_var` and `env_http_headers` authenticated against a loopback fixture. The separate app-server probe also discovered the fixture tools. |
+| Antigravity CLI | 1.5.22 | The signed-in Linux CLI loaded `.agents/mcp_config.json` after its normal folder trust prompt. Before approval, the workspace file remained unopened and the fixtures received no requests. After approval, plain stdio and Streamable HTTP initialized. Both `serverUrl` and `url` worked with no credential and with a literal test header. The two tested environment-reference forms were passed unchanged in HTTP headers and failed to deliver the expected value to stdio children. The earlier isolated, signed-out runs opened only the global config. See [Google's workspace configuration documentation](https://antigravity.google/docs/mcp#global-and-workspace-server-configs). |
+| Antigravity IDE (deferred) | Package 2.37.0-1 | The isolated headless IDE opened the global config, started its fixture, and stayed running through the probe. A Linux file-open watch recorded no open of the workspace config. Workspace discovery in a signed-in IDE and its normal trust flow remain unverified. See [Google's IDE MCP documentation](https://antigravity.google/docs/mcp?tab=ide). |
+| Claude Code | 2.1.335 | The isolated Linux package install showed both its workspace trust prompt and a separate approval dialog naming the three Skills Companion-generated `.mcp.json` entries. The fixtures stayed idle through both prompts. After choosing **Enable selected**, the stdio child received the renamed environment variable and both HTTP entries authenticated through header expansion. A separate CLI probe also verified discovery with approval pending and successful connection after per-invocation approval. See [Claude Code's MCP documentation](https://code.claude.com/docs/en/mcp#project-scope). |
+
+Skills Manager CLI 1.44.0 detected both interactive test profiles as
+installed. It reported `codex` with project skills in `.codex/skills` and
+`claude_code` with project skills in `.claude/skills`. The copied Skills
+Manager database had Codex enabled and Claude Code disabled. Deployment
+requires the agent to be both installed and enabled.
+
+Global controls for both Antigravity clients authenticated to a loopback
+fixture with a literal test header using either `serverUrl` or `url`.
+Both clients sent the candidate HTTP references `${VAR}` and `${env:VAR}`
+as literal strings. In stdio tests, a literal value in `env` reached the child
+and neither reference form yielded the environment value. These observations
+apply to the tested global config and versions. The signed-in CLI reproduced
+the same results in workspace config. Skills Companion requires credential
+references for configured authentication. The literal-header controls verify
+the transport without establishing a supported credential reference.
+
+With `agy` on the isolated `PATH`
+and the CLI profile directory at `~/.gemini/antigravity-cli`, it reported
+Antigravity as enabled with project skills in `.agents/skills`, but returned
+`installed = false`. Adding `~/.gemini/antigravity` as a detection control
+changed the result to `installed = true`. The tagged Skills Manager adapter
+checks that app directory unless there is a user-configured skills path
+override. For MCP, Skills Companion uses executable `agy` on an absolute
+`PATH` directory as the Antigravity CLI installation check and uses Skills
+Manager for the `antigravity` enablement setting. Skill symlink eligibility
+continues to use the Skills Manager catalog. See the
+[Skills Manager 1.44.0 adapter](https://github.com/xingkongliang/skills-manager/blob/v1.44.0/src-tauri/src/core/tool_adapters.rs).
+
+Skills Companion generated plain stdio and unauthenticated `serverUrl` entries
+using a real Skills Manager catalog from a disposable CLI-only profile with
+`installed = false` and `enabled = true`. The signed-in Antigravity CLI
+loaded both entries after workspace trust and initialized both fixtures.
+The automated CLI fixture excludes IDE-only installs and checks that
+unsupported environment and HTTP references block apply.
+
+The first MCP release is scoped to Linux. The Rust build and test targets
+cross-check for `aarch64-apple-darwin`. Track native macOS verification and
+enablement in `skills-companion-t1-cargo-scaffold-macos-mcp-compat-vhg`.
+See the
+[Codex MCP configuration reference](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
+
+Use the [live compatibility probe](../tests/live/mcp_compat.py) with Python 3.10
+or later. It uses disposable projects and homes and a local HTTP fixture. Omit
+`--skc` to test candidate native mappings on a new platform before enabling the
+renderer. Use `--skc` to check the actual renderers and confirm both clients
+connect using generated project configuration. The generated-config probe
+passed for both verified Linux clients. Add `--interactive` to exercise the
+native trust prompts in a disposable terminal. The interactive probe checks
+that the stdio child and HTTP endpoint remain idle through workspace trust
+and, in Claude Code, through the separate MCP approval dialog. The
+interactive probe passed on Linux with generated and candidate native
+configs.
+
+```sh
+cargo build --locked
+python3 tests/live/mcp_compat.py --interactive --skc target/debug/skills-companion \
+  --codex /path/to/codex --claude /path/to/claude
+```

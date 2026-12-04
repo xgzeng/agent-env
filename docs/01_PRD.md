@@ -1,6 +1,6 @@
 # `skills-companion` — Product Requirements Document (PRD)
 
-> **Status:** Finalized v0.1  
+> **Status:** Finalized v0.1 baseline with accepted project MCP requirements in §10\
 > **Companion Documents:** [02_DESIGN.md](02_DESIGN.md) (Technical Design & Specification) · [v0.1_implementation_plan.md](plans/archive/v0.1_implementation_plan.md) (Archived Implementation Plan)\
 > **Project:** `skills-companion` (recommended symlink alias: `skc`)  
 > **Stack:** Rust + `ratatui`  
@@ -254,3 +254,93 @@ An actual sync checks again under the project lock before writing.
 - **Terminal Hygiene**: Always restore raw mode and alternate screen on normal exit, errors, and panics.
 - **Idempotency & Convergent Recovery**: Repeating `enable`, `disable`, or `sync` on an already-converged project is a clean no-op; if an unexpected I/O failure interrupts file operations after `.skills-companion.toml` updates, both retrying the command and running `skc sync` converge to the same target state.
 - **Verification**: Validated by the 12 end-to-end integration and fault-injection acceptance tests specified in [02_DESIGN.md §7](file:///Users/zengxg/projects/skills-companion/docs/02_DESIGN.md).
+
+
+## 10. Project MCP support
+
+This milestone adds repository-level MCP selection and deployment on Linux.
+Antigravity IDE support and native macOS MCP verification are planned for later
+releases. Sections 1–9 describe the v0.1 skill workflow on macOS and Linux.
+For the MCP milestone,
+the combined sync, agent eligibility, and TUI save rules below extend that
+workflow. Skills Manager remains the source of skill availability and
+global agent enablement. Skills Companion owns the per-user MCP registry.
+
+| ID | Requirement |
+| --- | --- |
+| MCP-1 | Skills Companion maintains a local, per-user MCP registry outside individual projects. Store server definitions and MCP preset membership under stable IDs. Use each server ID verbatim as the native MCP entry key on every target. A display name can change independently of its ID. Reject duplicate registry IDs and IDs a target cannot represent. Evaluate existing entries under the same key using MCP-5. The project manifest records only MCP preset selections and per-server enable or disable selections by ID. Existing skill workflows continue to work with the same manifest. |
+| MCP-2 | Support Codex, Claude Code, and Google Antigravity CLI (`agy`) in the first MCP release on Linux. Resolve enabled server IDs from the registry and write project-scoped entries to the files listed below. List the supported targets and explain why a requested definition cannot be represented by a target. |
+| MCP-3 | Registry definitions support local stdio servers defined by an executable and argument list, and remote Streamable HTTP servers defined by an endpoint. Document the supported credential reference and authentication combinations by target and transport. Leave credential resolution, OAuth login, server startup, and client trust or approval to the target agent. A requested credential mapping the target cannot use blocks apply and identifies the server, agent, and unsupported mapping without printing any credential value. |
+| MCP-4 | Provide CLI commands to list registry items and their project status, enable or disable servers and presets, and preview and apply changes. CLI enable and disable update project selections in the manifest. Native MCP entries reconcile on the next explicit sync that includes MCP or on TUI save. Show missing registry definitions, deployment drift, and same-name conflicts. A preview shows target files, server actions, and blockers with zero project writes, server launches, or network connections to configured endpoints. |
+| MCP-5 | Preserve unrelated native configuration and unmanaged server entries. Treat a same-name entry that exactly matches the rendered target configuration as already applied. On apply, record it as managed for that server ID and agent without rewriting the native config. A differing same-name unmanaged entry blocks apply and reports the server ID, agent, and file path. A manual edit to a known managed entry requires confirmation before replacing or removing it. Disabling a server removes only entries with verified ownership. |
+| MCP-6 | Serialize all project writes through the existing project lock, including combined sync, MCP-only sync, TUI save, and CLI selection or agent changes. Revalidate the relevant manifest, ownership and recovery records, registry inputs, and target files under the lock before applying the plan. Check path containment and replace each native config atomically using the file-level concurrency checks below. Persist recovery information before each planned MCP write. After interruption, verify completed writes against the expected result, finish recording ownership, and continue reconciliation. If the live entry differs from both the recorded before and after states, report a conflict and preserve it. Repeating a successful sync is a no-op. |
+| MCP-7 | Write credential references to target files. Keep resolved secret values out of generated project data, previews, logs, and deployment metadata, including recovery records and confirmation output. Preserve agent-managed approval settings, global config files, and the Git index. Create or update native MCP entries on explicit apply. |
+| MCP-8 | If an ID is absent from a valid registry, report it and preserve project selections and overrides. Retain verified deployments on eligible agents when a missing server or unknown membership of an enabled preset makes selection uncertain. Explicit server disables and agent ineligibility still allow guarded removal. If the registry file itself is absent, unreadable, or malformed, report the path and block apply in a scope that includes MCP when the project has an enabled MCP selection, managed MCP entries, or pending MCP recovery. Preserve the existing deployments. |
+| MCP-9 | Deploy an enabled server only to supported agents enabled in Skills Manager, installed locally, and active under the existing `[agents].disabled` setting. Use Skills Manager installation detection for Codex and Claude Code. For Antigravity CLI, require executable `agy` on an absolute `PATH` directory so CLI-only installs qualify and IDE-only installs are excluded. Reuse `skc agents list/enable/disable/reset` for project-level MCP targeting. CLI agent changes take effect for MCP on the next explicit sync that includes MCP. Apply removes verified managed entries from agents that become ineligible and restores eligible entries when agents are re-enabled. The project's server selection stays in effect throughout. |
+| MCP-10 | Show skills, MCP servers, skill presets, and MCP presets together in the main TUI list and the CLI project listing. Identify each row by type so matching names are unambiguous. In the TUI, show preset members within their groups and use the existing search, preview, toggle, and save workflow for both item types. |
+| MCP-11 | An enabled MCP preset enables its member servers. Project-level per-server overrides take precedence. A server stays enabled if explicitly selected or covered by another enabled preset, unless explicitly disabled. Show preset selection separately from whether all or only some of its members are enabled. |
+| MCP-12 | Document how to populate the local registry for this iteration. Build the registry management UI for editing server definitions, presets, and preset membership in a later iteration. Project enable, disable, and apply operations use the registry as a read-only source. |
+| MCP-13 | Support combined sync through `skc sync`, skills-only sync through `skc sync --skills-only`, and a dedicated MCP-only sync. All three sync scopes support dry runs. Skills-only sync preserves MCP selections, native entries, ownership and pending recovery, and skips MCP inputs. MCP-only sync skips skill deployment state and reconciliation. Combined sync and TUI save preflight skills and MCP together. Before any TUI save that would change MCP files or ownership, show the pending MCP actions for explicit review, including changes driven by the registry. A changed plan requires renewed review. A preflight blocker in either requested scope stops project changes, including TUI manifest writes, until resolved or confirmed where applicable. A blocked or cancelled save keeps the draft. |
+| MCP-14 | On the next sync that includes MCP, apply current registry definitions and resolved preset membership to the project. The normal sync applies eligible changes to verified managed entries without a separate update flag. Existing ownership checks, missing-definition handling, project overrides, and agent eligibility still apply. |
+
+| Target | Project configuration |
+| --- | --- |
+| Codex | `.codex/config.toml` in trusted workspaces. [Codex MCP configuration](https://developers.openai.com/codex/mcp) |
+| Claude Code | Root `.mcp.json`, subject to Claude Code's approval rules. [Claude Code MCP configuration](https://code.claude.com/docs/en/mcp#project-scope) |
+| Google Antigravity CLI | `.agents/mcp_config.json` in the CLI workspace. [Antigravity MCP configuration](https://antigravity.google/docs/mcp#global-and-workspace-server-configs) |
+
+Verify each supported credential mapping through a successful authenticated
+connection using a test credential. Agent discovery alone verifies that the
+config loads. Credentials stay out of generated files and diagnostics.
+
+An exact match compares the complete parsed server entry with the configuration
+Skills Companion would write for that agent. Formatting and key order do not
+affect the comparison. A dry run reports the match without recording ownership.
+Apply rechecks the entry before recording management. Later syncs can update
+the entry or remove it when disabled, subject to the usual ownership guards.
+
+For both created and adopted entries, compare the canonical connection fields
+against their last deployed state. Each adapter defines the full set of
+transport, process, environment, endpoint, header, and authentication keys,
+including their absence. A manually added optional connection key counts as
+an edit. On update, clear owned keys omitted from the new definition. Preserve other fields, including agent approval and tool settings, on update. If removal would discard such fields, list their names and require confirmation for that removal. Whole-entry equality remains the adoption rule.
+
+For a manual edit to the managed connection fields of a verified entry, report the server ID, agent,
+config path, and proposed replacement or removal. The user can resolve the
+entry in the native config, or approve the specific change with CLI
+`--force` on apply or through the TUI confirmation. Apply rechecks the
+reviewed entry to catch edits made after preflight. Differing unmanaged
+entries, malformed input, unavailable required registry data, unsafe paths,
+and unresolved recovery or concurrency conflicts are hard blockers.
+
+The project lock serializes cooperating writers. For each native file, plan
+against a snapshot of the complete file, including whether it exists. Under
+the lock, recheck that snapshot before applying the plan and again immediately
+before replacing the file. A detected change anywhere in the file invalidates
+the plan. Stop before replacing that file and require a fresh plan based on the
+current contents. Atomic replacement prevents partial files. External writers
+that ignore the lock can still race the final check and replacement.
+
+For each affected server entry, persist the agent, server ID, intended ownership
+transition, and before and after fingerprints. Compute recovery-journal fingerprints from the
+complete canonical parsed entry and use a distinct marker for an absent entry.
+Persist only fingerprints or absence markers for entry contents. This rule
+also covers manually edited entries that contain literal credentials. Show
+the operation, server ID, agent, and path in confirmations and diagnostics.
+If a late failure interrupts apply, report whether the manifest was saved and
+which actions completed or remain pending. The TUI reloads saved state and
+retains outstanding intent for review.
+
+Agent controls must cover MCP targets that use the canonical skill directory.
+For example, disabling the Antigravity target for the project removes its managed MCP
+entries from `.agents/mcp_config.json` on apply. Canonical skill copies remain
+available under `.agents/skills/`. The CLI should explain the effect on both
+MCP configuration and skill discovery.
+
+### Release acceptance
+
+The milestone includes the numbered scenarios and additional release checks in
+the [reviewed proposal](proposals/mcp-support.md#acceptance-scenarios).
+These cover cross-version data preservation, degraded TUI operation, safe
+credential handling, and convergence after interrupted multi-file writes.
+Target and credential support claims require recorded live verification.

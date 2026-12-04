@@ -21,6 +21,12 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Char('q') => {
                     app.cancel_modal();
                 }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.preview_scroll = app.preview_scroll.saturating_sub(1)
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    app.preview_scroll = app.preview_scroll.saturating_add(1)
+                }
                 _ => {}
             }
             return;
@@ -29,6 +35,19 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
             match key.code {
                 KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') => {
                     app.modal = ModalState::None;
+                }
+                _ => {}
+            }
+            return;
+        }
+        ModalState::Partial { .. } => {
+            match key.code {
+                KeyCode::Enter | KeyCode::Esc => app.modal = ModalState::None,
+                KeyCode::Up | KeyCode::Char('k') => {
+                    app.preview_scroll = app.preview_scroll.saturating_sub(1)
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    app.preview_scroll = app.preview_scroll.saturating_add(1)
                 }
                 _ => {}
             }
@@ -240,6 +259,34 @@ fn toggle_selected(app: &mut AppState) {
                         MutationIntent::EnableSkills(vec![name])
                     };
                     app.begin_mutation(intent);
+                }
+                ListItem::McpPreset { id } => {
+                    use crate::mcp::commands::SelectionChange;
+                    if let Some(registry_path) = &app.registry_path {
+                        let change = if app.manifest.mcp.presets.enabled.contains(&id) {
+                            SelectionChange::DisablePreset(id)
+                        } else {
+                            SelectionChange::EnablePreset(id)
+                        };
+                        app.begin_mutation(MutationIntent::McpSelection {
+                            change,
+                            registry_path: registry_path.clone(),
+                        });
+                    }
+                }
+                ListItem::McpServer { id, .. } => {
+                    use crate::mcp::commands::SelectionChange;
+                    if let Some(registry_path) = &app.registry_path {
+                        let change = if app.mcp_selection().enabled_servers.contains(&id) {
+                            SelectionChange::DisableServer(id)
+                        } else {
+                            SelectionChange::EnableServer(id)
+                        };
+                        app.begin_mutation(MutationIntent::McpSelection {
+                            change,
+                            registry_path: registry_path.clone(),
+                        });
+                    }
                 }
             }
         }

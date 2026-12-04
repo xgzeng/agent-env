@@ -5,7 +5,7 @@ pub mod events;
 pub mod ui;
 
 use std::io::{self, Stdout};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -80,7 +80,15 @@ fn install_panic_hook() {
 
 /// Launches the interactive TUI for `project_root` and `catalog`.
 pub fn run(project_root: &Path, catalog: Catalog) -> anyhow::Result<()> {
-    let mut app = AppState::new(project_root, catalog, None)?;
+    run_with_catalog_path(project_root, catalog, None)
+}
+
+pub(crate) fn run_with_catalog_path(
+    project_root: &Path,
+    catalog: Catalog,
+    cli_override: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    let mut app = AppState::new(project_root, catalog, cli_override)?;
     let mut guard = TerminalGuard::enter()?;
 
     while !app.should_quit {
@@ -183,6 +191,243 @@ mod tests {
             skills,
             presets,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tui_mcp_reviews_staged_and_registry_only_actions_and_rechecks_changed_review() {
+        let tmp = TempDir::new().unwrap();
+        let project = tmp.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let registry = tmp.path().join("mcp.toml");
+        let write_registry = |command: &str| {
+            fs::write(
+                &registry,
+                format!(
+                    r#"
+version = 1
+[presets.core]
+name = "Core"
+members = ["tool"]
+[presets.overlap]
+members = ["tool"]
+[servers.tool]
+name = "skill-000"
+[servers.tool.connection]
+transport = "stdio"
+command = "{command}"
+"#
+                ),
+            )
+            .unwrap();
+        };
+        write_registry("first-command");
+        let mut catalog = build_large_catalog(&tmp.path().join("lib"), 1, 1);
+        catalog.agents[0].key = "codex".into();
+        catalog.agents[0].project_relative_skills_dir = Some(".agents/skills".into());
+        let mut manifest = Manifest::default();
+        manifest.mcp.presets.enabled = vec!["core".into(), "overlap".into()];
+        manifest.save(&project, &[]).unwrap();
+
+        let mut app = AppState::new_with_protected(&project, catalog, None, Vec::new()).unwrap();
+        app.set_mcp_registry_path(registry.clone());
+        app.search_query = "skill-000".into();
+        app.rebuild_filtered_items();
+        assert!(
+            app.filtered_items
+                .iter()
+                .any(|item| matches!(item, ListItem::Skill { name, .. } if name == "skill-000"))
+        );
+        assert_eq!(
+            app.filtered_items
+                .iter()
+                .filter(|item| matches!(item, ListItem::McpServer { id, .. } if id == "tool"))
+                .count(),
+            2
+        );
+        assert!(!app.has_pending_changes());
+        app.save_pending();
+        assert!(matches!(
+            app.modal,
+            ModalState::Confirm { revised: false, .. }
+        ));
+        app.cancel_modal();
+        let native = project.join(".codex/config.toml");
+        assert!(!native.exists());
+
+        app.save_pending();
+        write_registry("revised-command");
+        app.confirm_modal();
+        assert!(matches!(
+            app.modal,
+            ModalState::Confirm { revised: true, .. }
+        ));
+        assert!(!native.exists());
+        let ownership = project.join(crate::mcp::journal::STATE_PATH);
+        let manual_config =
+            b"# User-managed configuration\n[mcp_servers.tool]\ncommand = 'revised-command'\n";
+        fs::create_dir_all(native.parent().unwrap()).unwrap();
+        fs::write(&native, manual_config).unwrap();
+        app.confirm_modal();
+        let ModalState::Confirm {
+            revised: true,
+            plan,
+            ..
+        } = &app.modal
+        else {
+            panic!("expected renewed review for adoption");
+        };
+        let actions: Vec<_> = plan
+            .mcp
+            .as_ref()
+            .unwrap()
+            .files
+            .iter()
+            .flat_map(|file| file.actions.iter().map(|action| action.kind))
+            .collect();
+        assert_eq!(actions, [crate::mcp::plan::ActionKind::Adopt]);
+        assert!(!ownership.exists());
+        assert_eq!(fs::read(&native).unwrap(), manual_config);
+        app.confirm_modal();
+        assert!(ownership.exists());
+        assert_eq!(fs::read(&native).unwrap(), manual_config);
+
+        write_registry("registry-only-change");
+        app.save_pending();
+        assert!(matches!(
+            app.modal,
+            ModalState::Confirm { revised: false, .. }
+        ));
+        app.cancel_modal();
+        assert!(
+            fs::read_to_string(&native)
+                .unwrap()
+                .contains("revised-command")
+        );
+
+        app.begin_mutation(MutationIntent::EnableSkills(vec!["skill-000".into()]));
+        app.save_pending();
+        assert!(
+            matches!(&app.modal, ModalState::Confirm { plan, .. } if plan.mcp.as_ref().is_some_and(crate::mcp::plan::Plan::has_changes))
+        );
+        app.cancel_modal();
+        assert!(app.has_pending_changes());
+        assert!(!project.join(".agents/skills/skill-000").exists());
+
+        let valid = fs::read(&native).unwrap();
+        fs::write(&native, "malformed native MCP config").unwrap();
+        app.save_pending();
+        assert!(matches!(app.modal, ModalState::HardError { .. }));
+        assert!(app.has_pending_changes());
+        assert!(!project.join(".agents/skills/skill-000").exists());
+        fs::write(&native, valid).unwrap();
+        app.cancel_modal();
+
+        app.selected_idx = app
+            .filtered_items
+            .iter()
+            .position(|item| matches!(item, ListItem::McpServer { .. }))
+            .unwrap();
+        handle_key_event(&mut app, key(KeyCode::Char(' ')));
+        assert!(
+            app.manifest
+                .mcp
+                .servers
+                .disabled
+                .contains(&"tool".to_string())
+        );
+        assert!(!app.mcp_selection().enabled_servers.contains("tool"));
+        app.save_pending();
+        app.confirm_modal();
+        assert!(
+            !fs::read_to_string(&native)
+                .unwrap()
+                .contains("revised-command")
+        );
+        assert!(
+            Manifest::load(&project)
+                .unwrap()
+                .mcp
+                .servers
+                .disabled
+                .contains(&"tool".to_string())
+        );
+        app.focus = Focus::AgentsStrip;
+        app.agent_cursor = app
+            .state
+            .agents
+            .iter()
+            .position(|agent| agent.info.key == "codex")
+            .unwrap();
+        handle_key_event(&mut app, key(KeyCode::Char(' ')));
+        assert!(app.manifest.agents.disabled.contains(&"codex".to_string()));
+        app.save_pending();
+        assert!(
+            Manifest::load(&project)
+                .unwrap()
+                .agents
+                .disabled
+                .contains(&"codex".to_string())
+        );
+        assert!(project.join(".agents/skills/skill-000/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn tui_with_bad_registry_still_saves_skills_in_legacy_projects() {
+        let tmp = TempDir::new().unwrap();
+        let project = tmp.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let registry = tmp.path().join("mcp.toml");
+        fs::write(&registry, "invalid private registry").unwrap();
+        let catalog = build_large_catalog(&tmp.path().join("lib"), 1, 1);
+        let mut app = AppState::new_with_protected(&project, catalog, None, Vec::new()).unwrap();
+        app.set_mcp_registry_path(registry);
+        assert!(
+            app.toast
+                .as_deref()
+                .unwrap()
+                .contains("invalid MCP registry")
+        );
+        app.begin_mutation(MutationIntent::EnableSkills(vec!["skill-000".into()]));
+        app.save_pending();
+        assert!(project.join(".agents/skills/skill-000/SKILL.md").exists());
+        assert_eq!(Manifest::load(&project).unwrap().version, 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tui_partial_result_loads_saved_selection_and_keeps_pending_deployment() {
+        let tmp = TempDir::new().unwrap();
+        let project = tmp.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let registry = tmp.path().join("mcp.toml");
+        fs::write(&registry, "version = 1\n[servers.tool.connection]\ntransport = 'stdio'\ncommand = 'fixture-tool'\n").unwrap();
+        let mut catalog = build_large_catalog(&tmp.path().join("library"), 1, 1);
+        catalog.agents[0].key = "codex".into();
+        let mut manifest = Manifest::default();
+        manifest.mcp.servers.enabled.push("tool".into());
+        manifest.save(&project, &[]).unwrap();
+        let mut app = AppState::new_with_protected(&project, catalog, None, Vec::new()).unwrap();
+        app.set_mcp_registry_path(registry);
+        app.begin_mutation(MutationIntent::EnableSkills(vec!["skill-000".into()]));
+        app.save_pending();
+        assert!(matches!(&app.modal, ModalState::Confirm { .. }));
+        app.confirm_modal_with_hook(&mut FaultHook::FailAfterNthSkill(1));
+        assert!(
+            matches!(&app.modal, ModalState::Partial { summary, pending, .. }
+            if summary.manifest_written && pending.iter().any(|action| action.contains(".codex/config.toml")))
+        );
+        assert!(app.has_pending_changes());
+        assert_eq!(
+            Manifest::load(&project).unwrap().skills.enabled,
+            ["skill-000"]
+        );
+        assert!(!project.join(".codex/config.toml").exists());
+        handle_key_event(&mut app, key(KeyCode::Esc));
+        app.save_pending();
+        app.confirm_modal();
+        assert!(project.join(".codex/config.toml").is_file());
+        assert!(!app.has_pending_changes());
     }
 
     #[test]

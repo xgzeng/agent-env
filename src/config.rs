@@ -7,14 +7,21 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::AppError;
-use crate::fs_ops::{atomic_write_bytes, canonicalize_project_root, check_containment, lexical_normalize};
+use crate::fs_ops::{
+    atomic_write_bytes, canonicalize_project_root, check_containment, lexical_normalize,
+};
 
+/// Filename of the project selection manifest.
 pub const MANIFEST_FILE_NAME: &str = ".skills-companion.toml";
-pub const CURRENT_MANIFEST_VERSION: u32 = 1;
+/// Highest manifest schema version this binary can read.
+pub const CURRENT_MANIFEST_VERSION: u32 = 2;
+
+const LEGACY_MANIFEST_VERSION: u32 = 1;
+const MCP_MANIFEST_VERSION: u32 = 2;
 
 const MANIFEST_HEADER: &str = "# Project-level presets, skill overrides & agent exclusions for skills-companion.\n# Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.\n";
 
-/// `[presets]` section of `.skills-companion.toml`.
+/// Enabled preset names for skills or stable preset IDs for MCP.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PresetsConfig {
     #[serde(default)]
@@ -37,6 +44,38 @@ pub struct AgentsConfig {
     pub disabled: Vec<String>,
 }
 
+/// Direct server selections and overrides in `[mcp.servers]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServersConfig {
+    /// Server IDs explicitly selected by the project.
+    #[serde(default)]
+    pub enabled: Vec<String>,
+    /// Server IDs excluded regardless of direct or preset selection.
+    #[serde(default)]
+    pub disabled: Vec<String>,
+}
+
+/// Project MCP selections stored by stable ID.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpConfig {
+    /// Enabled preset IDs in `[mcp.presets]`.
+    #[serde(default)]
+    pub presets: PresetsConfig,
+    /// Server selections in `[mcp.servers]`.
+    #[serde(default)]
+    pub servers: McpServersConfig,
+}
+
+impl McpConfig {
+    /// Returns whether the project has no stored MCP selections or overrides.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.presets.enabled.is_empty()
+            && self.servers.enabled.is_empty()
+            && self.servers.disabled.is_empty()
+    }
+}
+
 /// Declarative project manifest stored at `<project-root>/.skills-companion.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -50,22 +89,26 @@ pub struct Manifest {
     pub skills: SkillsConfig,
     #[serde(default)]
     pub agents: AgentsConfig,
+    /// MCP selections, omitted when empty.
+    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
+    pub mcp: McpConfig,
 }
 
 impl Default for Manifest {
     fn default() -> Self {
         Self {
-            version: CURRENT_MANIFEST_VERSION,
+            version: default_version(),
             gitignore: true,
             presets: PresetsConfig::default(),
             skills: SkillsConfig::default(),
             agents: AgentsConfig::default(),
+            mcp: McpConfig::default(),
         }
     }
 }
 
 fn default_version() -> u32 {
-    CURRENT_MANIFEST_VERSION
+    LEGACY_MANIFEST_VERSION
 }
 
 fn default_gitignore() -> bool {
@@ -80,8 +123,10 @@ impl Manifest {
 
     /// Loads `.skills-companion.toml`, returning `Manifest::default()` when absent.
     ///
-    /// Fails fast if `version` is unsupported (`0` or `> 1`), and preserves unknown
-    /// presets/skills verbatim.
+    /// # Errors
+    ///
+    /// Rejects unreadable or malformed manifests, unsupported schema versions, and
+    /// MCP selections in v1 manifests. Unknown selection IDs are preserved.
     pub fn load(project_root: &Path) -> Result<Self, AppError> {
         let path = Self::path_in(project_root);
         let raw = match fs::read_to_string(&path) {
@@ -107,16 +152,25 @@ impl Manifest {
                 max_supported: CURRENT_MANIFEST_VERSION,
             });
         }
+        if manifest.version < MCP_MANIFEST_VERSION && !manifest.mcp.is_empty() {
+            return Err(AppError::McpSelectionsRequireVersionTwo { path });
+        }
 
         Ok(manifest)
     }
 
-    /// Deduplicates and sorts all string arrays lexicographically for deterministic Git diffs.
+    /// Sorts and deduplicates IDs and upgrades v1 when MCP selections are present.
     pub fn normalize(&mut self) {
         sort_dedup(&mut self.presets.enabled);
         sort_dedup(&mut self.skills.enabled);
         sort_dedup(&mut self.skills.disabled);
         sort_dedup(&mut self.agents.disabled);
+        sort_dedup(&mut self.mcp.presets.enabled);
+        sort_dedup(&mut self.mcp.servers.enabled);
+        sort_dedup(&mut self.mcp.servers.disabled);
+        if self.version == LEGACY_MANIFEST_VERSION && !self.mcp.is_empty() {
+            self.version = MCP_MANIFEST_VERSION;
+        }
     }
 
     /// Serializes a normalized copy of this manifest to deterministic TOML text.
@@ -248,6 +302,7 @@ mod tests {
         // Missing file -> empty default
         let empty = Manifest::load(&proj).unwrap();
         assert_eq!(empty, Manifest::default());
+        assert_eq!(empty.version, 1);
         assert_eq!(snapshot_hash(&Manifest::path_in(&proj)).unwrap(), None);
 
         // Unsorted duplicates normalize deterministically on save and preserve unknown items
@@ -282,9 +337,64 @@ mod tests {
             err,
             AppError::UnsupportedVersion {
                 found: 99,
-                max_supported: 1,
+                max_supported: 2,
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn versionless_skill_manifest_stays_v1_and_omits_mcp_tables() {
+        let tmp = TempDir::new().unwrap();
+        let path = Manifest::path_in(tmp.path());
+        fs::write(&path, "[skills]\nenabled = ['rust']\n").unwrap();
+
+        let mut manifest = Manifest::load(tmp.path()).unwrap();
+        manifest.skills.enabled.push("review".into());
+        manifest.save(tmp.path(), &[]).unwrap();
+
+        let saved = fs::read_to_string(path).unwrap();
+        assert!(saved.contains("version = 1"));
+        assert!(!saved.contains("[mcp"));
+        assert_eq!(
+            Manifest::load(tmp.path()).unwrap().skills.enabled,
+            ["review", "rust"]
+        );
+    }
+
+    #[test]
+    fn first_mcp_selection_upgrades_and_empty_cleanup_retains_v2() {
+        let tmp = TempDir::new().unwrap();
+        let mut manifest = Manifest::default();
+        manifest.mcp.presets.enabled = vec!["tools".into(), "tools".into()];
+        manifest.mcp.servers.enabled = vec!["zeta".into(), "alpha".into(), "zeta".into()];
+        manifest.mcp.servers.disabled = vec!["missing".into(), "missing".into()];
+        manifest.save(tmp.path(), &[]).unwrap();
+
+        let mut saved = Manifest::load(tmp.path()).unwrap();
+        assert_eq!(saved.version, 2);
+        assert_eq!(saved.mcp.presets.enabled, ["tools"]);
+        assert_eq!(saved.mcp.servers.enabled, ["alpha", "zeta"]);
+        assert_eq!(saved.mcp.servers.disabled, ["missing"]);
+
+        saved.mcp = Default::default();
+        saved.save(tmp.path(), &[]).unwrap();
+        assert_eq!(Manifest::load(tmp.path()).unwrap(), saved);
+    }
+
+    #[test]
+    fn v1_rejects_nonempty_mcp_selections() {
+        let tmp = TempDir::new().unwrap();
+        for version in ["", "version = 1\n"] {
+            fs::write(
+                Manifest::path_in(tmp.path()),
+                format!("{version}[mcp.servers]\ndisabled = ['missing']\n"),
+            )
+            .unwrap();
+            assert!(matches!(
+                Manifest::load(tmp.path()),
+                Err(AppError::McpSelectionsRequireVersionTwo { .. })
+            ));
+        }
     }
 }

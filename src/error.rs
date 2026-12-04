@@ -60,6 +60,10 @@ pub enum HardBlocker {
     /// A persisted `pending_cleanup` record failed strict validation before recovery deletion.
     #[error("invalid pending_cleanup record: {reason}")]
     InvalidCleanupRecord { reason: String },
+
+    /// An MCP preflight condition prevents apply.
+    #[error("{reason}")]
+    Mcp { reason: String },
 }
 
 /// Class B confirmable blockers (bypassable via TUI confirmation or CLI `--force` when no Class A blockers exist).
@@ -112,6 +116,16 @@ pub enum ConfirmableBlocker {
         path: PathBuf,
         git_path: PathBuf,
     },
+
+    /// An MCP action would discard a manual edit or additional settings.
+    #[error("confirm MCP {action} for '{server}' in {}{fields}", path.display())]
+    McpEdit {
+        server: String,
+        path: PathBuf,
+        action: crate::mcp::plan::ActionKind,
+        transition: crate::mcp::journal::Transition,
+        fields: String,
+    },
 }
 
 impl ConfirmableBlocker {
@@ -122,6 +136,7 @@ impl ConfirmableBlocker {
             | Self::ForeignSymlinkTarget { skill, .. }
             | Self::LocalEditLoss { skill, .. }
             | Self::EmbeddedGitRepo { skill, .. } => skill,
+            Self::McpEdit { server, .. } => server,
         }
     }
 
@@ -131,7 +146,8 @@ impl ConfirmableBlocker {
             Self::UnmanagedCanonicalCollision { path, .. }
             | Self::ForeignSymlinkTarget { path, .. }
             | Self::LocalEditLoss { path, .. }
-            | Self::EmbeddedGitRepo { path, .. } => path,
+            | Self::EmbeddedGitRepo { path, .. }
+            | Self::McpEdit { path, .. } => path,
         }
     }
 }
@@ -167,6 +183,30 @@ pub enum AppError {
         found: u32,
         max_supported: u32,
     },
+
+    /// A v1 manifest contains MCP selections that require v2.
+    #[error("MCP selections in '{}' require manifest version = 2", path.display())]
+    McpSelectionsRequireVersionTwo { path: PathBuf },
+
+    /// Native MCP configuration or its private project metadata is unsafe to access.
+    #[error("unsafe MCP path '{}': {reason}", path.display())]
+    UnsafeMcpPath { path: PathBuf, reason: &'static str },
+
+    /// Private MCP ownership or recovery metadata cannot be trusted.
+    #[error("invalid MCP state '{}': {reason}", path.display())]
+    InvalidMcpState { path: PathBuf, reason: &'static str },
+
+    /// Native MCP configuration cannot be interpreted safely.
+    #[error("invalid MCP config '{}': {reason}", path.display())]
+    InvalidMcpConfig { path: PathBuf, reason: &'static str },
+
+    /// MCP deployment halted before all planned changes could commit.
+    #[error("MCP apply stopped: {reason}")]
+    McpApply { reason: String },
+
+    /// The per-user MCP registry could not be loaded.
+    #[error(transparent)]
+    McpRegistry(#[from] crate::mcp::registry::RegistryError),
 
     /// Parsing `.skills-companion.toml` failed.
     #[error("failed to parse manifest '{}': {source}", path.display())]

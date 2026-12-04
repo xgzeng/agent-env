@@ -38,6 +38,16 @@ pub enum MutationIntent {
     },
     /// Applies staged actions in order, then reconciles their final state in one transaction.
     Batch(Vec<MutationIntent>),
+    /// Plans skills and MCP together before either domain can apply.
+    Combined {
+        skills: Box<MutationIntent>,
+        registry_path: PathBuf,
+    },
+    /// Alters only the draft's MCP selection until a combined save or staged CLI write.
+    McpSelection {
+        change: crate::mcp::commands::SelectionChange,
+        registry_path: PathBuf,
+    },
 }
 
 /// Concrete per-skill operation to execute in Phase 3c.
@@ -98,6 +108,7 @@ pub struct PlannedMutation {
     pub hard_blockers: Vec<HardBlocker>,
     pub confirmable_blockers: Vec<ConfirmableBlocker>,
     pub warnings: Vec<String>,
+    pub mcp: Option<crate::mcp::plan::Plan>,
 }
 
 impl PlannedMutation {
@@ -106,6 +117,10 @@ impl PlannedMutation {
         self.manifest_changed
             || !self.skill_ops.is_empty()
             || self.gitignore_plan != GitignorePlan::None
+            || self
+                .mcp
+                .as_ref()
+                .is_some_and(crate::mcp::plan::Plan::has_changes)
     }
 }
 
@@ -469,12 +484,35 @@ pub fn plan_mutation_with_protected(
         }
     }
 
+    let mcp = if let MutationIntent::Combined { registry_path, .. } = intent {
+        let plan = crate::mcp::plan::plan(
+            project_root,
+            registry_path,
+            &target_manifest,
+            catalog,
+            protected,
+        );
+        hard_blockers.extend(
+            plan.blockers
+                .iter()
+                .cloned()
+                .map(|reason| HardBlocker::Mcp { reason }),
+        );
+        confirmable_blockers.extend(plan.confirmable_blockers());
+        warnings.extend(plan.warnings.iter().cloned());
+        Some(plan)
+    } else {
+        None
+    };
     let has_managed_block = has_managed_gitignore_block(project_root, protected);
     let has_managed_state = !target_state.effective_enabled.is_empty()
         || !ledger.deployed.is_empty()
         || has_managed_block
         || manifest_changed
-        || !skill_ops.is_empty();
+        || !skill_ops.is_empty()
+        || mcp
+            .as_ref()
+            .is_some_and(crate::mcp::plan::Plan::has_changes);
 
     let gitignore_plan = options.gitignore.unwrap_or({
         if (target_manifest.gitignore || has_managed_block) && has_managed_state {
@@ -483,6 +521,16 @@ pub fn plan_mutation_with_protected(
             GitignorePlan::None
         }
     });
+    if gitignore_plan == GitignorePlan::Sync
+        && mcp
+            .as_ref()
+            .is_some_and(crate::mcp::plan::Plan::has_changes)
+        && let Err(error) = crate::git::mcp_ignore_entries(project_root, protected)
+    {
+        hard_blockers.push(HardBlocker::Mcp {
+            reason: error.to_string(),
+        });
+    }
 
     dedup_preserve_order(&mut hard_blockers);
     dedup_preserve_order(&mut confirmable_blockers);
@@ -502,6 +550,7 @@ pub fn plan_mutation_with_protected(
         hard_blockers,
         confirmable_blockers,
         warnings,
+        mcp,
     })
 }
 
@@ -679,6 +728,15 @@ fn apply_intent(
                 apply_intent(intent, target_manifest, context, options)?;
             }
         }
+        MutationIntent::Combined { skills, .. } => {
+            apply_intent(skills, target_manifest, context, options)?
+        }
+        MutationIntent::McpSelection {
+            change,
+            registry_path,
+        } => {
+            crate::mcp::commands::change_selection(target_manifest, change, registry_path)?;
+        }
     }
     Ok(())
 }
@@ -690,7 +748,7 @@ fn ensure_agent_eligible(catalog: &Catalog, key: &str) -> Result<(), AppError> {
             reason: "agent key not found in Skills Manager catalog".to_string(),
         });
     };
-    if !agent.installed {
+    if !agent.installed && !crate::mcp::agent_installed_for_mcp(agent) {
         return Err(AppError::AgentNotEligible {
             agent: key.to_string(),
             reason: "agent is not installed".to_string(),
@@ -701,6 +759,12 @@ fn ensure_agent_eligible(catalog: &Catalog, key: &str) -> Result<(), AppError> {
             agent: key.to_string(),
             reason: "agent is disabled globally in Skills Manager".to_string(),
         });
+    }
+    if crate::mcp::paths::Target::ALL
+        .iter()
+        .any(|target| target.agent_key() == key)
+    {
+        return Ok(());
     }
     let rel = agent
         .project_relative_skills_dir

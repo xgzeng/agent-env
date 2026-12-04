@@ -116,6 +116,9 @@ pub fn compute_managed_ignore_entries(
     if metadata_present.1 {
         entries.insert("/.agents/.skills-companion.lock".to_string());
     }
+    if fs::symlink_metadata(project_root.join(crate::mcp::journal::STATE_PATH)).is_ok() {
+        entries.extend(mcp_private_ignore_entries());
+    }
 
     for skill in effective_enabled {
         entries.insert(format!("/.agents/skills/{skill}/"));
@@ -144,6 +147,41 @@ pub fn compute_managed_ignore_entries(
     }
 
     entries.into_iter().collect()
+}
+
+fn mcp_private_ignore_entries() -> impl Iterator<Item = String> {
+    let prefix = crate::mcp::journal::STAGING_PREFIX;
+    [
+        format!("/{}", crate::mcp::journal::STATE_PATH),
+        format!("/{prefix}*"),
+        format!("/.agents/{prefix}*"),
+        format!("/.codex/{prefix}*"),
+        "/.agents/.skills-companion-mcp-state.tmp.*".into(),
+    ]
+    .into_iter()
+}
+
+/// Adds MCP private ignore rules while preserving rules belonging to the skill scope.
+///
+/// # Errors
+///
+/// Fails if the shared ignore file is unsafe or unreadable.
+pub fn mcp_ignore_entries(root: &Path, protected: &[PathBuf]) -> Result<Vec<String>, AppError> {
+    let path = root.join(".gitignore");
+    validate_gitignore_path(root, &path, protected)?;
+    let mut entries = BTreeSet::from(["/.agents/.skills-companion.lock".to_string()]);
+    match fs::read_to_string(&path) {
+        Ok(content) => {
+            let lines: Vec<_> = content.split('\n').collect();
+            if let Some((start, end)) = find_marker_span(&lines) {
+                entries.extend(lines[start + 1..end].iter().map(|line| (*line).to_owned()));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(AppError::io(format!("reading '{}'", path.display()), error)),
+    }
+    entries.extend(mcp_private_ignore_entries());
+    Ok(entries.into_iter().collect())
 }
 
 /// Returns `true` if `<project_root>/.gitignore` exists within the project boundary and contains

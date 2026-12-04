@@ -408,3 +408,877 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     assert!(!ws.project.join(".codex/skills/s2").exists());
     assert!(!StateLedger::load(&ws.project).unwrap().deployed.contains_key("s2"));
 }
+#[cfg(target_os = "linux")]
+#[test]
+fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use skills_companion::config::Manifest;
+    use skills_companion::error::AppError;
+    use skills_companion::fs_ops::ProjectLock;
+    use skills_companion::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
+    use skills_companion::mcp::journal::{STATE_PATH, State};
+    use skills_companion::mcp::paths::Target;
+    use skills_companion::mcp::plan::{ActionKind, plan};
+
+    for point in [
+        FaultPoint::BeforeStagingIdentity,
+        FaultPoint::BeforeRename,
+        FaultPoint::AfterRename,
+        FaultPoint::BeforeFinalize,
+    ] {
+        let ws = common::TestWorkspace::new();
+        let config_home = ws.home.join(".config");
+        let registry = config_home.join("skills-companion/mcp.toml");
+        fs::create_dir_all(registry.parent().unwrap()).unwrap();
+        std::fs::write(
+            &registry,
+            r#"
+version = 1
+[servers.example.connection]
+transport = "stdio"
+command = "fixture-command"
+"#,
+        )
+        .unwrap();
+        let catalog = skills_companion::skills_manager::Catalog {
+            agents: ws
+                .default_agents()
+                .into_iter()
+                .filter(|agent| agent.key == "codex")
+                .collect(),
+            ..Default::default()
+        };
+        let mut manifest = Manifest::default();
+        manifest.mcp.servers.enabled.push("example".into());
+        manifest.save(&ws.project, &[]).unwrap();
+        ws.write_catalog_cli(&catalog);
+        let native = ws.project.join(Target::Codex.relative_path());
+        let journal_path = ws.project.join(STATE_PATH);
+        let preview = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+        assert!(preview.blockers.is_empty(), "{:?}", preview.blockers);
+        assert!(!native.exists());
+
+        {
+            let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+            let interrupted = apply_locked_with_hook(
+                &ws.project,
+                &[],
+                &preview,
+                Approval::None,
+                &lock,
+                |boundary, _| {
+                    if point == boundary {
+                        Err(AppError::FaultInjected(format!("{point:?}")))
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            assert!(
+                interrupted.failure.is_some(),
+                "failed to interrupt at {point:?}"
+            );
+        }
+        let journal = State::load(&ws.project, &[]).unwrap();
+        let pending = &journal.pending[&Target::Codex];
+        assert!(pending.entries.contains_key("example"));
+        let landed = matches!(point, FaultPoint::AfterRename | FaultPoint::BeforeFinalize);
+        assert_eq!(native.exists(), landed);
+        let stage = native.with_file_name(&pending.staging.as_ref().unwrap().filename);
+        if !landed {
+            assert_eq!(
+                std::fs::metadata(&stage).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let before_preview = std::fs::read(&journal_path).unwrap();
+        let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+        assert_eq!(
+            retry.files[0].actions[0].kind,
+            if landed {
+                ActionKind::Recover
+            } else {
+                ActionKind::Create
+            }
+        );
+        if landed {
+            let native_before_preview = fs::read(&native).unwrap();
+            for args in [
+                &["status"][..],
+                &["mcp", "list"],
+                &["mcp", "sync", "--dry-run"],
+            ] {
+                let output = std::process::Command::new(common::bin())
+                    .env("HOME", &ws.home)
+                    .env("XDG_CONFIG_HOME", &config_home)
+                    .arg("--project")
+                    .arg(&ws.project)
+                    .arg("--skills-manager-cli")
+                    .arg(&ws.cli_script)
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{args:?}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                assert!(String::from_utf8_lossy(&output.stdout).contains(
+                    "Recover ownership for MCP server 'example' for codex at .codex/config.toml"
+                ));
+                assert_eq!(fs::read(&native).unwrap(), native_before_preview);
+                assert_eq!(fs::read(&journal_path).unwrap(), before_preview);
+            }
+        }
+        assert_eq!(std::fs::read(&journal_path).unwrap(), before_preview);
+        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let applied = apply_locked(&ws.project, &[], &retry, Approval::None, &lock);
+        assert!(applied.failure.is_none(), "{:?}", applied.failure);
+        assert_eq!(stage.exists(), point == FaultPoint::BeforeStagingIdentity);
+        assert!(
+            State::load(&ws.project, &[]).unwrap().owned[&Target::Codex].contains_key("example")
+        );
+        assert!(!plan(&ws.project, &registry, &manifest, &catalog, &[]).has_changes());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
+    use skills_companion::config::Manifest;
+    use skills_companion::error::AppError;
+    use skills_companion::fs_ops::ProjectLock;
+    use skills_companion::mcp::commands::{apply_relinquishment, review_relinquishment};
+    use skills_companion::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
+    use skills_companion::mcp::journal::State;
+    use skills_companion::mcp::paths::Target;
+    use skills_companion::mcp::plan::{ActionKind, plan};
+
+    let ws = common::TestWorkspace::new();
+    let config_home = ws.home.join(".config");
+    let registry = config_home.join("skills-companion/mcp.toml");
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    std::fs::write(
+        &registry,
+        r#"
+version = 1
+[servers.first.connection]
+transport = "stdio"
+command = "first-command"
+[servers.second.connection]
+transport = "stdio"
+command = "second-command"
+"#,
+    )
+    .unwrap();
+    let catalog = skills_companion::skills_manager::Catalog {
+        agents: ws
+            .default_agents()
+            .into_iter()
+            .filter(|agent| agent.key == "codex")
+            .collect(),
+        ..Default::default()
+    };
+    let mut manifest = Manifest::default();
+    manifest.mcp.servers.enabled = vec!["first".into(), "second".into()];
+    manifest.save(&ws.project, &[]).unwrap();
+    ws.write_catalog_cli(&catalog);
+    let first = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    {
+        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let interrupted = apply_locked_with_hook(
+            &ws.project,
+            &[],
+            &first,
+            Approval::None,
+            &lock,
+            |boundary, _| {
+                if boundary == FaultPoint::AfterRename {
+                    Err(AppError::FaultInjected("after rename".into()))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(interrupted.failure.is_some());
+    }
+    let native = ws.project.join(Target::Codex.relative_path());
+    let edited = std::fs::read_to_string(&native)
+        .unwrap()
+        .replace("second-command", "manual-command");
+    std::fs::write(&native, &edited).unwrap();
+    let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    assert!(
+        retry
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("second"))
+    );
+    assert!(
+        retry.files[0]
+            .actions
+            .iter()
+            .any(|a| a.server == "first" && a.kind == ActionKind::Recover)
+    );
+    let review = review_relinquishment(&ws.project, &[], Target::Codex, "second").unwrap();
+    let edited = edited.replace("manual-command", "edited-during-review");
+    fs::write(&native, &edited).unwrap();
+    let stale = apply_relinquishment(review, &[], Approval::Confirmed).unwrap_err();
+    assert!(stale.to_string().contains("entry changed"));
+    assert!(
+        State::load(&ws.project, &[]).unwrap().pending[&Target::Codex]
+            .entries
+            .contains_key("second")
+    );
+    let run = |args: &[&str]| {
+        std::process::Command::new(common::bin())
+            .env("HOME", &ws.home)
+            .env("XDG_CONFIG_HOME", &config_home)
+            .arg("--project")
+            .arg(&ws.project)
+            .arg("--skills-manager-cli")
+            .arg(&ws.cli_script)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let without_confirmation = run(&["mcp", "relinquish", "codex", "second"]);
+    assert!(!without_confirmation.status.success());
+    assert!(
+        State::load(&ws.project, &[]).unwrap().pending[&Target::Codex]
+            .entries
+            .contains_key("second")
+    );
+    let relinquished = run(&["mcp", "relinquish", "codex", "second", "--force"]);
+    assert!(
+        relinquished.status.success(),
+        "{}",
+        String::from_utf8_lossy(&relinquished.stderr)
+    );
+    let reviewed = run(&["mcp", "sync", "--dry-run"]);
+    assert!(!reviewed.status.success());
+    let output = String::from_utf8_lossy(&reviewed.stdout);
+    assert!(
+        output.contains("unmanaged") && output.contains("second"),
+        "{output}"
+    );
+    for args in [&["mcp", "disable", "second"][..], &["mcp", "sync"]] {
+        let result = run(args);
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&native).unwrap(), edited);
+    let state = State::load(&ws.project, &[]).unwrap();
+    assert!(state.owned[&Target::Codex].contains_key("first"));
+    assert!(!state.owned[&Target::Codex].contains_key("second"));
+    assert!(state.pending.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
+    use skills_companion::config::Manifest;
+    use skills_companion::fs_ops::ProjectLock;
+    use skills_companion::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
+    use skills_companion::mcp::journal::State;
+    use skills_companion::mcp::paths::Target;
+    use skills_companion::mcp::plan::plan;
+
+    let ws = common::TestWorkspace::new();
+    let registry = ws.home.join("registry.toml");
+    std::fs::write(
+        &registry,
+        "version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
+    )
+    .unwrap();
+    let catalog = skills_companion::skills_manager::Catalog {
+        agents: ws.default_agents(),
+        ..Default::default()
+    };
+    let mut manifest = Manifest::default();
+    manifest.mcp.servers.enabled.push("example".into());
+    let first_plan = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    assert_eq!(first_plan.files.len(), 2);
+    assert!(first_plan.blockers.is_empty());
+    let second_path = ws.project.join(Target::ClaudeCode.relative_path());
+    let unrelated = br#"{"unrelated":true}"#;
+    let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+    let partial = apply_locked_with_hook(
+        &ws.project,
+        &[],
+        &first_plan,
+        Approval::None,
+        &lock,
+        |point, target| {
+            if point == FaultPoint::BeforeFile && target == Target::ClaudeCode {
+                std::fs::write(&second_path, unrelated).unwrap();
+            }
+            Ok(())
+        },
+    );
+    assert!(partial.failure.is_some());
+    assert_eq!(partial.completed[0].0, Target::Codex);
+    assert_eq!(partial.pending[0].0, Target::ClaudeCode);
+    assert_eq!(std::fs::read(&second_path).unwrap(), unrelated);
+    let state = State::load(&ws.project, &[]).unwrap();
+    assert!(state.owned.contains_key(&Target::Codex));
+    assert!(!state.owned.contains_key(&Target::ClaudeCode));
+
+    let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    let completed = apply_locked(&ws.project, &[], &retry, Approval::None, &lock);
+    assert!(completed.failure.is_none(), "{:?}", completed.failure);
+    let updated: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(second_path).unwrap()).unwrap();
+    assert_eq!(updated["unrelated"], true);
+    assert_eq!(updated["mcpServers"]["example"]["command"], "fixture");
+    assert!(!plan(&ws.project, &registry, &manifest, &catalog, &[]).has_changes());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mcp_retries_approved_removal_without_persisting_native_credentials() {
+    use skills_companion::config::Manifest;
+    use skills_companion::fs_ops::ProjectLock;
+    use skills_companion::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
+    use skills_companion::mcp::journal::{STATE_PATH, State};
+    use skills_companion::mcp::paths::Target;
+    use skills_companion::mcp::plan::plan;
+
+    let ws = common::TestWorkspace::new();
+    let registry = ws.home.join("registry.toml");
+    std::fs::write(&registry, "version = 1\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://example.test/mcp'\n").unwrap();
+    let catalog = skills_companion::skills_manager::Catalog {
+        agents: ws
+            .default_agents()
+            .into_iter()
+            .filter(|agent| agent.key == "codex")
+            .collect(),
+        ..Default::default()
+    };
+    let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+    let mut manifest = Manifest::default();
+    manifest.mcp.servers.enabled.push("remote".into());
+    let first = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    assert!(
+        apply_locked(&ws.project, &[], &first, Approval::None, &lock)
+            .failure
+            .is_none()
+    );
+    let native = ws.project.join(Target::Codex.relative_path());
+    let literal = "fixture-authorization-secret";
+    let modified = format!(
+        "[mcp_servers.remote]\nurl = 'https://example.test/mcp'\nhttp_headers = {{ Authorization = '{literal}' }}\n"
+    );
+    std::fs::write(&native, &modified).unwrap();
+    manifest.mcp.servers.disabled.push("remote".into());
+    let removal = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    assert_eq!(removal.confirmable_blockers().len(), 1);
+    assert!(!format!("{removal:?}").contains(literal));
+    let interrupted = apply_locked_with_hook(
+        &ws.project,
+        &[],
+        &removal,
+        Approval::Confirmed,
+        &lock,
+        |boundary, _| {
+            if boundary == FaultPoint::BeforeRename {
+                std::fs::write(&native, format!("model = 'external-edit'\n{modified}")).unwrap();
+            }
+            Ok(())
+        },
+    );
+    assert!(
+        interrupted
+            .failure
+            .unwrap()
+            .to_string()
+            .contains("changed on disk")
+    );
+    assert!(
+        std::fs::read_to_string(&native)
+            .unwrap()
+            .contains("external-edit")
+    );
+    let journal = std::fs::read_to_string(ws.project.join(STATE_PATH)).unwrap();
+    assert!(!journal.contains(literal));
+    assert!(
+        State::load(&ws.project, &[]).unwrap().pending[&Target::Codex].entries["remote"].approved
+    );
+    let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    assert!(retry.confirmable_blockers().is_empty());
+    assert!(
+        apply_locked(&ws.project, &[], &retry, Approval::None, &lock)
+            .failure
+            .is_none()
+    );
+    assert!(native.exists());
+    let updated = std::fs::read_to_string(&native).unwrap();
+    assert!(!updated.contains(literal));
+    assert!(updated.contains("external-edit"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
+    use skills_companion::mcp::adapters::NativeConfig;
+    use skills_companion::mcp::commands::relinquish;
+    use skills_companion::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
+    use skills_companion::mcp::journal::State;
+    use skills_companion::mcp::paths::Target;
+    use skills_companion::mcp::plan::{ActionKind, plan};
+
+    let ws = common::TestWorkspace::new();
+    let registry = ws.home.join("registry.toml");
+    let set_definition = |command| {
+        fs::write(&registry, format!("version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = '{command}'\n")).unwrap();
+    };
+    let catalog = Catalog {
+        agents: ws
+            .default_agents()
+            .into_iter()
+            .filter(|agent| agent.key == "codex")
+            .collect(),
+        ..Catalog::default()
+    };
+    let mut manifest = Manifest::default();
+    manifest.mcp.servers.enabled.push("example".into());
+    let native = ws.project.join(Target::Codex.relative_path());
+    set_definition("first");
+    {
+        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let create = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+        assert!(
+            apply_locked(&ws.project, &[], &create, Approval::None, &lock)
+                .failure
+                .is_none()
+        );
+    }
+    let interrupted_update = |command| {
+        set_definition(command);
+        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let update = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+        assert_eq!(update.files[0].actions[0].kind, ActionKind::Update);
+        let result = apply_locked_with_hook(
+            &ws.project,
+            &[],
+            &update,
+            Approval::None,
+            &lock,
+            |point, _| {
+                if point == FaultPoint::AfterRename {
+                    Err(AppError::FaultInjected("after managed update".into()))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(result.failure.is_some());
+        assert!(fs::read_to_string(&native).unwrap().contains(command));
+    };
+    set_definition("second");
+    {
+        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let update = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+        let initial_bytes = fs::read_to_string(&native).unwrap();
+        let obsolete = apply_locked_with_hook(
+            &ws.project,
+            &[],
+            &update,
+            Approval::None,
+            &lock,
+            |point, _| {
+                if point == FaultPoint::BeforeRename {
+                    fs::write(
+                        &native,
+                        format!("model = 'concurrent-edit'\n{initial_bytes}"),
+                    )
+                    .unwrap();
+                }
+                Ok(())
+            },
+        );
+        assert!(
+            obsolete
+                .failure
+                .unwrap()
+                .to_string()
+                .contains("changed on disk")
+        );
+        let live = fs::read_to_string(&native).unwrap();
+        assert!(live.contains("concurrent-edit") && live.contains("first"));
+    }
+    interrupted_update("second");
+    assert!(
+        fs::read_to_string(&native)
+            .unwrap()
+            .contains("concurrent-edit")
+    );
+    {
+        let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+        assert_eq!(retry.files[0].actions[0].kind, ActionKind::Recover);
+        assert!(retry.files[0].replacement.is_none());
+        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        assert!(
+            apply_locked(&ws.project, &[], &retry, Approval::None, &lock)
+                .failure
+                .is_none()
+        );
+        assert!(!plan(&ws.project, &registry, &manifest, &catalog, &[]).has_changes());
+    }
+
+    interrupted_update("third");
+    let contents = fs::read(&native).unwrap();
+    let mut document = NativeConfig::parse(Target::Codex, Some(&contents)).unwrap();
+    document.remove("example");
+    let edited = document.to_bytes().unwrap();
+    fs::write(&native, &edited).unwrap();
+    let conflict = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    assert!(
+        conflict
+            .blockers
+            .iter()
+            .any(|blocker| blocker.contains("conflicted interrupted write"))
+    );
+    relinquish(
+        &ws.project,
+        &[],
+        Target::Codex,
+        "example",
+        Approval::Confirmed,
+    )
+    .unwrap();
+    assert_eq!(fs::read(&native).unwrap(), edited);
+    manifest.mcp.servers.disabled.push("example".into());
+    {
+        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+        assert!(retry.blockers.is_empty());
+        assert!(
+            apply_locked(&ws.project, &[], &retry, Approval::None, &lock)
+                .failure
+                .is_none()
+        );
+    }
+    let state = State::load(&ws.project, &[]).unwrap();
+    assert!(state.owned.is_empty() && state.pending.is_empty());
+    assert_eq!(fs::read(&native).unwrap(), edited);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
+    use std::process::Command;
+
+    let ws = common::TestWorkspace::new();
+    let config_home = ws.home.join(".config");
+    let registry = config_home.join("skills-companion/mcp.toml");
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::write(
+        &registry,
+        "version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
+    )
+    .unwrap();
+    let catalog = Catalog {
+        agents: ws.default_agents(),
+        skills: vec![ws.add_central_skill("skill-a", "# Skill", &[])],
+        ..Catalog::default()
+    };
+    ws.write_catalog_cli(&catalog);
+    let mut manifest = Manifest::default();
+    manifest.mcp.servers.enabled.push("example".into());
+    manifest.save(&ws.project, &[]).unwrap();
+    let intent = MutationIntent::Combined {
+        skills: Box::new(MutationIntent::EnableSkills(vec!["skill-a".into()])),
+        registry_path: registry,
+    };
+    let preview = plan_mutation_with_protected(&ws.project, &catalog, &intent, &[]).unwrap();
+    let project = ws.project.clone();
+    let home = ws.home.clone();
+    let fixture = ws.cli_script.clone();
+    let invoke_mcp_only = move || {
+        Command::new(common::bin())
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &config_home)
+            .arg("--project")
+            .arg(&project)
+            .arg("--skills-manager-cli")
+            .arg(&fixture)
+            .args(["mcp", "sync"])
+            .output()
+            .unwrap()
+    };
+    let mut hook = FaultHook::AfterLockedRePreflight(Some(Box::new(move || {
+        let loser = invoke_mcp_only();
+        assert!(!loser.status.success());
+        assert!(String::from_utf8_lossy(&loser.stderr).contains("held by another"));
+        Ok(())
+    })));
+    let committed =
+        commit_mutation_with_hook(&ws.project, &catalog, &preview, None, false, &[], &mut hook)
+            .unwrap();
+    let CommitOutcome::Applied(summary) = committed else {
+        panic!("unexpected result: {committed:?}");
+    };
+    assert!(summary.manifest_written);
+    assert_eq!(summary.copied_or_updated, ["skill-a"]);
+    assert_eq!(summary.mcp_actions.len(), 2);
+
+    let retry = plan_mutation_with_protected(&ws.project, &catalog, &intent, &[]).unwrap();
+    assert!(retry.skill_ops.is_empty());
+    assert!(!retry.mcp.unwrap().has_changes());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() {
+    let ws = common::TestWorkspace::new();
+    let registry = ws.home.join("registry.toml");
+    fs::write(
+        &registry,
+        "version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
+    )
+    .unwrap();
+    let catalog = Catalog {
+        agents: ws.default_agents(),
+        skills: vec![ws.add_central_skill("skill-a", "# Skill", &[])],
+        ..Catalog::default()
+    };
+    let mut manifest = Manifest::default();
+    manifest.mcp.servers.enabled.push("example".into());
+    manifest.save(&ws.project, &[]).unwrap();
+    let intent = MutationIntent::Combined {
+        skills: Box::new(MutationIntent::EnableSkills(vec!["skill-a".into()])),
+        registry_path: registry,
+    };
+    let preview = plan_mutation_with_protected(&ws.project, &catalog, &intent, &[]).unwrap();
+    let result = commit_mutation_with_hook(
+        &ws.project,
+        &catalog,
+        &preview,
+        None,
+        false,
+        &[],
+        &mut FaultHook::FailAfterNthSkill(1),
+    )
+    .unwrap();
+    let CommitOutcome::Partial {
+        summary, pending, ..
+    } = result
+    else {
+        panic!("unexpected result: {result:?}");
+    };
+    assert!(summary.manifest_written);
+    assert_eq!(summary.copied_or_updated, ["skill-a"]);
+    assert!(summary.mcp_actions.is_empty());
+    assert!(
+        pending
+            .iter()
+            .any(|action| action.contains(".codex/config.toml"))
+    );
+    assert!(pending.iter().any(|action| action.contains(".mcp.json")));
+    assert!(ws.project.join(".agents/skills/skill-a/SKILL.md").is_file());
+    assert!(!ws.project.join(".codex/config.toml").exists());
+
+    let retry = plan_mutation_with_protected(&ws.project, &catalog, &intent, &[]).unwrap();
+    assert!(retry.skill_ops.is_empty());
+    let result = commit_mutation_with_hook(
+        &ws.project,
+        &catalog,
+        &retry,
+        None,
+        false,
+        &[],
+        &mut FaultHook::None,
+    )
+    .unwrap();
+    assert!(matches!(result, CommitOutcome::Applied(summary) if summary.mcp_actions.len() == 2));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrictions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use skills_companion::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
+    use skills_companion::mcp::journal::{STATE_PATH, State};
+    use skills_companion::mcp::paths::Target;
+    use skills_companion::mcp::plan::plan;
+
+    let ws = common::TestWorkspace::new();
+    let registry = ws.home.join("registry.toml");
+    fs::write(
+        &registry,
+        "version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
+    )
+    .unwrap();
+    let catalog = Catalog {
+        agents: ws
+            .default_agents()
+            .into_iter()
+            .filter(|agent| agent.key == "codex")
+            .collect(),
+        ..Catalog::default()
+    };
+    let mut manifest = Manifest::default();
+    manifest.mcp.servers.enabled.push("example".into());
+    let native = ws.project.join(Target::Codex.relative_path());
+    fs::create_dir(native.parent().unwrap()).unwrap();
+    let literal = "fixture-credential-owned-by-the-user";
+    let user_config = format!(
+        "# Retain the user entry\n[mcp_servers.user]\nurl = 'https://user.example/mcp'\nhttp_headers = {{ Authorization = '{literal}' }}\n"
+    );
+    fs::write(&native, &user_config).unwrap();
+    fs::set_permissions(&native, fs::Permissions::from_mode(0o400)).unwrap();
+
+    let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+    let first = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    assert!(!format!("{first:?}").contains(literal));
+    let result = apply_locked_with_hook(
+        &ws.project,
+        &[],
+        &first,
+        Approval::None,
+        &lock,
+        |point, _| {
+            if point == FaultPoint::BeforeRename {
+                Err(AppError::FaultInjected("before native rename".into()))
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert!(result.failure.is_some());
+    let state = State::load(&ws.project, &[]).unwrap();
+    let stage = native.with_file_name(
+        &state.pending[&Target::Codex]
+            .staging
+            .as_ref()
+            .unwrap()
+            .filename,
+    );
+    assert!(
+        fs::read_to_string(&stage)
+            .unwrap()
+            .starts_with(&user_config)
+    );
+    assert_eq!(
+        fs::metadata(&stage).unwrap().permissions().mode() & 0o777,
+        0o400
+    );
+    assert_eq!(fs::read_to_string(&native).unwrap(), user_config);
+    assert!(
+        !fs::read_to_string(ws.project.join(STATE_PATH))
+            .unwrap()
+            .contains(literal)
+    );
+
+    let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    let result = apply_locked(&ws.project, &[], &retry, Approval::None, &lock);
+    assert!(result.failure.is_none(), "{:?}", result.failure);
+    assert!(!stage.exists());
+    assert!(
+        fs::read_to_string(&native)
+            .unwrap()
+            .starts_with(&user_config)
+    );
+    assert_eq!(
+        fs::metadata(&native).unwrap().permissions().mode() & 0o777,
+        0o400
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
+    use std::process::Command;
+
+    use skills_companion::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
+    use skills_companion::mcp::journal::{STATE_PATH, State};
+    use skills_companion::mcp::paths::Target;
+    use skills_companion::mcp::plan::plan;
+
+    let ws = common::TestWorkspace::new();
+    let settings = ws.home.join(".config");
+    let registry = settings.join("skills-companion/mcp.toml");
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::write(
+        &registry,
+        "version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
+    )
+    .unwrap();
+    let catalog = Catalog {
+        agents: ws
+            .default_agents()
+            .into_iter()
+            .filter(|agent| agent.key == "codex")
+            .collect(),
+        skills: vec![ws.add_central_skill("skill-a", "# Skill", &[])],
+        ..Catalog::default()
+    };
+    ws.write_catalog_cli(&catalog);
+    let run = |args: &[&str]| {
+        let result = Command::new(common::bin())
+            .env("HOME", &ws.home)
+            .env("XDG_CONFIG_HOME", &settings)
+            .arg("--project")
+            .arg(&ws.project)
+            .arg("--skills-manager-cli")
+            .arg(&ws.cli_script)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    run(&["enable", "skill-a"]);
+    run(&["mcp", "enable", "example"]);
+    let manifest = Manifest::load(&ws.project).unwrap();
+    let preview = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    {
+        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let interrupted = apply_locked_with_hook(
+            &ws.project,
+            &[],
+            &preview,
+            Approval::None,
+            &lock,
+            |point, _| {
+                if point == FaultPoint::AfterRename {
+                    Err(AppError::FaultInjected("after rename".into()))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(interrupted.failure.is_some());
+    }
+    assert!(!State::load(&ws.project, &[]).unwrap().pending.is_empty());
+    let preserved = [
+        STATE_PATH,
+        Target::Codex.relative_path(),
+        ".skills-companion.toml",
+    ]
+    .map(|path| {
+        let path = ws.project.join(path);
+        let bytes = fs::read(&path).unwrap();
+        (path, bytes)
+    });
+    let link = ws.project.join(".codex/skills/skill-a");
+    fs::remove_file(&link).unwrap();
+    fs::write(&registry, "malformed registry").unwrap();
+    assert!(run(&["sync", "--skills-only", "--dry-run"]).contains("Create symlink"));
+    assert!(!link.exists());
+    run(&["sync", "--skills-only"]);
+    assert!(link.is_symlink());
+    for (path, bytes) in preserved {
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+}

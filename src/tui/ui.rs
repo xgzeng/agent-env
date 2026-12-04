@@ -62,15 +62,30 @@ pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
     match &app.modal {
         ModalState::None => {}
         ModalState::Confirm {
+            plan,
             blockers,
             revised,
             after_save,
             ..
         } => {
-            render_confirm_modal(frame, blockers, *revised, *after_save);
+            render_confirm_modal(
+                frame,
+                plan,
+                blockers,
+                *revised,
+                *after_save,
+                app.preview_scroll,
+            );
         }
         ModalState::HardError { title, blockers } => {
             render_hard_error_modal(frame, title, blockers);
+        }
+        ModalState::Partial {
+            summary,
+            pending,
+            error,
+        } => {
+            render_partial_modal(frame, summary, pending, error, app.preview_scroll);
         }
         ModalState::Help => {
             render_help_modal(frame);
@@ -208,6 +223,7 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
     frame.render_widget(search_bar, chunks[0]);
 
     let mut max_name_width: usize = "Name".len();
+    let mcp_selection = app.mcp_selection();
     let rows: Vec<Row<'_>> = app
         .filtered_items
         .iter()
@@ -265,6 +281,68 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                     Cell::from(""),
                     Cell::from("Skills not covered by any preset")
                         .style(Style::default().fg(Color::DarkGray)),
+                ])
+            }
+            ListItem::McpPreset { id } => {
+                let preset = app.mcp_registry.presets.get(id);
+                let label = format!(
+                    "[MCP preset] {}",
+                    preset
+                        .and_then(|preset| preset.name.as_deref())
+                        .unwrap_or(id)
+                );
+                max_name_width = max_name_width.max(label.chars().count());
+                let enabled = app.manifest.mcp.presets.enabled.contains(id);
+                let members = preset
+                    .map(|preset| {
+                        format!(
+                            "{}/{} members",
+                            preset
+                                .members
+                                .intersection(&mcp_selection.enabled_servers)
+                                .count(),
+                            preset.members.len()
+                        )
+                    })
+                    .unwrap_or_default();
+                Row::new(vec![
+                    Cell::from(label).style(Style::default().fg(Color::Magenta)),
+                    Cell::from(if enabled { "●" } else { "○" }),
+                    Cell::from(if preset.is_none() { "Missing" } else { "" }),
+                    Cell::from("—"),
+                    Cell::from(members),
+                ])
+            }
+            ListItem::McpServer { id, preset } => {
+                let server = app.mcp_registry.servers.get(id);
+                let label = format!(
+                    "{}[MCP server] {}",
+                    if preset.is_some() { "  |- " } else { "" },
+                    server
+                        .and_then(|server| server.name.as_deref())
+                        .unwrap_or(id)
+                );
+                max_name_width = max_name_width.max(label.chars().count());
+                let enabled = mcp_selection.enabled_servers.contains(id);
+                let status = if server.is_none() {
+                    "Missing"
+                } else if app.manifest.mcp.servers.disabled.contains(id) {
+                    "Override"
+                } else if app
+                    .mcp_plan
+                    .as_ref()
+                    .is_some_and(|plan| plan.is_drifted(id))
+                {
+                    "Pending"
+                } else {
+                    ""
+                };
+                Row::new(vec![
+                    Cell::from(label),
+                    Cell::from(if enabled { "●" } else { "○" }),
+                    Cell::from(status),
+                    Cell::from("—"),
+                    Cell::from(id.as_str()),
                 ])
             }
             ListItem::Skill { name, .. } => {
@@ -421,6 +499,43 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                 }
             }
             ListItem::VirtualGroup { .. } => {}
+            ListItem::McpPreset { id } => {
+                lines.push(Line::from(format!("MCP preset: {id}")));
+                if let Some(preset) = app.mcp_registry.presets.get(id) {
+                    let selected = app.mcp_selection();
+                    for member in &preset.members {
+                        lines.push(Line::from(format!(
+                            "  - {member}: {}",
+                            if selected.enabled_servers.contains(member) {
+                                "enabled"
+                            } else {
+                                "disabled"
+                            }
+                        )));
+                    }
+                }
+            }
+            ListItem::McpServer { id, .. } => {
+                lines.push(Line::from(format!("MCP server: {id}")));
+                for file in app.mcp_plan.iter().flat_map(|plan| &plan.files) {
+                    if let Some(status) = file.statuses.get(id) {
+                        lines.push(Line::from(format!(
+                            "{} for {} at {}",
+                            status.label(),
+                            file.target.agent_key(),
+                            file.target.relative_path()
+                        )));
+                    }
+                    for action in file.actions.iter().filter(|action| &action.server == id) {
+                        lines.push(Line::from(format!(
+                            "{} for {} at {}",
+                            action.kind,
+                            file.target.agent_key(),
+                            file.target.relative_path()
+                        )));
+                    }
+                }
+            }
             ListItem::Skill { name, .. } => {
                 let skill = &app.state.skills[name];
                 lines.push(Line::from(Span::styled(
@@ -534,6 +649,14 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
     if app.focus == Focus::AgentsStrip {
         if let Some(agent) = app.state.agents.get(app.agent_cursor) {
             let subject = format!("{} ({})", agent.info.display_name, agent.info.key);
+            if agent.target_dir.is_empty() || agent.target_dir == ".agents/skills" {
+                return SelectedStatusLine {
+                    subject,
+                    status_label: if agent.project_disabled { "MCP disabled" } else { "MCP active" },
+                    status_color: if agent.project_disabled { Color::DarkGray } else { Color::Green },
+                    detail: "Space stages MCP targeting. Canonical skills stay available in .agents/skills/.".into(),
+                };
+            }
             if !agent.project_disabled {
                 let detail = if !agent.shared_active_peers.is_empty() {
                     format!(
@@ -601,6 +724,24 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
     };
 
     match item {
+        ListItem::McpPreset { id } | ListItem::McpServer { id, .. } => {
+            let preset = matches!(item, ListItem::McpPreset { .. });
+            let enabled = if preset {
+                app.manifest.mcp.presets.enabled.contains(id)
+            } else {
+                app.mcp_selection().enabled_servers.contains(id)
+            };
+            SelectedStatusLine {
+                subject: format!("MCP {} {id}", if preset { "preset" } else { "server" }),
+                status_label: if enabled { "Selected" } else { "Disabled" },
+                status_color: if enabled {
+                    Color::Green
+                } else {
+                    Color::DarkGray
+                },
+                detail: "Space stages the selection. Save reviews pending MCP actions.".into(),
+            }
+        }
         ListItem::Preset { name, missing } => {
             let subject = format!("Preset {name}");
             if *missing {
@@ -1001,9 +1142,11 @@ fn render_quit_modal(frame: &mut Frame<'_>, selected: QuitChoice) {
 
 fn render_confirm_modal(
     frame: &mut Frame<'_>,
+    plan: &crate::engine::PlannedMutation,
     blockers: &[crate::error::ConfirmableBlocker],
     revised: bool,
     after_save: AfterSave,
+    scroll: u16,
 ) {
     let area = centered_rect(76, 60, frame.area());
     frame.render_widget(Clear, area);
@@ -1018,6 +1161,19 @@ fn render_confirm_modal(
     for b in blockers {
         lines.push(Line::from(format!("• {b}")));
     }
+    if let Some(mcp) = &plan.mcp {
+        for file in &mcp.files {
+            for action in &file.actions {
+                lines.push(Line::from(format!(
+                    "• {} MCP server '{}' for {} at {}",
+                    action.kind,
+                    action.server,
+                    file.target.agent_key(),
+                    file.target.relative_path()
+                )));
+            }
+        }
+    }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         match after_save {
@@ -1026,14 +1182,27 @@ fn render_confirm_modal(
         },
         Style::default().fg(Color::Yellow),
     )));
+    let title = if plan
+        .mcp
+        .as_ref()
+        .is_some_and(crate::mcp::plan::Plan::has_changes)
+    {
+        " Review Pending Actions "
+    } else {
+        " Confirm Destructive/Overwriting Action "
+    };
     let modal = Paragraph::new(lines)
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Confirm Destructive/Overwriting Action ")
+                .title(title)
                 .border_style(Style::default().fg(Color::Yellow)),
         )
         .wrap(Wrap { trim: false });
+    let max_scroll = modal
+        .line_count(area.width)
+        .saturating_sub(usize::from(area.height));
+    let modal = modal.scroll((scroll.min(max_scroll.min(u16::MAX as usize) as u16), 0));
     frame.render_widget(modal, area);
 }
 
@@ -1061,6 +1230,51 @@ fn render_hard_error_modal(
         )
         .wrap(Wrap { trim: false });
     frame.render_widget(modal, area);
+}
+
+fn render_partial_modal(
+    frame: &mut Frame<'_>,
+    summary: &crate::engine::ExecutionSummary,
+    pending: &[String],
+    error: &str,
+    scroll: u16,
+) {
+    let area = centered_rect(76, 60, frame.area());
+    frame.render_widget(Clear, area);
+    let mut lines = vec![
+        Line::from(error.to_owned()),
+        Line::from(format!("Manifest saved: {}", summary.manifest_written)),
+    ];
+    let completed = crate::cli::render::format_summary(summary, None);
+    lines.extend(
+        completed
+            .lines()
+            .filter(|line| *line != "Already in sync (no changes).")
+            .map(|line| Line::from(line.to_owned())),
+    );
+    lines.push(Line::from("Pending actions:"));
+    lines.extend(
+        pending
+            .iter()
+            .map(|action| Line::from(format!("• {action}"))),
+    );
+    lines.push(Line::from(
+        "[↑ / ↓] Scroll    [Enter / Esc] Return to draft",
+    ));
+    let modal = Paragraph::new(lines)
+        .block(
+            Block::bordered()
+                .title(" Apply Interrupted ")
+                .border_style(Style::default().fg(Color::Yellow)),
+        )
+        .wrap(Wrap { trim: false });
+    let max_scroll = modal
+        .line_count(area.width)
+        .saturating_sub(usize::from(area.height));
+    frame.render_widget(
+        modal.scroll((scroll.min(max_scroll.min(u16::MAX as usize) as u16), 0)),
+        area,
+    );
 }
 
 fn render_help_modal(frame: &mut Frame<'_>) {

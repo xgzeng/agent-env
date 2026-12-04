@@ -105,6 +105,13 @@ pub enum ListItem {
         name: String,
         preset: Option<String>,
     },
+    McpPreset {
+        id: String,
+    },
+    McpServer {
+        id: String,
+        preset: Option<String>,
+    },
 }
 
 impl ListItem {
@@ -126,6 +133,11 @@ pub enum ModalState {
     HardError {
         title: String,
         blockers: Vec<HardBlocker>,
+    },
+    Partial {
+        summary: Box<crate::engine::ExecutionSummary>,
+        pending: Vec<String>,
+        error: String,
     },
     Help,
     QuitUnsaved {
@@ -179,6 +191,9 @@ pub struct AppState {
     pub should_quit: bool,
     pending: Vec<MutationIntent>,
     saved_state: Option<ProjectState>,
+    pub(super) registry_path: Option<PathBuf>,
+    pub(super) mcp_registry: crate::mcp::registry::Registry,
+    pub(super) mcp_plan: Option<crate::mcp::plan::Plan>,
     matcher: Matcher,
 }
 
@@ -193,7 +208,9 @@ impl AppState {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
         let protected = catalog.protected_paths(home.as_deref());
-        Self::new_with_protected(project_root, catalog, cli_override, protected)
+        let mut app = Self::new_with_protected(project_root, catalog, cli_override, protected)?;
+        app.set_mcp_registry_path(crate::mcp::commands::registry_path()?);
+        Ok(app)
     }
 
     /// Initializes TUI state with explicit `protected_paths` (for deterministic tests).
@@ -230,6 +247,9 @@ impl AppState {
             should_quit: false,
             pending: Vec::new(),
             saved_state: None,
+            registry_path: None,
+            mcp_registry: Default::default(),
+            mcp_plan: None,
             matcher: Matcher::new(MatcherConfig::DEFAULT),
         };
         app.rebuild_filtered_items();
@@ -238,6 +258,7 @@ impl AppState {
 
     /// Re-evaluates manifest, ledger, and filesystem state without spawning Skills Manager CLI.
     pub fn refresh_local(&mut self) -> Result<(), AppError> {
+        self.refresh_mcp_catalog();
         if self.has_pending_changes() {
             let plan = self.plan_draft(MutationIntent::Batch(self.pending.clone()))?;
             self.saved_state = Some(plan.initial_state);
@@ -263,7 +284,50 @@ impl AppState {
             self.agent_cursor = self.state.agents.len() - 1;
         }
         self.cached_skill_doc = None;
+        self.refresh_mcp_plan();
         self.rebuild_filtered_items();
+    }
+
+    pub(super) fn set_mcp_registry_path(&mut self, path: PathBuf) {
+        self.registry_path = Some(path);
+        self.refresh_mcp_catalog();
+        self.refresh_mcp_plan();
+        self.rebuild_filtered_items();
+    }
+
+    fn refresh_mcp_catalog(&mut self) {
+        if let Some(path) = &self.registry_path {
+            match crate::mcp::registry::load(path) {
+                Ok(registry) => self.mcp_registry = registry.unwrap_or_default(),
+                Err(error) => {
+                    self.mcp_registry = Default::default();
+                    self.toast = Some(error.to_string());
+                }
+            }
+        }
+    }
+
+    fn refresh_mcp_plan(&mut self) {
+        self.mcp_plan = self.registry_path.as_deref().map(|path| {
+            crate::mcp::plan::plan(
+                &self.project_root,
+                path,
+                &self.manifest,
+                &self.catalog,
+                &self.protected_paths,
+            )
+        });
+    }
+
+    pub(super) fn mcp_selection(&self) -> crate::mcp::McpSelection {
+        let presets = self
+            .mcp_registry
+            .presets
+            .iter()
+            .map(|(id, preset)| (id.clone(), preset.members.clone()))
+            .collect();
+        let servers = self.mcp_registry.servers.keys().cloned().collect();
+        crate::mcp::resolve_selection(&self.manifest.mcp, &presets, &servers)
     }
 
     /// Refreshes catalog sequentially from `skills-manager-cli` and re-evaluates local state.
@@ -274,9 +338,8 @@ impl AppState {
             .map(PathBuf::from);
         self.protected_paths = catalog.protected_paths(home.as_deref());
         self.catalog = catalog;
-        self.refresh_local()?;
         self.toast = Some("Refreshed catalog and project state".to_string());
-        Ok(())
+        self.refresh_local()
     }
 
     /// Recomputes `filtered_items` using `status_filter`, `facet_filter`, and `nucleo-matcher`.
@@ -433,6 +496,96 @@ impl AppState {
             }
         }
 
+        if self.facet_filter == FacetFilter::None {
+            let mcp = self.mcp_selection();
+            let row_matches =
+                |id: &str, label: &str, matcher: &mut Matcher, scratch: &mut Vec<char>| {
+                    pattern.as_ref().is_none_or(|pattern| {
+                        pattern
+                            .score(Utf32Str::new(&format!("{id} {label}"), scratch), matcher)
+                            .is_some()
+                    })
+                };
+            let mut unmatched_servers: BTreeSet<_> = self
+                .mcp_registry
+                .servers
+                .iter()
+                .filter(|(id, server)| {
+                    let visible = match self.status_filter {
+                        StatusFilter::All => true,
+                        StatusFilter::ProjectEnabled => mcp.enabled_servers.contains(*id),
+                        StatusFilter::Available => !mcp.enabled_servers.contains(*id),
+                        StatusFilter::DriftedOrNeedRepair => self
+                            .mcp_plan
+                            .as_ref()
+                            .is_some_and(|plan| plan.is_drifted(id)),
+                        StatusFilter::Global => false,
+                    };
+                    visible
+                        && row_matches(
+                            id,
+                            server.name.as_deref().unwrap_or(id),
+                            &mut self.matcher,
+                            &mut scratch,
+                        )
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            if matches!(
+                self.status_filter,
+                StatusFilter::All | StatusFilter::ProjectEnabled
+            ) {
+                unmatched_servers.extend(
+                    mcp.missing_servers
+                        .iter()
+                        .filter(|id| row_matches(id, id, &mut self.matcher, &mut scratch))
+                        .cloned(),
+                );
+            }
+            let mut grouped = BTreeSet::new();
+            for (id, preset) in &self.mcp_registry.presets {
+                let matching: Vec<_> = preset.members.intersection(&unmatched_servers).collect();
+                let show_header = match self.status_filter {
+                    StatusFilter::All => true,
+                    StatusFilter::ProjectEnabled => self.manifest.mcp.presets.enabled.contains(id),
+                    StatusFilter::Available => !self.manifest.mcp.presets.enabled.contains(id),
+                    _ => false,
+                };
+                if !matching.is_empty()
+                    || (show_header
+                        && row_matches(
+                            id,
+                            preset.name.as_deref().unwrap_or(id),
+                            &mut self.matcher,
+                            &mut scratch,
+                        ))
+                {
+                    items.push(ListItem::McpPreset { id: id.clone() });
+                    for id_member in matching {
+                        items.push(ListItem::McpServer {
+                            id: id_member.clone(),
+                            preset: Some(id.clone()),
+                        });
+                        grouped.insert(id_member.clone());
+                    }
+                }
+            }
+            for id in mcp.missing_presets {
+                if matches!(
+                    self.status_filter,
+                    StatusFilter::All | StatusFilter::ProjectEnabled
+                ) && row_matches(&id, &id, &mut self.matcher, &mut scratch)
+                {
+                    items.push(ListItem::McpPreset { id });
+                }
+            }
+            for id in unmatched_servers.difference(&grouped) {
+                items.push(ListItem::McpServer {
+                    id: id.clone(),
+                    preset: None,
+                });
+            }
+        }
         self.filtered_items = items;
         if let Some(prev) = prev_selected
             && prev.is_selectable()
@@ -611,6 +764,14 @@ impl AppState {
     }
 
     fn plan_draft(&self, intent: MutationIntent) -> Result<PlannedMutation, AppError> {
+        let intent = if let Some(path) = &self.registry_path {
+            MutationIntent::Combined {
+                skills: Box::new(intent),
+                registry_path: path.clone(),
+            }
+        } else {
+            intent
+        };
         plan_mutation_with_protected(
             &self.project_root,
             &self.catalog,
@@ -683,7 +844,7 @@ impl AppState {
     }
 
     fn save_draft(&mut self, after_save: AfterSave) {
-        if !self.has_pending_changes() {
+        if !self.has_pending_changes() && self.registry_path.is_none() {
             self.toast = Some("No unsaved changes".to_string());
             return;
         }
@@ -703,7 +864,22 @@ impl AppState {
             return;
         }
 
-        if !plan.confirmable_blockers.is_empty() {
+        if !self.has_pending_changes()
+            && !plan
+                .mcp
+                .as_ref()
+                .is_some_and(crate::mcp::plan::Plan::has_changes)
+        {
+            self.toast = Some("No unsaved changes".to_string());
+            return;
+        }
+        if !plan.confirmable_blockers.is_empty()
+            || plan
+                .mcp
+                .as_ref()
+                .is_some_and(crate::mcp::plan::Plan::has_changes)
+        {
+            self.preview_scroll = 0;
             let blockers = plan.confirmable_blockers.clone();
             self.modal = ModalState::Confirm {
                 plan: Box::new(plan),
@@ -775,7 +951,12 @@ impl AppState {
                     + summary.adopted.len()
                     + summary.repaired_links.len()
                     + summary.removed.len();
-                let msg = if count > 0 && summary.gitignore_updated {
+                let msg = if !summary.mcp_actions.is_empty() {
+                    format!(
+                        "Applied {} MCP action(s) and reconciled {count} skill(s)",
+                        summary.mcp_actions.len()
+                    )
+                } else if count > 0 && summary.gitignore_updated {
                     format!("Applied changes to {count} skill(s) and updated .gitignore")
                 } else if count > 0 {
                     format!("Applied changes to {count} skill(s)")
@@ -807,6 +988,7 @@ impl AppState {
                 blockers: new_blockers,
                 revised,
             }) => {
+                self.preview_scroll = 0;
                 self.modal = ModalState::Confirm {
                     plan: new_plan,
                     blockers: new_blockers,
@@ -823,6 +1005,23 @@ impl AppState {
             Err(e) => {
                 self.toast = Some(format!("Commit failed: {e}"));
                 let _ = self.refresh_local();
+            }
+            Ok(CommitOutcome::Partial {
+                summary,
+                pending,
+                error,
+            }) => {
+                if summary.manifest_written {
+                    self.pending.clear();
+                    self.pending.push(MutationIntent::Sync { update: false });
+                }
+                let _ = self.refresh_local();
+                self.preview_scroll = 0;
+                self.modal = ModalState::Partial {
+                    summary: Box::new(summary),
+                    pending,
+                    error,
+                };
             }
         }
     }

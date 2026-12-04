@@ -207,14 +207,33 @@ pub fn preflight_skills_manager(home: &Path, cli_path: &Path) -> Result<(), AppE
 
 /// Loads the Skills Manager catalog using `$HOME` from the process environment.
 pub fn load_catalog(cli_override: Option<&Path>) -> Result<Catalog, AppError> {
-    let home = env::var_os("HOME")
+    load_catalog_with_home(&catalog_home()?, cli_override)
+}
+
+/// Loads only agent eligibility for MCP commands that skip skill reconciliation.
+///
+/// # Errors
+///
+/// Reports Skills Manager preflight failures and invalid agent discovery output.
+pub fn load_agents_catalog(cli_override: Option<&Path>) -> Result<Catalog, AppError> {
+    let home = catalog_home()?;
+    let cli_path = resolve_cli_path(cli_override, &home);
+    preflight_skills_manager(&home, &cli_path)?;
+    let agents = run_cli_json(&home, &cli_path, &["--json", "agents", "list"])?;
+    Ok(Catalog {
+        agents,
+        ..Catalog::default()
+    })
+}
+
+fn catalog_home() -> Result<PathBuf, AppError> {
+    env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .ok_or_else(|| AppError::SkillsManagerPreflight {
             missing_path: PathBuf::from("$HOME/.skills-manager"),
             reason: "HOME environment variable is not set".to_string(),
-        })?;
-    load_catalog_with_home(&home, cli_override)
+        })
 }
 
 /// Runs pure read-only pre-flight checks and sequentially executes

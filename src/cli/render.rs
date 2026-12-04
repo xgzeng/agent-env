@@ -76,7 +76,7 @@ pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
             "  {mark} {} ({}) — {}{}\n",
             agent.info.display_name,
             agent.info.key,
-            agent.target_dir,
+            agent_destination(agent),
             note
         ));
     }
@@ -234,7 +234,11 @@ pub fn format_agents_list(state: &ProjectState) -> String {
         let note = agent_shared_note(agent);
         out.push_str(&format!(
             "- {} ({}) [{}]: {}{}\n",
-            agent.info.key, agent.info.display_name, status, agent.target_dir, note
+            agent.info.key,
+            agent.info.display_name,
+            status,
+            agent_destination(agent),
+            note
         ));
     }
     out
@@ -290,6 +294,13 @@ pub(super) fn format_sync_preview(plan: &PlannedMutation) -> String {
         }
     }
 
+    if let Some(mcp) = &plan.mcp {
+        lines.extend(mcp.files.iter().flat_map(|file| {
+            file.actions
+                .iter()
+                .map(|action| format!("  {}", format_mcp_action(file.target, action)))
+        }));
+    }
     match plan.gitignore_plan {
         GitignorePlan::None => {}
         GitignorePlan::Sync => {
@@ -345,6 +356,12 @@ pub fn format_summary(summary: &ExecutionSummary, state_after: Option<&ProjectSt
             summary.unlinked_dangling.join(", ")
         ));
     }
+    lines.extend(
+        summary
+            .mcp_actions
+            .iter()
+            .map(|(target, action)| format_mcp_action(*target, action)),
+    );
     if summary.gitignore_updated {
         lines.push("Updated managed block in .gitignore".to_string());
     }
@@ -372,6 +389,73 @@ pub fn format_summary(summary: &ExecutionSummary, state_after: Option<&ProjectSt
     format!("{}\n", lines.join("\n"))
 }
 
+pub(super) fn format_mcp_action(
+    target: crate::mcp::paths::Target,
+    action: &crate::mcp::plan::Action,
+) -> String {
+    format!(
+        "{} MCP server '{}' for {} at {}",
+        action.kind,
+        action.server,
+        target.agent_key(),
+        target.relative_path()
+    )
+}
+
+pub(super) fn format_mcp_plan(plan: &crate::mcp::plan::Plan) -> String {
+    use std::fmt::Write;
+
+    let mut output = String::new();
+    for file in &plan.files {
+        if file.pending && file.actions.is_empty() {
+            let _ = writeln!(
+                output,
+                "Recover MCP file at {}",
+                file.target.relative_path()
+            );
+        }
+        for action in &file.actions {
+            let _ = writeln!(output, "{}", format_mcp_action(file.target, action));
+        }
+    }
+    for warning in &plan.warnings {
+        let _ = writeln!(output, "Warning: {warning}");
+    }
+    for blocker in &plan.blockers {
+        let _ = writeln!(output, "Blocker: {blocker}");
+    }
+    for blocker in plan.confirmable_blockers() {
+        let _ = writeln!(output, "Confirmation required: {blocker}");
+    }
+    output
+}
+
+pub(super) fn format_mcp_status(plan: &crate::mcp::plan::Plan) -> String {
+    use std::fmt::Write;
+
+    let mut output = String::new();
+    if !plan.eligible_targets.is_empty() {
+        let keys: Vec<_> = plan
+            .eligible_targets
+            .iter()
+            .map(|target| target.agent_key())
+            .collect();
+        let _ = writeln!(output, "MCP project targets: {}", keys.join(", "));
+    }
+    for file in &plan.files {
+        for (id, status) in &file.statuses {
+            let _ = writeln!(
+                output,
+                "MCP server '{id}' for {} at {}: {}",
+                file.target.agent_key(),
+                file.target.relative_path(),
+                status.label()
+            );
+        }
+    }
+    output
+}
+
 /// Formats Class A hard blockers without ever mentioning `--force`.
 pub fn format_hard_blockers(blockers: &[HardBlocker]) -> String {
     let mut out = String::from("Aborted due to hard blocker(s) (cannot proceed):\n");
@@ -396,9 +480,25 @@ pub fn render_outcome(outcome: &CommitOutcome, state_after: Option<&ProjectState
     match outcome {
         CommitOutcome::Applied(summary) => Ok(format_summary(summary, state_after)),
         CommitOutcome::HardBlocked(blockers) => Err(format_hard_blockers(blockers)),
-        CommitOutcome::NeedsConfirmation { blockers, .. } => {
-            Err(format_confirmable_blockers(blockers))
+        CommitOutcome::NeedsConfirmation {
+            blockers, revised, ..
+        } => {
+            if *revised && blockers.is_empty() {
+                Err("The MCP plan changed during preflight. Preview and re-run the command.".into())
+            } else {
+                Err(format_confirmable_blockers(blockers))
+            }
         }
+        CommitOutcome::Partial {
+            summary,
+            pending,
+            error,
+        } => Err(format!(
+            "{error}\nManifest saved: {}\n{}Pending actions:\n{}",
+            summary.manifest_written,
+            format_summary(summary, state_after),
+            pending.join("\n")
+        )),
     }
 }
 
@@ -416,6 +516,14 @@ fn agent_shared_note(agent: &crate::engine::AgentState) -> String {
         )
     } else {
         String::new()
+    }
+}
+
+fn agent_destination(agent: &crate::engine::AgentState) -> &str {
+    if agent.target_dir.is_empty() || agent.target_dir == ".agents/skills" {
+        "MCP targeting only; canonical skills stay available"
+    } else {
+        &agent.target_dir
     }
 }
 

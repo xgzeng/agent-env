@@ -28,6 +28,7 @@ pub struct ExecutionSummary {
     pub repaired_links: Vec<String>,
     pub removed: Vec<String>,
     pub unlinked_dangling: Vec<String>,
+    pub mcp_actions: Vec<(crate::mcp::paths::Target, crate::mcp::plan::Action)>,
     pub gitignore_updated: bool,
     pub gitignore_removed: bool,
     pub warnings: Vec<String>,
@@ -43,6 +44,12 @@ pub enum CommitOutcome {
         blockers: Vec<ConfirmableBlocker>,
         revised: bool,
     },
+    /// At least one part of the transaction started before an error stopped apply.
+    Partial {
+        summary: ExecutionSummary,
+        pending: Vec<String>,
+        error: String,
+    },
 }
 
 /// Deterministic fault-injection hooks for concurrency and crash-recovery tests.
@@ -50,6 +57,7 @@ pub enum CommitOutcome {
 pub enum FaultHook {
     None,
     BeforeLockRePreflight(Option<Box<dyn FnOnce() -> Result<(), AppError>>>),
+    AfterLockedRePreflight(Option<Box<dyn FnOnce() -> Result<(), AppError>>>),
     FailManifestWrite,
     FailAfterNthSkill(usize),
     AbortBetweenSwapRenames(String),
@@ -159,6 +167,23 @@ pub fn commit_mutation_with_hook(
         return Ok(CommitOutcome::HardBlocked(refreshed_plan.hard_blockers));
     }
 
+    if plan
+        .mcp
+        .as_ref()
+        .map(|plan| (&plan.files, plan.state_snapshot))
+        != refreshed_plan
+            .mcp
+            .as_ref()
+            .map(|plan| (&plan.files, plan.state_snapshot))
+    {
+        let blockers = refreshed_plan.confirmable_blockers.clone();
+        return Ok(CommitOutcome::NeedsConfirmation {
+            plan: Box::new(refreshed_plan),
+            blockers,
+            revised: true,
+        });
+    }
+
     if !force && !refreshed_plan.confirmable_blockers.is_empty() {
         let current_set: HashSet<_> = refreshed_plan
             .confirmable_blockers
@@ -176,10 +201,17 @@ pub fn commit_mutation_with_hook(
         }
     }
 
-    let mut summary = ExecutionSummary {
-        warnings: refreshed_plan.warnings.clone(),
-        ..ExecutionSummary::default()
-    };
+    if let FaultHook::AfterLockedRePreflight(callback) = hook
+        && let Some(callback) = callback.take()
+    {
+        callback()?;
+    }
+
+    let mut progress = ApplyProgress::default();
+    progress
+        .summary
+        .warnings
+        .clone_from(&refreshed_plan.warnings);
 
     // Phase 3b: Write .skills-companion.toml atomically FIRST.
     if refreshed_plan.manifest_changed {
@@ -189,22 +221,118 @@ pub fn commit_mutation_with_hook(
         refreshed_plan
             .target_manifest
             .save(project_root, protected)?;
-        summary.manifest_written = true;
+        progress.summary.manifest_written = true;
+    }
+    let remaining = apply_deployments(
+        project_root,
+        protected,
+        &refreshed_plan,
+        &lock,
+        if force || confirmed.is_some() {
+            crate::mcp::exec::Approval::Confirmed
+        } else {
+            crate::mcp::exec::Approval::None
+        },
+        hook,
+        &mut progress,
+    );
+    match remaining {
+        Ok(()) => Ok(CommitOutcome::Applied(progress.summary)),
+        Err(error) if refreshed_plan.mcp.is_some() => {
+            let pending = progress.pending(&refreshed_plan);
+            Ok(CommitOutcome::Partial {
+                summary: progress.summary,
+                pending,
+                error: error.to_string(),
+            })
+        }
+        Err(AppError::HardBlocked(blocker)) if !progress.skill_cleanup_done => {
+            Ok(CommitOutcome::HardBlocked(vec![blocker]))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[derive(Default)]
+struct ApplyProgress {
+    summary: ExecutionSummary,
+    skill_cleanup_done: bool,
+    skills_done: usize,
+    mcp_done: bool,
+}
+
+impl ApplyProgress {
+    fn pending(&self, plan: &PlannedMutation) -> Vec<String> {
+        let mut pending = Vec::new();
+        if !self.skill_cleanup_done && plan.pending_cleanup_count > 0 {
+            pending.push("Recover pending skill cleanup".to_string());
+        }
+        pending.extend(
+            plan.skill_ops[self.skills_done..]
+                .iter()
+                .map(|op| format!("Reconcile skill '{}'", op.skill)),
+        );
+        if !self.mcp_done
+            && let Some(mcp) = &plan.mcp
+        {
+            for file in &mcp.files {
+                for action in &file.actions {
+                    if !self
+                        .summary
+                        .mcp_actions
+                        .iter()
+                        .any(|(target, done)| *target == file.target && done == action)
+                    {
+                        pending.push(format!(
+                            "{} '{}' at {}",
+                            action.kind,
+                            action.server,
+                            file.target.relative_path()
+                        ));
+                    }
+                }
+                if file.pending && file.actions.is_empty() {
+                    pending.push(format!(
+                        "Recover MCP file at {}",
+                        file.target.relative_path()
+                    ));
+                }
+            }
+        }
+        if plan.gitignore_plan != GitignorePlan::None {
+            pending.push("Reconcile the managed .gitignore block".to_string());
+        }
+        pending
+    }
+}
+
+fn apply_deployments(
+    project_root: &Path,
+    protected: &[PathBuf],
+    refreshed_plan: &PlannedMutation,
+    lock: &ProjectLock,
+    approval: crate::mcp::exec::Approval,
+    hook: &FaultHook,
+    progress: &mut ApplyProgress,
+) -> Result<(), AppError> {
+    if refreshed_plan
+        .mcp
+        .as_ref()
+        .is_some_and(crate::mcp::plan::Plan::has_changes)
+    {
+        crate::mcp::exec::sync_directory(project_root)?;
     }
 
     // Phase 3c: Recover any recorded pending_cleanup entries, then materialize disk state.
     let canonical_root = canonicalize_project_root(project_root)?;
     let mut ledger = StateLedger::load(project_root)?;
     if !ledger.pending_cleanup.is_empty() {
-        match cleanup_recorded_entries(project_root, &ledger.pending_cleanup, protected) {
-            Ok(()) => {
-                ledger.pending_cleanup.clear();
-                ledger.save(project_root, protected)?;
-            }
-            Err(AppError::HardBlocked(hb)) => return Ok(CommitOutcome::HardBlocked(vec![hb])),
-            Err(e) => return Err(e),
-        }
+        cleanup_recorded_entries(project_root, &ledger.pending_cleanup, protected)?;
+        ledger.pending_cleanup.clear();
+        ledger.save(project_root, protected)?;
     }
+    progress.skill_cleanup_done = true;
+    let summary = &mut progress.summary;
 
     for (idx, op) in refreshed_plan.skill_ops.iter().enumerate() {
         execute_skill_op(
@@ -213,9 +341,10 @@ pub fn commit_mutation_with_hook(
             protected,
             op,
             &mut ledger,
-            &mut summary,
+            summary,
             hook,
         )?;
+        progress.skills_done = idx + 1;
 
         if let FaultHook::FailAfterNthSkill(n) = hook
             && idx + 1 == *n
@@ -223,6 +352,27 @@ pub fn commit_mutation_with_hook(
             return Err(AppError::FaultInjected(format!("FailAfterNthSkill({n})")));
         }
     }
+
+    if let Some(mcp_plan) = &refreshed_plan.mcp {
+        if mcp_plan.has_changes() && refreshed_plan.gitignore_plan == GitignorePlan::Sync {
+            let entries = crate::git::mcp_ignore_entries(project_root, protected)?;
+            let result = sync_gitignore(project_root, &entries, protected)?;
+            summary.gitignore_updated |= result.changed;
+        }
+        let outcome =
+            crate::mcp::exec::apply_locked(project_root, protected, mcp_plan, approval, lock);
+        summary.mcp_actions = outcome.completed;
+        summary.warnings.extend(
+            outcome
+                .abandoned
+                .iter()
+                .map(|path| format!("unverified MCP staging file left at '{}'", path.display())),
+        );
+        if let Some(error) = outcome.failure {
+            return Err(error);
+        }
+    }
+    progress.mcp_done = true;
 
     // Managed .gitignore sync/removal.
     match refreshed_plan.gitignore_plan {
@@ -243,7 +393,7 @@ pub fn commit_mutation_with_hook(
                 meta_present,
             );
             let out = sync_gitignore(project_root, &entries, protected)?;
-            summary.gitignore_updated = out.changed;
+            summary.gitignore_updated |= out.changed;
             summary.gitignore_removed = out.removed_block;
             if !out.tracked_paths.is_empty() {
                 summary.warnings.push(format!(
@@ -254,8 +404,7 @@ pub fn commit_mutation_with_hook(
         }
     }
 
-    drop(lock);
-    Ok(CommitOutcome::Applied(summary))
+    Ok(())
 }
 
 fn execute_skill_op(
