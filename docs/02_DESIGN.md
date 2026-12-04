@@ -63,9 +63,15 @@ We evaluated four integration strategies against upstream `xingkongliang/skills-
 
 ### 1.5 TUI Status and Save Workflow
 
+The Catalog tab handles skill and MCP selections. The Settings tab provides
+project agent toggles, previews, and managed `.gitignore` controls. A single-row
+tab bar switches views. Both tabs share the same draft and save workflow.
+The renderer records tab and row positions from the current frame so mouse
+clicks use the visible layout and table scroll offset.
+
 The `Status` panel sits between the main pane and the two-row footer in both list and preview views. The renderer measures the styled paragraph at the width inside the border and allocates rows for the wrapped text. When space is limited, it preserves the main pane's eight-row minimum where possible and marks clipped status text with an ellipsis in the bottom border.
 
-The TUI keeps an ordered draft of requested settings and maintenance actions in memory. It compares the draft's effective skill set and desired symlinks with those of the saved manifest to label pending changes in the list, preview, and status panel. Drift counts and the drift filter use the saved manifest evaluated against the current filesystem. Save replays the actions against the current on-disk manifest, then plans reconciliation for the final state. One transaction runs the normal preflight, blocker confirmation, and lock-time recheck for the complete draft. The existing CLI commands still execute their single intent directly.
+The TUI keeps an ordered draft of requested settings and maintenance actions in memory. It compares the draft's effective skill set and desired symlinks with those of the saved manifest to label pending changes in the list, preview, and status panel. Drift labels and the drift filter use the saved manifest evaluated against the current filesystem. Save replays the actions against the current on-disk manifest, then plans reconciliation for the final state. One transaction runs the normal preflight, blocker confirmation, and lock-time recheck for the complete draft. The existing CLI commands still execute their single intent directly.
 
 The unsaved-changes quit dialog is centered and sized to its wrapped prompt and a single row of two actions. The dialog adds padding when space allows. Narrow terminals use shorter button labels. In a short viewport, the renderer uses the border rows for text when needed. The arrow keys cycle through the actions, starting with **Save & quit** highlighted, and `Enter` activates the highlight. `D` discards the draft and quits, and `Esc` closes the dialog. **Save & quit** uses the same save transaction and carries the quit request through any confirmation or re-confirmation. The TUI exits only after the transaction succeeds. Cancelling confirmation or encountering an error keeps the session and draft open.
 
@@ -380,7 +386,7 @@ When `<project-root>` is inside a Git worktree:
    - **`No Managed Skills`**: `effective_enabled` and `ledger.deployed` are both empty.
    - **`Ignored`**: Every existing managed skill path is ignored by Git and none are tracked in the index.
    - **`Tracked`**: Every existing managed skill path is tracked in the Git index.
-   - **`Untracked / Mixed`**: At least one managed skill path is untracked & unignored (or a mix of tracked and ignored/untracked paths exists) — surfaced with a `⚠` badge in TUI header and `agc status`.
+   - **`Untracked / Mixed`**: At least one managed skill path is untracked & unignored (or a mix of tracked and ignored/untracked paths exists) — shown in TUI Settings and `agc status`.
 
 ### 6.2 Marker-Fenced `.gitignore` Specification
 

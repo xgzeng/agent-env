@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crossterm::event::{self, Event};
+use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -23,11 +23,12 @@ use app::AppState;
 
 static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Restores terminal raw mode and alternate screen on drop or panic.
+/// Restores terminal raw mode, mouse capture, and alternate screen on drop or panic.
 pub fn restore_terminal_state() {
     if TERMINAL_ACTIVE.swap(false, Ordering::SeqCst) {
         let _ = disable_raw_mode();
         let mut stdout = io::stdout();
+        let _ = execute!(stdout, DisableMouseCapture);
         let _ = execute!(stdout, LeaveAlternateScreen);
     }
 }
@@ -42,12 +43,12 @@ impl TerminalGuard {
     pub fn enter() -> anyhow::Result<Self> {
         install_panic_hook();
         enable_raw_mode()?;
+        TERMINAL_ACTIVE.store(true, Ordering::SeqCst);
         let mut stdout = io::stdout();
-        if let Err(err) = execute!(stdout, EnterAlternateScreen) {
-            let _ = disable_raw_mode();
+        if let Err(err) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture) {
+            restore_terminal_state();
             return Err(err.into());
         }
-        TERMINAL_ACTIVE.store(true, Ordering::SeqCst);
 
         let backend = CrosstermBackend::new(stdout);
         match Terminal::new(backend) {
@@ -91,13 +92,27 @@ pub(crate) fn run_with_catalog_path(
     let mut app = AppState::new(project_root, catalog, cli_override)?;
     let mut guard = TerminalGuard::enter()?;
 
+    let mut targets = ui::MouseTargets::default();
+    let mut redraw = true;
     while !app.should_quit {
-        guard.terminal_mut().draw(|frame| ui::draw(frame, &app))?;
-        if event::poll(Duration::from_millis(200))?
-            && let Event::Key(key) = event::read()?
-        {
-            events::handle_key_event(&mut app, key);
+        if redraw {
+            guard.terminal_mut().draw(|frame| {
+                targets = ui::draw_with_mouse_targets(frame, &app);
+            })?;
         }
+        redraw = if event::poll(Duration::from_millis(200))? {
+            match event::read()? {
+                Event::Key(key) => {
+                    events::handle_key_event(&mut app, key);
+                    true
+                }
+                Event::Mouse(mouse) => events::handle_mouse_event(&mut app, &targets, mouse),
+                Event::Resize(_, _) => true,
+                _ => false,
+            }
+        } else {
+            false
+        };
     }
 
     Ok(())
@@ -109,7 +124,12 @@ mod tests {
     use std::path::Path;
     use std::time::Instant;
 
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::layout::Position;
     use tempfile::TempDir;
 
     use crate::config::Manifest;
@@ -118,14 +138,280 @@ mod tests {
     use crate::skills_manager::{AgentInfo, Catalog, PresetInfo, SkillInfo};
 
     use super::app::{
-        AfterSave, AppState, Focus, ListItem, ModalState, QuitChoice, StatusFilter, ViewMode,
+        AfterSave, AppState, ListItem, MainTab, ModalState, QuitChoice, StatusFilter, ViewMode,
     };
-    use super::events::handle_key_event;
-    use super::ui::render_to_test_buffer;
+    use super::events::{handle_key_event, handle_mouse_event};
+    use super::ui::{MouseTargets, draw_with_mouse_targets, render_to_test_buffer};
     use super::{TERMINAL_ACTIVE, restore_terminal_state};
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn assert_preset_status_count(app: &AppState, label: &str, count: &str) {
+        let buffer = render_to_test_buffer(app, 120, 30);
+        let label = format!("{label} ");
+        let row = buffer
+            .content()
+            .chunks(usize::from(buffer.area.width))
+            .map(|cells| cells.iter().map(|cell| cell.symbol()).collect::<String>())
+            .find(|row| {
+                row.strip_prefix('│').is_some_and(|value| {
+                    value
+                        .strip_prefix("▾ ")
+                        .or_else(|| value.strip_prefix("▸ "))
+                        .unwrap_or(value)
+                        .starts_with(&label)
+                })
+            })
+            .expect("preset row should be visible");
+        let (through_status, _) = row.split_once('—').expect("preset has a Global column");
+        assert!(through_status.trim_end().ends_with(count), "got: {row}");
+    }
+
+    #[test]
+    fn folds_presets_without_regrouping_their_hidden_members() {
+        let project = TempDir::new().unwrap();
+        let root = project.path();
+        let registry = root.join("mcp.toml");
+        fs::write(
+            &registry,
+            r#"version = 1
+[presets.Core]
+members = ["tool"]
+[presets.overlap]
+members = ["tool"]
+[servers.tool.connection]
+transport = "stdio"
+command = "fixture"
+"#,
+        )
+        .unwrap();
+        let catalog = build_large_catalog(&root.join("lib"), 1, 4);
+        let mut app = AppState::new_with_protected(root, catalog, None, vec![]).unwrap();
+        app.set_mcp_registry_path(registry);
+
+        handle_key_event(&mut app, key(KeyCode::Left));
+        assert!(
+            matches!(app.selected_item(), Some(ListItem::Preset { name, .. }) if name == "Core")
+        );
+        assert!(
+            !app.filtered_items
+                .iter()
+                .any(|item| matches!(item, ListItem::Skill { .. }))
+        );
+        assert_preset_status_count(&app, "Core", "0/4");
+        let mcp_rows = |app: &AppState| {
+            app.filtered_items
+                .iter()
+                .filter(|item| matches!(item, ListItem::McpServer { .. }))
+                .count()
+        };
+        assert_eq!(mcp_rows(&app), 2);
+
+        handle_key_event(&mut app, key(KeyCode::Down));
+        assert!(matches!(app.selected_item(), Some(ListItem::McpPreset { id }) if id == "Core"));
+        handle_key_event(&mut app, key(KeyCode::Left));
+        assert_eq!(mcp_rows(&app), 1);
+        handle_key_event(&mut app, key(KeyCode::Down));
+        handle_key_event(&mut app, key(KeyCode::Left));
+        assert_eq!(mcp_rows(&app), 0);
+        handle_key_event(&mut app, key(KeyCode::Right));
+        assert_eq!(mcp_rows(&app), 1);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let mut targets = MouseTargets::default();
+        terminal
+            .draw(|frame| targets = draw_with_mouse_targets(frame, &app))
+            .unwrap();
+        handle_mouse_event(
+            &mut app,
+            &targets,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: targets.main.x + 1,
+                row: targets.main.y + 5,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert!(
+            app.filtered_items
+                .iter()
+                .any(|item| matches!(item, ListItem::Skill { .. }))
+        );
+        assert_eq!(mcp_rows(&app), 1);
+        assert!(!app.has_pending_changes());
+    }
+
+    #[test]
+    fn filter_text_box_supports_click_focus_and_edits_at_the_caret() {
+        let project = TempDir::new().unwrap();
+        let catalog = build_large_catalog(&project.path().join("lib"), 1, 4);
+        let mut app = AppState::new_with_protected(project.path(), catalog, None, vec![]).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 22)).unwrap();
+        let mut targets = MouseTargets::default();
+        terminal
+            .draw(|frame| targets = draw_with_mouse_targets(frame, &app))
+            .unwrap();
+
+        handle_mouse_event(
+            &mut app,
+            &targets,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: targets.search_input.x + 1,
+                row: targets.search_input.y + 1,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert_eq!(app.search_cursor, Some(0));
+        for character in "skill-00é1".chars() {
+            handle_key_event(&mut app, key(KeyCode::Char(character)));
+        }
+        handle_key_event(&mut app, key(KeyCode::Left));
+        handle_key_event(&mut app, key(KeyCode::Backspace));
+        assert_eq!(app.search_query, "skill-001");
+        assert!(
+            app.filtered_items.iter().any(|item| {
+                matches!(item, ListItem::Skill { name, .. } if name == "skill-001")
+            })
+        );
+        handle_key_event(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.search_cursor, None);
+        assert_eq!(app.search_query, "skill-001");
+    }
+
+    #[test]
+    fn status_dropdown_supports_keyboard_cancel_and_mouse_selection() {
+        let project = TempDir::new().unwrap();
+        let catalog = build_large_catalog(&project.path().join("lib"), 1, 4);
+        let mut app = AppState::new_with_protected(project.path(), catalog, None, vec![]).unwrap();
+        handle_key_event(&mut app, key(KeyCode::Char('t')));
+        handle_key_event(&mut app, key(KeyCode::End));
+        assert!(matches!(
+            app.modal,
+            ModalState::StatusFilter {
+                highlighted: StatusFilter::Available
+            }
+        ));
+        handle_key_event(&mut app, key(KeyCode::Esc));
+        assert_eq!(app.status_filter, StatusFilter::All);
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 22)).unwrap();
+        let mut render = |app: &AppState| {
+            let mut targets = MouseTargets::default();
+            terminal
+                .draw(|frame| targets = draw_with_mouse_targets(frame, app))
+                .unwrap();
+            targets
+        };
+        let click = |column, row| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let targets = render(&app);
+        let button = targets.status_filter_button;
+        assert!(!button.is_empty());
+        handle_mouse_event(&mut app, &targets, click(button.x, button.y));
+        assert!(matches!(
+            app.modal,
+            ModalState::StatusFilter {
+                highlighted: StatusFilter::All
+            }
+        ));
+        let targets = render(&app);
+        let global = Position::new(button.x + 1, button.bottom() + 4);
+        assert_eq!(
+            targets.status_filter_options.row_at(global),
+            Some(StatusFilter::Global.index())
+        );
+        handle_mouse_event(&mut app, &targets, click(global.x, global.y));
+        assert_eq!(app.status_filter, StatusFilter::Global);
+        assert_eq!(app.modal, ModalState::None);
+        assert!(!app.has_pending_changes());
+    }
+
+    #[test]
+    fn mouse_switches_tabs_selects_visible_rows_and_scrolls() {
+        let project = TempDir::new().unwrap();
+        let catalog = build_large_catalog(&project.path().join("lib"), 4, 24);
+        let mut app = AppState::new_with_protected(project.path(), catalog, None, vec![]).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
+        let mut render = |app: &AppState| {
+            let mut targets = MouseTargets::default();
+            terminal
+                .draw(|frame| targets = draw_with_mouse_targets(frame, app))
+                .unwrap();
+            targets
+        };
+        let mouse = |kind, column, row| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let click = |column, row| mouse(MouseEventKind::Down(MouseButton::Left), column, row);
+
+        let targets = render(&app);
+        app.modal = ModalState::Help;
+        handle_mouse_event(
+            &mut app,
+            &targets,
+            click(targets.settings_tab.x, targets.settings_tab.y),
+        );
+        assert_eq!(app.tab, MainTab::Catalog);
+        app.modal = ModalState::None;
+        handle_mouse_event(
+            &mut app,
+            &targets,
+            click(targets.settings_tab.x, targets.settings_tab.y),
+        );
+        assert_eq!(app.tab, MainTab::Settings);
+        let targets = render(&app);
+        handle_mouse_event(&mut app, &targets, click(2, targets.main.y + 3));
+        assert_eq!(app.settings_cursor, 1);
+        handle_mouse_event(
+            &mut app,
+            &targets,
+            mouse(MouseEventKind::ScrollDown, 2, targets.main.y + 3),
+        );
+        assert_eq!(app.settings_cursor, 4);
+        assert!(!app.has_pending_changes());
+
+        handle_mouse_event(
+            &mut app,
+            &targets,
+            click(targets.catalog_tab.x, targets.catalog_tab.y),
+        );
+        handle_key_event(&mut app, key(KeyCode::Char('G')));
+        let targets = render(&app);
+        let row_start = targets.main.y + 5;
+        let first_visible = targets.rows.row_at(Position::new(2, row_start)).unwrap();
+        assert!(first_visible > 0);
+        handle_mouse_event(&mut app, &targets, click(2, row_start));
+        assert_eq!(app.selected_idx, first_visible);
+        handle_mouse_event(
+            &mut app,
+            &targets,
+            mouse(MouseEventKind::ScrollUp, 2, row_start),
+        );
+        assert!(app.selected_idx < first_visible);
+
+        handle_key_event(&mut app, key(KeyCode::Char('g')));
+        handle_key_event(&mut app, key(KeyCode::Enter));
+        let targets = render(&app);
+        assert_eq!(app.view_mode, ViewMode::Preview);
+        assert!(targets.preview_max_scroll > 0);
+        for _ in 0..=targets.preview_max_scroll {
+            handle_mouse_event(
+                &mut app,
+                &targets,
+                mouse(MouseEventKind::ScrollDown, 2, targets.main.y + 2),
+            );
+        }
+        assert_eq!(app.preview_scroll, targets.preview_max_scroll);
     }
 
     fn build_large_catalog(lib: &Path, num_agents: usize, num_skills: usize) -> Catalog {
@@ -231,6 +517,7 @@ command = "{command}"
 
         let mut app = AppState::new_with_protected(&project, catalog, None, Vec::new()).unwrap();
         app.set_mcp_registry_path(registry.clone());
+        assert_preset_status_count(&app, "[MCP preset] Core", "1/1");
         app.search_query = "skill-000".into();
         app.rebuild_filtered_items();
         assert!(
@@ -355,13 +642,14 @@ command = "{command}"
                 .disabled
                 .contains(&"tool".to_string())
         );
-        app.focus = Focus::AgentsStrip;
-        app.agent_cursor = app
+        handle_key_event(&mut app, key(KeyCode::Tab));
+        app.settings_cursor = app
             .state
             .agents
             .iter()
             .position(|agent| agent.info.key == "codex")
-            .unwrap();
+            .unwrap()
+            + 1;
         handle_key_event(&mut app, key(KeyCode::Char(' ')));
         assert!(app.manifest.agents.disabled.contains(&"codex".to_string()));
         app.save_pending();
@@ -373,6 +661,45 @@ command = "{command}"
                 .contains(&"codex".to_string())
         );
         assert!(project.join(".agents/skills/skill-000/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn settings_stages_gitignore_management_and_preserves_user_rules() {
+        let project = TempDir::new().unwrap();
+        let root = project.path();
+        let gitignore = root.join(".gitignore");
+        let initial = format!(
+            "target/\n{}\n/.agent-companion.lock\n{}\n",
+            crate::git::GITIGNORE_START_MARKER,
+            crate::git::GITIGNORE_END_MARKER,
+        );
+        fs::write(&gitignore, &initial).unwrap();
+        let mut app = AppState::new_with_protected(root, Catalog::default(), None, vec![]).unwrap();
+
+        handle_key_event(&mut app, key(KeyCode::Char('i')));
+        assert!(!app.has_pending_changes());
+        handle_key_event(&mut app, key(KeyCode::Tab));
+        handle_key_event(&mut app, key(KeyCode::Char(' ')));
+        assert!(app.has_pending_changes());
+        assert!(!app.manifest.gitignore);
+        assert!(!Manifest::path_in(root).exists());
+        assert_eq!(fs::read_to_string(&gitignore).unwrap(), initial);
+
+        handle_key_event(&mut app, key(KeyCode::Char('d')));
+        assert!(app.manifest.gitignore);
+        assert_eq!(fs::read_to_string(&gitignore).unwrap(), initial);
+
+        handle_key_event(&mut app, key(KeyCode::Char(' ')));
+        handle_key_event(&mut app, key(KeyCode::Char('s')));
+        assert!(!Manifest::load(root).unwrap().gitignore);
+        assert_eq!(fs::read_to_string(&gitignore).unwrap(), "target/\n");
+
+        handle_key_event(&mut app, key(KeyCode::Char(' ')));
+        handle_key_event(&mut app, key(KeyCode::Char('s')));
+        assert!(Manifest::load(root).unwrap().gitignore);
+        let saved = fs::read_to_string(&gitignore).unwrap();
+        assert!(saved.starts_with("target/\n"));
+        assert!(saved.contains(crate::git::GITIGNORE_START_MARKER));
     }
 
     #[test]
@@ -479,40 +806,77 @@ command = "{command}"
 
         // Fuzzy search narrows list
         handle_key_event(&mut app, key(KeyCode::Char('/')));
-        assert!(app.search_mode);
+        assert!(app.search_cursor.is_some());
         handle_key_event(&mut app, key(KeyCode::Char('0')));
         handle_key_event(&mut app, key(KeyCode::Char('0')));
         handle_key_event(&mut app, key(KeyCode::Char('3')));
         handle_key_event(&mut app, key(KeyCode::Enter));
-        assert!(!app.search_mode);
+        assert!(app.search_cursor.is_none());
         assert!(app.filtered_items.contains(&ListItem::Skill {
             name: "skill-003".into(),
             preset: Some("Core".into())
         }));
 
-        // Clear search and test filters + focus toggle
+        handle_key_event(&mut app, key(KeyCode::Char('/')));
+        handle_key_event(&mut app, key(KeyCode::Tab));
+        assert_eq!(app.tab, MainTab::Settings);
+        assert!(app.search_cursor.is_none());
+        assert_eq!(app.search_query, "003");
+        handle_key_event(&mut app, key(KeyCode::Tab));
+
+        // Clear search, cycle filters, and switch tabs.
         handle_key_event(&mut app, key(KeyCode::Esc));
         assert!(app.search_query.is_empty());
-        handle_key_event(&mut app, key(KeyCode::Tab));
+        handle_key_event(&mut app, key(KeyCode::Char('t')));
+        handle_key_event(&mut app, key(KeyCode::Down));
+        handle_key_event(&mut app, key(KeyCode::Enter));
         assert_eq!(app.status_filter, StatusFilter::ProjectEnabled);
-        handle_key_event(&mut app, key(KeyCode::Tab));
-        handle_key_event(&mut app, key(KeyCode::Tab));
-        handle_key_event(&mut app, key(KeyCode::Tab));
-        handle_key_event(&mut app, key(KeyCode::Tab));
+        handle_key_event(&mut app, key(KeyCode::Char('t')));
+        handle_key_event(&mut app, key(KeyCode::Home));
+        handle_key_event(&mut app, key(KeyCode::Enter));
         assert_eq!(app.status_filter, StatusFilter::All);
 
-        handle_key_event(&mut app, key(KeyCode::Char('a')));
-        assert_eq!(app.focus, Focus::AgentsStrip);
-        handle_key_event(&mut app, key(KeyCode::Char('l')));
-        assert_eq!(app.agent_cursor, 1);
-        handle_key_event(&mut app, key(KeyCode::Char('a')));
-        assert_eq!(app.focus, Focus::List);
+        let catalog_selection = app.selected_idx;
+        handle_key_event(&mut app, key(KeyCode::Tab));
+        assert_eq!(app.tab, MainTab::Settings);
+        let settings_buf = render_to_test_buffer(&app, 90, 24);
+        let settings_text: String = settings_buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(settings_text.contains("Project settings"));
+        assert!(settings_text.contains("Managed .gitignore"));
+        assert!(settings_text.contains("No Git repository."));
+        assert!(!settings_text.contains("Details"));
+        assert!(settings_text.contains("Agent 0"));
+        assert!(!settings_text.contains(" Search skills and MCP"));
+        assert!(!settings_text.contains(" Filter "));
+        handle_key_event(&mut app, key(KeyCode::Down));
+        assert_eq!(app.settings_cursor, 1);
+        handle_key_event(&mut app, key(KeyCode::Char('t')));
+        assert_eq!(app.status_filter, StatusFilter::All);
+        handle_key_event(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.view_mode, ViewMode::Preview);
+        handle_key_event(&mut app, key(KeyCode::Esc));
+        assert_eq!(app.tab, MainTab::Settings);
+        assert_eq!(app.view_mode, ViewMode::List);
+        handle_key_event(&mut app, key(KeyCode::Enter));
+        handle_key_event(&mut app, key(KeyCode::BackTab));
+        assert_eq!(app.tab, MainTab::Catalog);
+        assert_eq!(app.selected_idx, catalog_selection);
 
         // Single-pane layout: List by default, Enter switches to Preview, Esc returns to List.
         assert_eq!(app.view_mode, ViewMode::List);
         let list_buf = render_to_test_buffer(&app, 120, 30);
         let list_text: String = list_buf.content().iter().map(|c| c.symbol()).collect();
         assert!(list_text.contains("Presets & Skills"));
+        assert!(list_text.contains("Status: All"));
+        assert!(!list_text.contains("[f: "));
+        assert!(!list_text.contains("Managed .gitignore"));
+        let tab_bar: String = (0..list_buf.area.width)
+            .map(|x| list_buf[(x, 0)].symbol())
+            .collect();
+        assert!(tab_bar.contains("Catalog"));
+        assert!(tab_bar.contains("Settings"));
+        assert!(!tab_bar.contains("Tab: switch"));
+        assert!(!list_text.contains(" enabled · "));
         assert!(list_text.contains("Name"));
         assert!(list_text.contains("On"));
         assert!(list_text.contains("  |- skill-000"));
@@ -611,7 +975,8 @@ command = "{command}"
         handle_key_event(&mut app, key(KeyCode::Char(' '))); // enable Core
         handle_key_event(&mut app, key(KeyCode::Char('j')));
         handle_key_event(&mut app, key(KeyCode::Char(' '))); // exclude skill-000
-        handle_key_event(&mut app, key(KeyCode::Char('a')));
+        handle_key_event(&mut app, key(KeyCode::Tab));
+        handle_key_event(&mut app, key(KeyCode::Down));
         handle_key_event(&mut app, key(KeyCode::Char(' '))); // disable agent_0
         handle_key_event(&mut app, key(KeyCode::Char('S')));
         handle_key_event(&mut app, key(KeyCode::Char('i')));
@@ -774,7 +1139,6 @@ command = "{command}"
         let list = rendered(&app);
         assert!(list.contains("Pending enable"));
         assert!(!list.contains("NeedRepair"));
-        assert!(list.contains("0 drifted"));
         assert!(!app.skill_is_drifted("skill-000"));
         assert!(!proj.join(".agents/skills/skill-000").exists());
 
@@ -784,9 +1148,10 @@ command = "{command}"
         assert!(rendered(&app).contains("Status: Enabled (In Sync)"));
 
         handle_key_event(&mut app, key(KeyCode::Esc));
-        handle_key_event(&mut app, key(KeyCode::Char('a')));
+        handle_key_event(&mut app, key(KeyCode::Tab));
+        handle_key_event(&mut app, key(KeyCode::Down));
         handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        handle_key_event(&mut app, key(KeyCode::Char('a')));
+        handle_key_event(&mut app, key(KeyCode::Tab));
         assert!(rendered(&app).contains("Pending link changes"));
         assert!(!app.skill_is_drifted("skill-000"));
         handle_key_event(&mut app, key(KeyCode::Char('d')));
@@ -970,6 +1335,7 @@ command = "{command}"
 
         // 1. Preset selected (disabled initially)
         assert_eq!(app.selected_idx, 0);
+        assert_preset_status_count(&app, "Core", "0/10");
         let row = status_row(&app);
         assert!(row.contains("Preset Core"), "got: {row}");
         assert!(row.contains("Disabled"), "got: {row}");
@@ -1035,15 +1401,16 @@ command = "{command}"
         assert!(row.contains("excluded via [skills] disabled"), "got: {row}");
 
         app.selected_idx = 0; // Core preset
+        assert_preset_status_count(&app, "Core", "9/10");
         let row = status_row(&app);
         assert!(row.contains("Partial"), "got: {row}");
         assert!(row.contains("9/10 skills active"), "got: {row}");
         assert!(row.contains("1 overridden off"), "got: {row}");
 
-        // 8. Focus Agents strip -> Active, then disable shared agent -> Disabled with shared peer note
-        handle_key_event(&mut app, key(KeyCode::Char('a')));
-        assert_eq!(app.focus, Focus::AgentsStrip);
-        app.agent_cursor = 0; // agent_0 shares .agent0/skills with agent_0_peer
+        // 8. Settings shows an active agent and explains the shared directory after disabling it.
+        handle_key_event(&mut app, key(KeyCode::Tab));
+        assert_eq!(app.tab, MainTab::Settings);
+        app.settings_cursor = 1; // agent_0 shares .agent0/skills with agent_0_peer
         let row = status_row(&app);
         assert!(row.contains("Agent 0 (agent_0)"), "got: {row}");
         assert!(row.contains("Active"), "got: {row}");
@@ -1076,7 +1443,7 @@ command = "{command}"
         assert_eq!(narrow[(0, bottom)].symbol(), "└");
         assert_eq!(narrow[(0, bottom + 1)].symbol(), "s");
 
-        let short = render_to_test_buffer(&app, 48, 17);
+        let short = render_to_test_buffer(&app, 48, 14);
         let bottom = short.area.height - 3;
         let border: String = (0..short.area.width)
             .map(|x| short[(x, bottom)].symbol())
@@ -1095,7 +1462,7 @@ command = "{command}"
         );
 
         // 9. Empty search results -> No selection message
-        handle_key_event(&mut app, key(KeyCode::Char('a')));
+        handle_key_event(&mut app, key(KeyCode::Tab));
         handle_key_event(&mut app, key(KeyCode::Char('/')));
         for c in "zzz-no-match".chars() {
             handle_key_event(&mut app, key(KeyCode::Char(c)));

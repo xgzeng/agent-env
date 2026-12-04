@@ -1,23 +1,72 @@
-//! `ratatui` UI rendering for header, inline Agents strip, single-pane list/preview views, and overlays.
+//! `ratatui` rendering for the catalog, project settings, previews, and overlays.
 
 use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, TableState, Wrap};
+use ratatui::widgets::{
+    Block, Borders, Cell, Clear, List, ListItem as MenuItem, ListState, Paragraph, Row, Table,
+    TableState, Wrap,
+};
 
 use crate::engine::{EvaluatedSkill, RepairReason, SkillProvenance, SkillStatus};
 use crate::git::GitAwareness;
 use crate::tui::app::{
-    AfterSave, AppState, Focus, ListItem, ModalState, PendingSkillChange, QuitChoice, ViewMode,
+    AfterSave, AppState, ListItem, MainTab, ModalState, PendingSkillChange, QuitChoice,
+    StatusFilter, ViewMode,
 };
 
 /// Draws the complete TUI frame onto `frame`.
 pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
-    const HEADER_HEIGHT: u16 = 4;
+    draw_with_mouse_targets(frame, app);
+}
+
+#[derive(Default)]
+pub(super) struct MouseTargets {
+    pub(super) catalog_tab: Rect,
+    pub(super) settings_tab: Rect,
+    pub(super) main: Rect,
+    pub(super) rows: TableRows,
+    pub(super) search_input: Rect,
+    pub(super) status_filter_button: Rect,
+    pub(super) status_filter_options: TableRows,
+    pub(super) preview_max_scroll: u16,
+}
+
+#[derive(Default)]
+pub(super) struct TableRows {
+    area: Rect,
+    offset: usize,
+}
+
+impl TableRows {
+    fn new(table: Rect, state: &TableState) -> Self {
+        let mut area = table.inner(Margin::new(1, 1));
+        // Rows begin below the one-line column header.
+        area.y = area.y.saturating_add(1);
+        area.height = area.height.saturating_sub(1);
+        Self {
+            area,
+            offset: state.offset(),
+        }
+    }
+
+    pub(super) fn row_at(&self, position: Position) -> Option<usize> {
+        self.area
+            .contains(position)
+            .then(|| self.offset + usize::from(position.y - self.area.y))
+    }
+
+    pub(super) fn is_disclosure_column(&self, position: Position) -> bool {
+        position.x == self.area.x
+    }
+}
+
+pub(super) fn draw_with_mouse_targets(frame: &mut Frame<'_>, app: &AppState) -> MouseTargets {
+    const TAB_BAR_HEIGHT: u16 = 1;
     const MIN_MAIN_HEIGHT: u16 = 8;
     const FOOTER_HEIGHT: u16 = 2;
 
@@ -31,7 +80,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
     let content_height = status.line_count(status_inner.width);
     let max_status_height = area
         .height
-        .saturating_sub(HEADER_HEIGHT + MIN_MAIN_HEIGHT + FOOTER_HEIGHT)
+        .saturating_sub(TAB_BAR_HEIGHT + MIN_MAIN_HEIGHT + FOOTER_HEIGHT)
         .max(border_height + 1);
     let status_height = (content_height.max(1) + usize::from(border_height))
         .min(usize::from(max_status_height)) as u16;
@@ -42,18 +91,34 @@ pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(HEADER_HEIGHT),
+            Constraint::Length(TAB_BAR_HEIGHT),
             Constraint::Min(MIN_MAIN_HEIGHT),
             Constraint::Length(status_height),
             Constraint::Length(FOOTER_HEIGHT),
         ])
         .split(area);
 
-    render_header_and_agents(frame, app, outer[0]);
-
-    match app.view_mode {
-        ViewMode::List => render_list_view(frame, app, outer[1]),
-        ViewMode::Preview => render_preview_view(frame, app, outer[1]),
+    let [catalog_tab, settings_tab] = render_tabs(frame, app.tab, outer[0]);
+    let mut targets = MouseTargets {
+        catalog_tab,
+        settings_tab,
+        main: outer[1],
+        ..MouseTargets::default()
+    };
+    match (app.tab, app.view_mode) {
+        (MainTab::Catalog, ViewMode::List) => {
+            (
+                targets.rows,
+                targets.search_input,
+                targets.status_filter_button,
+            ) = render_list_view(frame, app, targets.main);
+        }
+        (MainTab::Settings, ViewMode::List) => {
+            targets.rows = render_settings(frame, app, targets.main);
+        }
+        (_, ViewMode::Preview) => {
+            targets.preview_max_scroll = render_preview_view(frame, app, targets.main);
+        }
     }
 
     frame.render_widget(status.block(status_frame), outer[2]);
@@ -61,6 +126,14 @@ pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
 
     match &app.modal {
         ModalState::None => {}
+        ModalState::StatusFilter { highlighted } => {
+            targets.status_filter_options = render_status_filter(
+                frame,
+                targets.status_filter_button,
+                app.status_filter,
+                *highlighted,
+            );
+        }
         ModalState::Confirm {
             plan,
             blockers,
@@ -92,6 +165,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
         }
         ModalState::QuitUnsaved { selected } => render_quit_modal(frame, *selected),
     }
+    targets
 }
 
 /// Renders one frame into an in-memory `TestBackend` buffer for unit and cold-start tests.
@@ -104,123 +178,101 @@ pub fn render_to_test_buffer(app: &AppState, width: u16, height: u16) -> Buffer 
     terminal.backend().buffer().clone()
 }
 
-fn render_header_and_agents(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
-    let proj_name = app
-        .project_root
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("project");
-    let git_badge = match &app.state.git_awareness {
-        GitAwareness::NotARepo => ("git: none", Color::DarkGray),
-        GitAwareness::NoManagedSkills => ("git: empty", Color::DarkGray),
-        GitAwareness::Ignored => ("git: ignored", Color::Green),
-        GitAwareness::Tracked => ("git: tracked", Color::Yellow),
-        GitAwareness::UntrackedOrMixed { .. } => ("git: untracked ⚠", Color::Red),
-    };
-    let enabled_count = app
-        .state
-        .skills
-        .values()
-        .filter(|s| s.status.is_effectively_enabled())
-        .count();
-    let drifted_count = app
-        .state
-        .skills
-        .keys()
-        .filter(|name| app.skill_is_drifted(name))
-        .count();
-    let global_count = app.state.skills.values().filter(|s| s.is_global).count();
-
-    let header_line = Line::from(vec![
-        Span::styled(
-            format!(" {proj_name} "),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!("({})  ", app.project_root.display()),
-            Style::default().fg(Color::DarkGray),
-        ),
-        Span::styled(
-            format!("[{}]  ", git_badge.0),
-            Style::default().fg(git_badge.1),
-        ),
-        Span::raw(format!(
-            "{enabled_count} enabled · {drifted_count} drifted · {global_count} global"
-        )),
-    ]);
-
-    let mut agent_spans = vec![Span::styled(
-        " Agents: [.agents/skills canonical] ",
-        Style::default().fg(Color::Cyan),
-    )];
-    for (idx, agent) in app.state.agents.iter().enumerate() {
-        let mark = if agent.project_disabled { "[ ]" } else { "[x]" };
-        let focused = app.focus == Focus::AgentsStrip && idx == app.agent_cursor;
-        let shared = if agent.project_disabled && agent.dir_actively_linked {
-            "*"
-        } else {
-            ""
-        };
-        let style = if focused {
+fn render_tabs(frame: &mut Frame<'_>, selected: MainTab, area: Rect) -> [Rect; 2] {
+    let tab_label = |label, tab| {
+        let style = if selected == tab {
             Style::default()
                 .fg(Color::Black)
-                .bg(Color::Yellow)
+                .bg(Color::Cyan)
                 .add_modifier(Modifier::BOLD)
-        } else if agent.project_disabled {
-            Style::default().fg(Color::DarkGray)
         } else {
-            Style::default().fg(Color::Green)
+            Style::default().fg(Color::Gray)
         };
-        agent_spans.push(Span::styled(
-            format!(
-                " {mark} {} ({}){shared} ",
-                agent.info.display_name, agent.target_dir
-            ),
-            style,
-        ));
-        agent_spans.push(Span::raw(" "));
-    }
-
-    let border_style = if app.focus == Focus::AgentsStrip {
-        Style::default().fg(Color::Yellow)
-    } else {
-        Style::default().fg(Color::DarkGray)
+        Span::styled(label, style)
     };
-
-    let widget = Paragraph::new(vec![header_line, Line::from(agent_spans)])
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" agent-companion ")
-                .border_style(border_style),
-        )
-        .wrap(Wrap { trim: false });
-    frame.render_widget(widget, area);
+    let catalog = tab_label(" Catalog ", MainTab::Catalog);
+    let settings = tab_label(" Settings ", MainTab::Settings);
+    let catalog_width = catalog.width() as u16;
+    let settings_width = settings.width() as u16;
+    let tabs = Line::from(vec![catalog, Span::raw(" "), settings]);
+    frame.render_widget(tabs, area);
+    [
+        area.intersection(Rect::new(area.x, area.y, catalog_width, 1)),
+        area.intersection(Rect::new(
+            area.x.saturating_add(catalog_width + 1),
+            area.y,
+            settings_width,
+            1,
+        )),
+    ]
 }
 
-fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
+fn render_settings(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> TableRows {
+    let block = Block::bordered()
+        .title(" Project settings ")
+        .border_style(Style::default().fg(Color::Cyan));
+    let (state, color) = gitignore_state(app);
+    let gitignore = Row::new([
+        Cell::from("Managed .gitignore"),
+        Cell::from(state).style(Style::default().fg(color)),
+    ]);
+
+    let agents = app.state.agents.iter().map(|agent| {
+        let (state, color) = if agent.project_disabled {
+            ("Disabled", Color::DarkGray)
+        } else {
+            ("Active", Color::Green)
+        };
+        Row::new([
+            Cell::from(agent.info.display_name.as_str()),
+            Cell::from(state).style(Style::default().fg(color)),
+        ])
+    });
+    let header = Row::new(["Setting / agent", "State"]).style(
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    );
+    let table = Table::new(
+        std::iter::once(gitignore).chain(agents),
+        [Constraint::Min(18), Constraint::Length(9)],
+    )
+    .header(header)
+    .block(block)
+    .row_highlight_style(
+        Style::default()
+            .bg(Color::Blue)
+            .add_modifier(Modifier::BOLD),
+    );
+    let mut selection = TableState::default().with_selected(Some(app.settings_cursor));
+    frame.render_stateful_widget(table, area, &mut selection);
+    TableRows::new(area, &selection)
+}
+
+fn gitignore_state(app: &AppState) -> (&'static str, Color) {
+    if app.manifest.gitignore {
+        ("Enabled", Color::Green)
+    } else {
+        ("Disabled", Color::DarkGray)
+    }
+}
+
+fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (TableRows, Rect, Rect) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Min(3)])
         .split(area);
 
-    let search_prefix = if app.search_mode { "/ " } else { "Filter: " };
-    let search_text = format!(
-        "{search_prefix}{}  [Tab: {}]  [f: {}]",
-        if app.search_query.is_empty() && !app.search_mode {
-            "<press / to search>"
-        } else {
-            &app.search_query
-        },
-        app.status_filter.label(),
-        app.facet_filter.label()
+    let filter_width = area.width.div_ceil(2).min(34);
+    let [search_area, status_button] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(filter_width)]).areas(chunks[0]);
+    render_search_input(frame, app, search_area);
+    frame.render_widget(
+        Paragraph::new(format!("▾ Status: {}", app.status_filter.label()))
+            .block(Block::bordered())
+            .style(Style::default().fg(Color::Cyan)),
+        status_button,
     );
-    let search_bar = Paragraph::new(search_text).block(
-        Block::default()
-            .borders(Borders::ALL)
-            .title(" Search & Filters "),
-    );
-    frame.render_widget(search_bar, chunks[0]);
 
     let mut max_name_width: usize = "Name".len();
     let mcp_selection = app.mcp_selection();
@@ -229,7 +281,8 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
         .iter()
         .map(|item| match item {
             ListItem::Preset { name, missing } => {
-                max_name_width = max_name_width.max(name.chars().count());
+                let label = preset_label(app, item, name);
+                max_name_width = max_name_width.max(label.chars().count());
                 let enabled = app.manifest.presets.enabled.contains(name);
                 let members = app.state.preset_members.get(name);
                 let total = members.map(|m| m.len()).unwrap_or(0);
@@ -254,9 +307,9 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                     Style::default().fg(Color::Magenta)
                 };
                 let (status_text, status_style) = if *missing {
-                    ("Missing", Style::default().fg(Color::Red))
+                    ("Missing".into(), Style::default().fg(Color::Red))
                 } else {
-                    ("", Style::default())
+                    (format!("{active}/{total}"), Style::default())
                 };
                 let desc = app
                     .catalog
@@ -265,7 +318,7 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                     .unwrap_or("")
                     .replace('\n', " ");
                 Row::new(vec![
-                    Cell::from(name.as_str()).style(name_style),
+                    Cell::from(label).style(name_style),
                     Cell::from(enabled_char).style(Style::default().fg(enabled_color)),
                     Cell::from(status_text).style(status_style),
                     Cell::from("—").style(Style::default().fg(Color::DarkGray)),
@@ -291,26 +344,26 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                         .and_then(|preset| preset.name.as_deref())
                         .unwrap_or(id)
                 );
+                let label = preset_label(app, item, &label);
                 max_name_width = max_name_width.max(label.chars().count());
                 let enabled = app.manifest.mcp.presets.enabled.contains(id);
-                let members = preset
-                    .map(|preset| {
-                        format!(
-                            "{}/{} members",
-                            preset
-                                .members
-                                .intersection(&mcp_selection.enabled_servers)
-                                .count(),
-                            preset.members.len()
-                        )
-                    })
-                    .unwrap_or_default();
+                let status = match preset {
+                    Some(preset) => format!(
+                        "{}/{}",
+                        preset
+                            .members
+                            .intersection(&mcp_selection.enabled_servers)
+                            .count(),
+                        preset.members.len()
+                    ),
+                    None => "Missing".into(),
+                };
                 Row::new(vec![
                     Cell::from(label).style(Style::default().fg(Color::Magenta)),
                     Cell::from(if enabled { "●" } else { "○" }),
-                    Cell::from(if preset.is_none() { "Missing" } else { "" }),
+                    Cell::from(status),
                     Cell::from("—"),
-                    Cell::from(members),
+                    Cell::from(""),
                 ])
             }
             ListItem::McpServer { id, preset } => {
@@ -407,11 +460,6 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
         Constraint::Fill(1),
     ];
 
-    let list_border = if app.focus == Focus::List {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
     let table_widget = Table::new(rows, widths)
         .header(header)
         .column_spacing(1)
@@ -419,7 +467,7 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
             Block::default()
                 .borders(Borders::ALL)
                 .title(" Presets & Skills ")
-                .border_style(list_border),
+                .border_style(Style::default().fg(Color::Cyan)),
         )
         .row_highlight_style(
             Style::default()
@@ -433,19 +481,113 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
         table_state.select(Some(app.selected_idx));
     }
     frame.render_stateful_widget(table_widget, chunks[1], &mut table_state);
+    (
+        TableRows::new(chunks[1], &table_state),
+        search_area,
+        status_button,
+    )
 }
 
-fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
+fn render_search_input(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
+    let border_color = if app.search_cursor.is_some() {
+        Color::Cyan
+    } else {
+        Color::DarkGray
+    };
+    let block = Block::bordered()
+        .title(" Filter ")
+        .border_style(Style::default().fg(border_color));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.is_empty() {
+        return;
+    }
+    let (text, scroll) = if let Some(cursor) = app.search_cursor {
+        let caret = Span::raw(&app.search_query[..cursor]).width();
+        let offset = caret.saturating_sub(usize::from(inner.width - 1));
+        if matches!(app.modal, ModalState::None) {
+            frame.set_cursor_position((inner.x + (caret - offset) as u16, inner.y));
+        }
+        (Span::raw(app.search_query.as_str()), offset)
+    } else if app.search_query.is_empty() {
+        (
+            Span::styled(
+                "Search skills and MCP…",
+                Style::default().fg(Color::DarkGray),
+            ),
+            0,
+        )
+    } else {
+        (Span::raw(app.search_query.as_str()), 0)
+    };
+    frame.render_widget(
+        Paragraph::new(text).scroll((0, u16::try_from(scroll).unwrap_or(u16::MAX))),
+        inner,
+    );
+}
+
+fn render_status_filter(
+    frame: &mut Frame<'_>,
+    anchor: Rect,
+    applied: StatusFilter,
+    highlighted: StatusFilter,
+) -> TableRows {
+    let viewport = frame.area();
+    let width = viewport.width.min(26);
+    let height = StatusFilter::OPTIONS.len() as u16 + 2;
+    let below = viewport.bottom().saturating_sub(anchor.bottom());
+    let above = anchor.y.saturating_sub(viewport.y);
+    let (y, height) = if below >= height || below >= above {
+        (anchor.bottom(), below.min(height))
+    } else {
+        (anchor.y - above.min(height), above.min(height))
+    };
+    let area = Rect::new(anchor.x.min(viewport.right() - width), y, width, height);
+    let block = if height >= 3 && width >= 3 {
+        Block::bordered().border_style(Style::default().fg(Color::Cyan))
+    } else {
+        Block::default()
+    };
+    let rows = block.inner(area);
+    let options = StatusFilter::OPTIONS.map(|filter| {
+        let mark = if filter == applied { "✓ " } else { "  " };
+        MenuItem::new(format!("{mark}{}", filter.label()))
+    });
+    let menu = List::new(options)
+        .block(block)
+        .highlight_style(Style::default().bg(Color::Blue).fg(Color::White));
+    let mut selection = ListState::default().with_selected(Some(highlighted.index()));
+    frame.render_widget(Clear, area);
+    frame.render_stateful_widget(menu, area, &mut selection);
+    TableRows {
+        area: rows,
+        offset: selection.offset(),
+    }
+}
+
+fn preset_label(app: &AppState, item: &ListItem, label: &str) -> String {
+    match app.preset_is_folded(item) {
+        Some(false) => format!("▾ {label}"),
+        Some(true) => format!("▸ {label}"),
+        None => label.to_owned(),
+    }
+}
+
+fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> u16 {
     let mut lines: Vec<Line<'_>> = Vec::new();
 
-    if app.focus == Focus::AgentsStrip
-        && let Some(agent) = app.state.agents.get(app.agent_cursor)
+    if app.tab == MainTab::Settings
+        && let Some(agent) = app.selected_agent()
     {
         lines.push(Line::from(Span::styled(
             format!("Agent: {} ({})", agent.info.display_name, agent.info.key),
             Style::default().add_modifier(Modifier::BOLD),
         )));
-        lines.push(Line::from(format!("Target dir: {}", agent.target_dir)));
+        if agent.target_dir.is_empty() || agent.target_dir == ".agents/skills" {
+            lines.push(Line::from("Target: MCP only"));
+        } else {
+            lines.push(Line::from(format!("Target dir: {}", agent.target_dir)));
+        }
         lines.push(Line::from(format!(
             "Project state: {}",
             if agent.project_disabled {
@@ -462,9 +604,11 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
         }
         lines.push(Line::from(""));
         lines.push(Line::from(
-            "Note: Canonical .agents/skills/ is always deployed; toggling here controls relative symlinks only.",
+            "Canonical skills stay in .agents/skills/. Agent settings control relative symlinks and eligible MCP deployments.",
         ));
-    } else if let Some(item) = app.selected_item() {
+    } else if app.tab == MainTab::Catalog
+        && let Some(item) = app.selected_item()
+    {
         match item {
             ListItem::Preset { name, missing } => {
                 lines.push(Line::from(Span::styled(
@@ -601,6 +745,8 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                 }
             }
         }
+    } else if app.tab == MainTab::Settings {
+        lines.push(Line::from("No agent selected."));
     } else {
         lines.push(Line::from("No items match the current search/filters."));
     }
@@ -612,9 +758,16 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                 .title(" Preview (Esc: back) ")
                 .border_style(Style::default().fg(Color::Cyan)),
         )
-        .scroll((app.preview_scroll, 0))
         .wrap(Wrap { trim: false });
-    frame.render_widget(preview, area);
+    let max_scroll = preview
+        .line_count(area.width.saturating_sub(2))
+        .saturating_sub(usize::from(area.height));
+    let max_scroll = u16::try_from(max_scroll).unwrap_or(u16::MAX);
+    frame.render_widget(
+        preview.scroll((app.preview_scroll.min(max_scroll), 0)),
+        area,
+    );
+    max_scroll
 }
 
 struct SelectedStatusLine {
@@ -646,8 +799,30 @@ fn status_paragraph(app: &AppState) -> Paragraph<'static> {
 }
 
 fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
-    if app.focus == Focus::AgentsStrip {
-        if let Some(agent) = app.state.agents.get(app.agent_cursor) {
+    if app.tab == MainTab::Settings && app.gitignore_selected() {
+        let (status_label, status_color) = gitignore_state(app);
+        let git_status = match app.state.git_awareness {
+            GitAwareness::NotARepo => "No Git repository.",
+            GitAwareness::NoManagedSkills => "No managed skills.",
+            GitAwareness::Ignored => "Git: ignored.",
+            GitAwareness::Tracked => "Git: tracked.",
+            GitAwareness::UntrackedOrMixed { .. } => "Git: untracked or mixed.",
+        };
+        let action = if app.manifest.gitignore {
+            "Space to disable and remove the managed block on save. i queues a refresh."
+        } else {
+            "Space to enable and add the managed block on save."
+        };
+        return SelectedStatusLine {
+            subject: "Managed .gitignore".into(),
+            status_label,
+            status_color,
+            detail: format!("{git_status} {action}"),
+        };
+    }
+
+    if app.tab == MainTab::Settings {
+        if let Some(agent) = app.selected_agent() {
             let subject = format!("{} ({})", agent.info.display_name, agent.info.key);
             if agent.target_dir.is_empty() || agent.target_dir == ".agents/skills" {
                 return SelectedStatusLine {
@@ -1049,12 +1224,26 @@ fn format_link_list(label: &str, links: &[String]) -> String {
 }
 
 fn render_footer(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
-    let hints = if app.view_mode == ViewMode::Preview {
-        "j/k: scroll · J/K: page · g: top · Space: toggle · u: queue update · Esc: back · ?: help · q: quit"
-    } else if app.focus == Focus::AgentsStrip {
-        "h/l: select agent · Space: toggle · Enter: preview · R: reset all · a: list · ?: help · q: quit"
-    } else {
-        "j/k: move · Enter: preview · Space: toggle · u: queue update · S: queue sync · i: .gitignore · /: search · Tab: status · f: facet · a: agents · ?: help · q: quit"
+    let hints = match (app.tab, app.view_mode) {
+        (MainTab::Settings, ViewMode::List) => {
+            "↑/↓: select · Space: toggle · Enter: agent details · R: reset agents · i: refresh"
+        }
+        (MainTab::Settings, ViewMode::Preview) => {
+            "j/k: scroll · Space: toggle agent · Esc: back · ?: help"
+        }
+        (MainTab::Catalog, ViewMode::List)
+            if app
+                .selected_item()
+                .is_some_and(|item| app.preset_is_folded(item).is_some()) =>
+        {
+            "j/k: move · ←/→: fold/unfold · Enter: preview · Space: toggle · /: search · t: status · ?: help"
+        }
+        (MainTab::Catalog, ViewMode::List) => {
+            "j/k: move · Enter: preview · Space: toggle · u: queue update · S: queue sync · /: search · t: status · ?: help"
+        }
+        (MainTab::Catalog, ViewMode::Preview) => {
+            "j/k: scroll · J/K: page · g: top · Space: toggle · u: queue update · Esc: back · ?: help"
+        }
     };
     let save = if app.has_pending_changes() {
         "Unsaved · s: save · d: discard · "
@@ -1282,18 +1471,18 @@ fn render_help_modal(frame: &mut Frame<'_>) {
     frame.render_widget(Clear, area);
     let help_lines = vec![
         Line::from("Navigation: j/k or ↑/↓ · g/G top/bottom · Enter open preview · Esc back"),
+        Line::from("Mouse: click tabs, rows, or preset arrows · wheel to scroll"),
         Line::from(
             "Preview: j/k or ↑/↓ scroll · J/K or PgUp/PgDn page · g top · Esc return to list",
         ),
         Line::from(
-            "Agents strip: a toggle focus · h/l select agent · Space toggle · Enter preview · R reset",
+            "Settings: j/k select · Space toggle · R reset agents · i refresh enabled .gitignore",
         ),
-        Line::from(
-            "Search & Filter: / fuzzy search · Esc clear · Tab status filter · f preset/tag",
-        ),
-        Line::from("Stage actions: Space toggle · u update skill · S sync · i update .gitignore"),
+        Line::from("Filter: / or click to type · Enter keep · Esc clear"),
+        Line::from("Status: t or click to open · ↑/↓ select · Enter apply · Esc close"),
+        Line::from("Catalog: ←/→ fold/unfold preset · Space toggle · u update skill · S sync"),
         Line::from("Draft: s or Ctrl+S save · d discard · r refresh"),
-        Line::from("General: ? close help · q or Ctrl+C quit"),
+        Line::from("General: Tab or Shift+Tab switch tabs · ? close help · q or Ctrl+C quit"),
     ];
     let modal = Paragraph::new(help_lines)
         .block(

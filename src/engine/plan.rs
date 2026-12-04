@@ -70,6 +70,9 @@ pub enum MutationIntent {
     UpdateGitignore {
         remove: bool,
     },
+    SetGitignore {
+        enabled: bool,
+    },
     /// Matches names across both catalogs, deploying skills and staging MCP selections.
     Select {
         names: Vec<String>,
@@ -760,6 +763,14 @@ fn apply_intent(
             if context.manifest_exists {
                 target_manifest.gitignore = !*remove;
             }
+        }
+        MutationIntent::SetGitignore { enabled } => {
+            target_manifest.gitignore = *enabled;
+            options.gitignore = Some(if *enabled {
+                GitignorePlan::Sync
+            } else {
+                GitignorePlan::Remove
+            });
         }
         MutationIntent::Select {
             names,

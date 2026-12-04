@@ -9,16 +9,16 @@ use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 use crate::config::Manifest;
 use crate::engine::exec::{CommitOutcome, FaultHook, commit_mutation_with_hook};
 use crate::engine::plan::{MutationIntent, PlannedMutation, plan_mutation_with_protected};
-use crate::engine::{ProjectState, SkillStatus, evaluate_project};
+use crate::engine::{AgentState, ProjectState, SkillStatus, evaluate_project};
 use crate::error::{AppError, ConfirmableBlocker, HardBlocker};
 use crate::hash::{SkillDoc, parse_skill_md};
 use crate::ledger::StateLedger;
 use crate::skills_manager::{Catalog, load_catalog};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Focus {
-    List,
-    AgentsStrip,
+pub enum MainTab {
+    Catalog,
+    Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,14 +54,23 @@ pub enum StatusFilter {
 }
 
 impl StatusFilter {
-    pub fn next(self) -> Self {
-        match self {
-            Self::All => Self::ProjectEnabled,
-            Self::ProjectEnabled => Self::DriftedOrNeedRepair,
-            Self::DriftedOrNeedRepair => Self::Global,
-            Self::Global => Self::Available,
-            Self::Available => Self::All,
-        }
+    pub(super) const OPTIONS: [Self; 5] = [
+        Self::All,
+        Self::ProjectEnabled,
+        Self::DriftedOrNeedRepair,
+        Self::Global,
+        Self::Available,
+    ];
+
+    pub(super) fn index(self) -> usize {
+        self as usize
+    }
+
+    pub(super) fn move_highlight(self, delta: isize) -> Self {
+        Self::OPTIONS[self
+            .index()
+            .saturating_add_signed(delta)
+            .min(Self::OPTIONS.len() - 1)]
     }
 
     pub fn label(self) -> &'static str {
@@ -71,23 +80,6 @@ impl StatusFilter {
             Self::DriftedOrNeedRepair => "Drifted / NeedRepair",
             Self::Global => "Global",
             Self::Available => "Available",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FacetFilter {
-    None,
-    Preset(String),
-    Tag(String),
-}
-
-impl FacetFilter {
-    pub fn label(&self) -> String {
-        match self {
-            Self::None => "All Presets/Tags".to_string(),
-            Self::Preset(p) => format!("Preset: {p}"),
-            Self::Tag(t) => format!("Tag: {t}"),
         }
     }
 }
@@ -121,9 +113,18 @@ impl ListItem {
     }
 }
 
+pub(super) enum PresetFold {
+    Collapse,
+    Expand,
+    Toggle,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModalState {
     None,
+    StatusFilter {
+        highlighted: StatusFilter,
+    },
     Confirm {
         plan: Box<PlannedMutation>,
         blockers: Vec<ConfirmableBlocker>,
@@ -175,15 +176,16 @@ pub struct AppState {
     pub catalog: Catalog,
     pub manifest: Manifest,
     pub state: ProjectState,
-    pub focus: Focus,
+    pub tab: MainTab,
     pub view_mode: ViewMode,
-    pub agent_cursor: usize,
-    pub search_mode: bool,
+    pub settings_cursor: usize,
+    pub(super) search_cursor: Option<usize>,
     pub search_query: String,
     pub status_filter: StatusFilter,
-    pub facet_filter: FacetFilter,
     pub filtered_items: Vec<ListItem>,
     pub selected_idx: usize,
+    folded_skill_presets: HashSet<String>,
+    folded_mcp_presets: HashSet<String>,
     pub preview_scroll: u16,
     pub cached_skill_doc: Option<(String, SkillDoc)>,
     pub modal: ModalState,
@@ -231,15 +233,16 @@ impl AppState {
             catalog,
             manifest,
             state,
-            focus: Focus::List,
+            tab: MainTab::Catalog,
             view_mode: ViewMode::List,
-            agent_cursor: 0,
-            search_mode: false,
+            settings_cursor: 0,
+            search_cursor: None,
             search_query: String::new(),
             status_filter: StatusFilter::All,
-            facet_filter: FacetFilter::None,
             filtered_items: Vec::new(),
             selected_idx: 0,
+            folded_skill_presets: HashSet::new(),
+            folded_mcp_presets: HashSet::new(),
             preview_scroll: 0,
             cached_skill_doc: None,
             modal: ModalState::None,
@@ -280,9 +283,7 @@ impl AppState {
     fn update_view(&mut self, manifest: Manifest, state: ProjectState) {
         self.manifest = manifest;
         self.state = state;
-        if !self.state.agents.is_empty() && self.agent_cursor >= self.state.agents.len() {
-            self.agent_cursor = self.state.agents.len() - 1;
-        }
+        self.settings_cursor = self.settings_cursor.min(self.state.agents.len());
         self.cached_skill_doc = None;
         self.refresh_mcp_plan();
         self.rebuild_filtered_items();
@@ -342,7 +343,7 @@ impl AppState {
         self.refresh_local()
     }
 
-    /// Recomputes `filtered_items` using `status_filter`, `facet_filter`, and `nucleo-matcher`.
+    /// Recomputes `filtered_items` using the status filter and fuzzy search.
     pub fn rebuild_filtered_items(&mut self) {
         let prev_selected = self.selected_item().cloned();
         let mut items = Vec::new();
@@ -359,7 +360,7 @@ impl AppState {
         };
         let mut scratch = Vec::new();
 
-        // Determine which skills match the active status, facet, and search filters.
+        // Determine which skills match the active status and search filters.
         let mut matching_skills: BTreeSet<String> = BTreeSet::new();
         for (name, skill) in &self.state.skills {
             let status_ok = match self.status_filter {
@@ -373,21 +374,6 @@ impl AppState {
                 ),
             };
             if !status_ok {
-                continue;
-            }
-
-            let facet_ok = match &self.facet_filter {
-                FacetFilter::None => true,
-                FacetFilter::Preset(p) => skill
-                    .catalog_entry
-                    .as_ref()
-                    .is_some_and(|c| c.presets.contains(p)),
-                FacetFilter::Tag(t) => skill
-                    .catalog_entry
-                    .as_ref()
-                    .is_some_and(|c| c.tags.contains(t)),
-            };
-            if !facet_ok {
                 continue;
             }
 
@@ -426,12 +412,6 @@ impl AppState {
 
         let mut covered_by_presets: HashSet<String> = HashSet::new();
         for (name, missing) in preset_names {
-            if let FacetFilter::Preset(ref f) = self.facet_filter
-                && f != &name
-            {
-                continue;
-            }
-
             let member_skills: Vec<String> = self
                 .state
                 .preset_members
@@ -448,9 +428,8 @@ impl AppState {
             let preset_matches_directly = matches!(
                 self.status_filter,
                 StatusFilter::All | StatusFilter::ProjectEnabled
-            ) && !matches!(self.facet_filter, FacetFilter::Tag(_))
-                && (self.status_filter != StatusFilter::ProjectEnabled
-                    || self.manifest.presets.enabled.contains(&name))
+            ) && (self.status_filter != StatusFilter::ProjectEnabled
+                || self.manifest.presets.enabled.contains(&name))
                 && match pattern {
                     None => true,
                     Some(ref pat) => {
@@ -473,12 +452,12 @@ impl AppState {
                 name: name.clone(),
                 missing,
             });
-            for skill_name in member_skills {
-                covered_by_presets.insert(skill_name.clone());
-                items.push(ListItem::Skill {
+            covered_by_presets.extend(member_skills.iter().cloned());
+            if !self.folded_skill_presets.contains(&name) {
+                items.extend(member_skills.into_iter().map(|skill_name| ListItem::Skill {
                     name: skill_name,
                     preset: Some(name.clone()),
-                });
+                }));
             }
         }
 
@@ -496,95 +475,93 @@ impl AppState {
             }
         }
 
-        if self.facet_filter == FacetFilter::None {
-            let mcp = self.mcp_selection();
-            let row_matches =
-                |id: &str, label: &str, matcher: &mut Matcher, scratch: &mut Vec<char>| {
-                    pattern.as_ref().is_none_or(|pattern| {
-                        pattern
-                            .score(Utf32Str::new(&format!("{id} {label}"), scratch), matcher)
-                            .is_some()
-                    })
-                };
-            let mut unmatched_servers: BTreeSet<_> = self
-                .mcp_registry
-                .servers
-                .iter()
-                .filter(|(id, server)| {
-                    let visible = match self.status_filter {
-                        StatusFilter::All => true,
-                        StatusFilter::ProjectEnabled => mcp.enabled_servers.contains(*id),
-                        StatusFilter::Available => !mcp.enabled_servers.contains(*id),
-                        StatusFilter::DriftedOrNeedRepair => self
-                            .mcp_plan
-                            .as_ref()
-                            .is_some_and(|plan| plan.is_drifted(id)),
-                        StatusFilter::Global => false,
-                    };
-                    visible
-                        && row_matches(
-                            id,
-                            server.name.as_deref().unwrap_or(id),
-                            &mut self.matcher,
-                            &mut scratch,
-                        )
+        let mcp = self.mcp_selection();
+        let row_matches =
+            |id: &str, label: &str, matcher: &mut Matcher, scratch: &mut Vec<char>| {
+                pattern.as_ref().is_none_or(|pattern| {
+                    pattern
+                        .score(Utf32Str::new(&format!("{id} {label}"), scratch), matcher)
+                        .is_some()
                 })
-                .map(|(id, _)| id.clone())
-                .collect();
+            };
+        let mut unmatched_servers: BTreeSet<_> = self
+            .mcp_registry
+            .servers
+            .iter()
+            .filter(|(id, server)| {
+                let visible = match self.status_filter {
+                    StatusFilter::All => true,
+                    StatusFilter::ProjectEnabled => mcp.enabled_servers.contains(*id),
+                    StatusFilter::Available => !mcp.enabled_servers.contains(*id),
+                    StatusFilter::DriftedOrNeedRepair => self
+                        .mcp_plan
+                        .as_ref()
+                        .is_some_and(|plan| plan.is_drifted(id)),
+                    StatusFilter::Global => false,
+                };
+                visible
+                    && row_matches(
+                        id,
+                        server.name.as_deref().unwrap_or(id),
+                        &mut self.matcher,
+                        &mut scratch,
+                    )
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        if matches!(
+            self.status_filter,
+            StatusFilter::All | StatusFilter::ProjectEnabled
+        ) {
+            unmatched_servers.extend(
+                mcp.missing_servers
+                    .iter()
+                    .filter(|id| row_matches(id, id, &mut self.matcher, &mut scratch))
+                    .cloned(),
+            );
+        }
+        let mut grouped = BTreeSet::new();
+        for (id, preset) in &self.mcp_registry.presets {
+            let matching: Vec<_> = preset.members.intersection(&unmatched_servers).collect();
+            let show_header = match self.status_filter {
+                StatusFilter::All => true,
+                StatusFilter::ProjectEnabled => self.manifest.mcp.presets.enabled.contains(id),
+                StatusFilter::Available => !self.manifest.mcp.presets.enabled.contains(id),
+                _ => false,
+            };
+            if !matching.is_empty()
+                || (show_header
+                    && row_matches(
+                        id,
+                        preset.name.as_deref().unwrap_or(id),
+                        &mut self.matcher,
+                        &mut scratch,
+                    ))
+            {
+                items.push(ListItem::McpPreset { id: id.clone() });
+                grouped.extend(matching.iter().map(|&member| member.clone()));
+                if !self.folded_mcp_presets.contains(id) {
+                    items.extend(matching.into_iter().map(|id_member| ListItem::McpServer {
+                        id: id_member.clone(),
+                        preset: Some(id.clone()),
+                    }));
+                }
+            }
+        }
+        for id in mcp.missing_presets {
             if matches!(
                 self.status_filter,
                 StatusFilter::All | StatusFilter::ProjectEnabled
-            ) {
-                unmatched_servers.extend(
-                    mcp.missing_servers
-                        .iter()
-                        .filter(|id| row_matches(id, id, &mut self.matcher, &mut scratch))
-                        .cloned(),
-                );
+            ) && row_matches(&id, &id, &mut self.matcher, &mut scratch)
+            {
+                items.push(ListItem::McpPreset { id });
             }
-            let mut grouped = BTreeSet::new();
-            for (id, preset) in &self.mcp_registry.presets {
-                let matching: Vec<_> = preset.members.intersection(&unmatched_servers).collect();
-                let show_header = match self.status_filter {
-                    StatusFilter::All => true,
-                    StatusFilter::ProjectEnabled => self.manifest.mcp.presets.enabled.contains(id),
-                    StatusFilter::Available => !self.manifest.mcp.presets.enabled.contains(id),
-                    _ => false,
-                };
-                if !matching.is_empty()
-                    || (show_header
-                        && row_matches(
-                            id,
-                            preset.name.as_deref().unwrap_or(id),
-                            &mut self.matcher,
-                            &mut scratch,
-                        ))
-                {
-                    items.push(ListItem::McpPreset { id: id.clone() });
-                    for id_member in matching {
-                        items.push(ListItem::McpServer {
-                            id: id_member.clone(),
-                            preset: Some(id.clone()),
-                        });
-                        grouped.insert(id_member.clone());
-                    }
-                }
-            }
-            for id in mcp.missing_presets {
-                if matches!(
-                    self.status_filter,
-                    StatusFilter::All | StatusFilter::ProjectEnabled
-                ) && row_matches(&id, &id, &mut self.matcher, &mut scratch)
-                {
-                    items.push(ListItem::McpPreset { id });
-                }
-            }
-            for id in unmatched_servers.difference(&grouped) {
-                items.push(ListItem::McpServer {
-                    id: id.clone(),
-                    preset: None,
-                });
-            }
+        }
+        for id in unmatched_servers.difference(&grouped) {
+            items.push(ListItem::McpServer {
+                id: id.clone(),
+                preset: None,
+            });
         }
         self.filtered_items = items;
         if let Some(prev) = prev_selected
@@ -633,6 +610,61 @@ impl AppState {
         self.filtered_items
             .get(self.selected_idx)
             .filter(|item| item.is_selectable())
+    }
+
+    pub(super) fn preset_is_folded(&self, item: &ListItem) -> Option<bool> {
+        match item {
+            ListItem::Preset {
+                name,
+                missing: false,
+            } if self
+                .state
+                .preset_members
+                .get(name)
+                .is_some_and(|members| !members.is_empty()) =>
+            {
+                Some(self.folded_skill_presets.contains(name))
+            }
+            ListItem::McpPreset { id }
+                if self
+                    .mcp_registry
+                    .presets
+                    .get(id)
+                    .is_some_and(|preset| !preset.members.is_empty()) =>
+            {
+                Some(self.folded_mcp_presets.contains(id))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn fold_selected_preset(&mut self, action: PresetFold) {
+        let Some(item) = self.filtered_items.get(self.selected_idx) else {
+            return;
+        };
+        let Some(folded) = self.preset_is_folded(item) else {
+            return;
+        };
+        let collapse = match action {
+            PresetFold::Collapse => true,
+            PresetFold::Expand => false,
+            PresetFold::Toggle => !folded,
+        };
+        if collapse == folded {
+            return;
+        }
+
+        let (presets, id) = match item {
+            ListItem::Preset { name, .. } => (&mut self.folded_skill_presets, name),
+            ListItem::McpPreset { id } => (&mut self.folded_mcp_presets, id),
+            _ => return,
+        };
+        if collapse {
+            presets.insert(id.clone());
+        } else {
+            presets.remove(id);
+        }
+        self.rebuild_filtered_items();
     }
 
     pub fn move_selection(&mut self, delta: isize) {
@@ -685,29 +717,6 @@ impl AppState {
         }
     }
 
-    pub fn cycle_facet_filter(&mut self) {
-        let mut options = vec![FacetFilter::None];
-        for p in &self.catalog.presets {
-            options.push(FacetFilter::Preset(p.name.clone()));
-        }
-        let mut tags = BTreeSet::new();
-        for s in &self.catalog.skills {
-            for t in &s.tags {
-                tags.insert(t.clone());
-            }
-        }
-        for t in tags {
-            options.push(FacetFilter::Tag(t));
-        }
-
-        let pos = options
-            .iter()
-            .position(|x| x == &self.facet_filter)
-            .unwrap_or(0);
-        self.facet_filter = options[(pos + 1) % options.len()].clone();
-        self.rebuild_filtered_items();
-    }
-
     pub fn refresh_selected_doc_cache(&mut self) {
         let Some(ListItem::Skill { name, .. }) = self.selected_item() else {
             return;
@@ -735,6 +744,31 @@ impl AppState {
     /// Reports whether the current session has unsaved actions.
     pub fn has_pending_changes(&self) -> bool {
         !self.pending.is_empty()
+    }
+
+    pub(super) fn gitignore_selected(&self) -> bool {
+        self.settings_cursor == 0
+    }
+
+    pub(super) fn open_status_filter(&mut self) {
+        self.search_cursor = None;
+        self.modal = ModalState::StatusFilter {
+            highlighted: self.status_filter,
+        };
+    }
+
+    pub(super) fn focus_search(&mut self) {
+        self.search_cursor.get_or_insert(self.search_query.len());
+    }
+
+    pub(super) fn apply_status_filter(&mut self, filter: StatusFilter) {
+        self.status_filter = filter;
+        self.modal = ModalState::None;
+        self.rebuild_filtered_items();
+    }
+
+    pub(super) fn selected_agent(&self) -> Option<&AgentState> {
+        self.state.agents.get(self.settings_cursor.checked_sub(1)?)
     }
 
     pub(super) fn pending_skill_change(&self, name: &str) -> Option<PendingSkillChange> {
