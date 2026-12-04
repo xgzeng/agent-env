@@ -129,6 +129,25 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
         return;
     }
 
+    if app.search_cursor.is_none()
+        && key.modifiers.is_empty()
+        && matches!(
+            app.modal,
+            ModalState::None | ModalState::StatusFilter { .. }
+        )
+    {
+        let tab = match key.code {
+            KeyCode::Char('1') => Some(MainTab::Catalog),
+            KeyCode::Char('2') => Some(MainTab::Settings),
+            _ => None,
+        };
+        if let Some(tab) = tab {
+            app.modal = ModalState::None;
+            select_tab(app, tab);
+            return;
+        }
+    }
+
     match &mut app.modal {
         ModalState::StatusFilter { highlighted } => {
             match key.code {
@@ -206,7 +225,7 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
                 }
                 KeyCode::Enter => *selected,
                 KeyCode::Char('s') | KeyCode::Char('S') => QuitChoice::Save,
-                KeyCode::Char('d') | KeyCode::Char('D') => QuitChoice::Discard,
+                KeyCode::Char('D') => QuitChoice::Discard,
                 KeyCode::Esc => {
                     app.modal = ModalState::None;
                     return;
@@ -243,7 +262,6 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
         KeyCode::Char('q') => app.request_quit(),
         KeyCode::Char('?') => app.modal = ModalState::Help,
         KeyCode::Char('s') => app.save_pending(),
-        KeyCode::Char('d') => app.discard_pending(),
         KeyCode::Char(' ') => toggle_selected(app),
         KeyCode::Char('u') => {
             if app.tab == MainTab::Catalog
@@ -253,9 +271,6 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
             }
         }
         KeyCode::Char('S') => app.begin_mutation(MutationIntent::Sync { update: false }),
-        KeyCode::Char('i') if app.tab == MainTab::Settings && app.manifest.gitignore => {
-            app.begin_mutation(MutationIntent::UpdateGitignore { remove: false });
-        }
         KeyCode::Char('r') => {
             if let Err(e) = app.refresh_from_skills_manager() {
                 app.toast = Some(format!("Refresh failed: {e}"));
@@ -357,7 +372,6 @@ fn handle_navigation(app: &mut AppState, key: KeyEvent) {
             }
             KeyCode::Char('g') => app.settings_cursor = 0,
             KeyCode::Char('G') => app.settings_cursor = last,
-            KeyCode::Char('R') => app.begin_mutation(MutationIntent::ResetAgents),
             _ => {}
         }
         return;

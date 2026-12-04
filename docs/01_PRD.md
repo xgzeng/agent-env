@@ -140,7 +140,7 @@ disabled = ["remote-search"]
   - Explicit per-item `disabled` overrides always win over direct or preset enablement.
   - For skills, enabling a skill already active via an enabled preset does **not** redundantly pin it in `[skills] enabled` (so disabling the preset later still removes it); enabling an inactive skill clears any `[skills] disabled` entry and adds it to `[skills] enabled` if not covered by an enabled preset.
   - For MCP, `agc enable --mcp <id>` clears `<id>` from `[mcp.servers] disabled` and records `<id>` in `[mcp.servers] enabled` (staged in the manifest until reconciled by `sync` or TUI save); `agc disable --mcp <id>` removes `<id>` from `[mcp.servers] enabled` and records `<id>` in `[mcp.servers] disabled`.
-- **Disable-only agent subset**: `[agents] disabled` applies to eligible agents enabled in Skills Manager (non-canonical skill symlink agents as well as supported MCP target agents). Enabling brand-new agents happens in Skills Manager first; `agc agents reset` (or `R` in TUI) clears `[agents] disabled`.
+- **Disable-only agent subset**: `[agents] disabled` applies to eligible agents enabled in Skills Manager (non-canonical skill symlink agents as well as supported MCP target agents). Enabling brand-new agents happens in Skills Manager first; `agc agents reset` clears `[agents] disabled`.
 - **Graceful handling of missing catalog/registry items**: Missing skill presets, skills, MCP presets, or MCP servers referenced in `.agent-companion.toml` are surfaced clearly in TUI/CLI status and warnings without crashing or silently erasing them from `.agent-companion.toml`.
 
 ---
@@ -200,7 +200,7 @@ disabled = ["remote-search"]
 - **Git-awareness indicator**: In Git repositories, the TUI Settings tab and `agc status` report whether managed skill paths are **`Ignored`**, **`Tracked`**, or **`Untracked / Mixed ⚠`**.
 - **Managed fenced `.gitignore` block**:
   - Enabled by default (`gitignore = true`) and kept synced automatically across skill, MCP, preset, and agent mutations (or whenever a managed block already exists in `.gitignore`).
-  - In Settings, `Space` stages enabling or disabling the managed block and `i` queues a refresh when enabled. The CLI provides `agc gitignore` and `agc gitignore --remove`.
+  - In Settings, `Space` stages enabling or disabling the managed block. The CLI provides `agc gitignore` and `agc gitignore --remove`.
   - Updates only lines inside `# >>> agent-companion managed (do not edit) >>>` ... `# <<< agent-companion managed <<<`, covering per-skill managed copies, managed symlinks, preserved deployments, `.agent-companion.lock`, its recovery files, and temporary MCP staging files.
   - Scoped mutations preserve the other domain's ignore entries. Never uses a blanket `.agents/skills/` ignore, never ignores `.agent-companion.toml` or shared native MCP config files (`.mcp.json`, `.codex/config.toml`, `.agents/mcp_config.json`), and never runs `git rm --cached` automatically.
 
@@ -211,7 +211,7 @@ disabled = ["remote-search"]
 Running `agent-companion` (or `agc`) with no subcommand opens the unified interactive TUI.
 
 ### 7.1 Layout & Unified Workflow
-1. **Tab bar**: Press `Tab` or `Shift+Tab` to switch between **Catalog** and **Settings**.
+1. **Tab bar**: Press `1` for **Catalog** or `2` for **Settings**. `Tab` and `Shift+Tab` switch between the two.
 2. **Main Single-Pane View**:
    - **Settings tab**: Lists the managed `.gitignore` setting and eligible project agents. The Status panel shows Git tracking information or details about the selected agent. Agent previews show target directories. Canonical skills remain in `.agents/skills/`.
    - **Catalog tab (default)**:
@@ -239,17 +239,14 @@ The TUI stages skill, MCP, agent, sync, and `.gitignore` actions in memory as a 
 - **Mouse**: Click a tab to switch, a row to select it, or a preset arrow to fold or unfold it. Scroll the wheel to move through lists or scroll previews and review dialogs.
 - **Navigation**: `j`/`k` or `↑`/`↓` move the selection or scroll in previews and modals. `g`/`G` jump to the first or last row. `J`/`K` or `PgUp`/`PgDn` scroll previews by page.
 - **Preset groups**: `←` folds the selected preset and `→` unfolds it.
-- **Tabs and previews**: `Tab` or `Shift+Tab` switches tabs, `Enter` opens a preview, and `Esc` returns from a preview, clears a catalog search, or returns from Settings to Catalog.
+- **Tabs and previews**: `1` and `2` open a tab when the Filter box is unfocused. `Tab` and `Shift+Tab` switch tabs. `Enter` opens a preview, and `Esc` returns from a preview, clears a catalog search, or returns from Settings to Catalog.
 - **Search & Filter**: Press `/` or click **Filter** to type. Results update as you type, `Enter` keeps the query, and `Esc` clears it. Press `t` or click **Status** to open the dropdown. Select with `↑`/`↓` and `Enter` or click an option. Press `Esc` to cancel.
 - **Staged actions**:
   - `Space`: toggle the selected setting, agent, skill, MCP server, or preset
-  - `R`: reset all project-disabled agents (`[agents] disabled = []`) in Settings
   - `u`: queue library content update for selected drifted skill
   - `S`: queue project sync / repair
-  - `i`: queue a managed `.gitignore` refresh in Settings when enabled
 - **Draft & Session controls**:
   - `s` / `Ctrl+S`: review (when needed) and save draft
-  - `d`: discard unsaved draft
   - `r`: refresh catalog, registry, and filesystem view while keeping draft
   - `?`: toggle help · `q` / `Ctrl+C`: quit
 

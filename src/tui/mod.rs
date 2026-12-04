@@ -276,9 +276,18 @@ command = "fixture"
                 matches!(item, ListItem::Skill { name, .. } if name == "skill-001")
             })
         );
+        handle_key_event(&mut app, key(KeyCode::End));
+        handle_key_event(&mut app, key(KeyCode::Char('2')));
+        assert_eq!(app.search_query, "skill-0012");
+        assert_eq!(app.tab, MainTab::Catalog);
+        handle_key_event(&mut app, key(KeyCode::Backspace));
         handle_key_event(&mut app, key(KeyCode::Enter));
         assert_eq!(app.search_cursor, None);
         assert_eq!(app.search_query, "skill-001");
+        handle_key_event(&mut app, key(KeyCode::Char('2')));
+        assert_eq!(app.tab, MainTab::Settings);
+        handle_key_event(&mut app, key(KeyCode::Char('1')));
+        assert_eq!(app.tab, MainTab::Catalog);
     }
 
     #[test]
@@ -676,9 +685,9 @@ command = "{command}"
         fs::write(&gitignore, &initial).unwrap();
         let mut app = AppState::new_with_protected(root, Catalog::default(), None, vec![]).unwrap();
 
+        handle_key_event(&mut app, key(KeyCode::Tab));
         handle_key_event(&mut app, key(KeyCode::Char('i')));
         assert!(!app.has_pending_changes());
-        handle_key_event(&mut app, key(KeyCode::Tab));
         handle_key_event(&mut app, key(KeyCode::Char(' ')));
         assert!(app.has_pending_changes());
         assert!(!app.manifest.gitignore);
@@ -686,6 +695,9 @@ command = "{command}"
         assert_eq!(fs::read_to_string(&gitignore).unwrap(), initial);
 
         handle_key_event(&mut app, key(KeyCode::Char('d')));
+        assert!(app.has_pending_changes());
+        assert!(!app.manifest.gitignore);
+        handle_key_event(&mut app, key(KeyCode::Char(' ')));
         assert!(app.manifest.gitignore);
         assert_eq!(fs::read_to_string(&gitignore).unwrap(), initial);
 
@@ -873,8 +885,8 @@ command = "{command}"
         let tab_bar: String = (0..list_buf.area.width)
             .map(|x| list_buf[(x, 0)].symbol())
             .collect();
-        assert!(tab_bar.contains("Catalog"));
-        assert!(tab_bar.contains("Settings"));
+        assert!(tab_bar.contains("1 Catalog"));
+        assert!(tab_bar.contains("2 Settings"));
         assert!(!tab_bar.contains("Tab: switch"));
         assert!(!list_text.contains(" enabled · "));
         assert!(list_text.contains("Name"));
@@ -979,7 +991,7 @@ command = "{command}"
         handle_key_event(&mut app, key(KeyCode::Down));
         handle_key_event(&mut app, key(KeyCode::Char(' '))); // disable agent_0
         handle_key_event(&mut app, key(KeyCode::Char('S')));
-        handle_key_event(&mut app, key(KeyCode::Char('i')));
+        handle_key_event(&mut app, key(KeyCode::Char('R')));
         assert!(app.manifest.presets.enabled.iter().any(|p| p == "Core"));
         assert!(!app.state.effective_enabled.contains("skill-000"));
         assert!(app.state.agents[0].project_disabled);
@@ -1008,7 +1020,7 @@ command = "{command}"
 
         handle_key_event(&mut app, key(KeyCode::Char(' ')));
         assert!(app.has_pending_changes());
-        handle_key_event(&mut app, key(KeyCode::Char('d')));
+        handle_key_event(&mut app, key(KeyCode::Char(' ')));
         assert!(!app.has_pending_changes());
         assert!(app.state.agents[0].project_disabled);
         assert_eq!(Manifest::load(&proj).unwrap(), saved);
@@ -1154,7 +1166,10 @@ command = "{command}"
         handle_key_event(&mut app, key(KeyCode::Tab));
         assert!(rendered(&app).contains("Pending link changes"));
         assert!(!app.skill_is_drifted("skill-000"));
-        handle_key_event(&mut app, key(KeyCode::Char('d')));
+        handle_key_event(&mut app, key(KeyCode::Tab));
+        handle_key_event(&mut app, key(KeyCode::Char(' ')));
+        handle_key_event(&mut app, key(KeyCode::Tab));
+        assert!(!app.has_pending_changes());
 
         fs::remove_file(proj.join(".agent1/skills/skill-000")).unwrap();
         app.refresh_local().unwrap();

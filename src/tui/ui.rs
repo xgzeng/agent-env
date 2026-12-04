@@ -190,8 +190,8 @@ fn render_tabs(frame: &mut Frame<'_>, selected: MainTab, area: Rect) -> [Rect; 2
         };
         Span::styled(label, style)
     };
-    let catalog = tab_label(" Catalog ", MainTab::Catalog);
-    let settings = tab_label(" Settings ", MainTab::Settings);
+    let catalog = tab_label(" 1 Catalog ", MainTab::Catalog);
+    let settings = tab_label(" 2 Settings ", MainTab::Settings);
     let catalog_width = catalog.width() as u16;
     let settings_width = settings.width() as u16;
     let tabs = Line::from(vec![catalog, Span::raw(" "), settings]);
@@ -809,7 +809,7 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
             GitAwareness::UntrackedOrMixed { .. } => "Git: untracked or mixed.",
         };
         let action = if app.manifest.gitignore {
-            "Space to disable and remove the managed block on save. i queues a refresh."
+            "Space to disable and remove the managed block on save."
         } else {
             "Space to enable and add the managed block on save."
         };
@@ -866,7 +866,7 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
                 (
                     Color::DarkGray,
                     format!(
-                        "symlinks excluded for {} (Space to enable, R to reset all)",
+                        "symlinks excluded for {} (Space to enable)",
                         agent.target_dir
                     ),
                 )
@@ -1225,9 +1225,7 @@ fn format_link_list(label: &str, links: &[String]) -> String {
 
 fn render_footer(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
     let hints = match (app.tab, app.view_mode) {
-        (MainTab::Settings, ViewMode::List) => {
-            "↑/↓: select · Space: toggle · Enter: agent details · R: reset agents · i: refresh"
-        }
+        (MainTab::Settings, ViewMode::List) => "↑/↓: select · Space: toggle · Enter: agent details",
         (MainTab::Settings, ViewMode::Preview) => {
             "j/k: scroll · Space: toggle agent · Esc: back · ?: help"
         }
@@ -1246,7 +1244,7 @@ fn render_footer(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
         }
     };
     let save = if app.has_pending_changes() {
-        "Unsaved · s: save · d: discard · "
+        "Unsaved · s: save · "
     } else {
         "s: save · "
     };
@@ -1475,14 +1473,12 @@ fn render_help_modal(frame: &mut Frame<'_>) {
         Line::from(
             "Preview: j/k or ↑/↓ scroll · J/K or PgUp/PgDn page · g top · Esc return to list",
         ),
-        Line::from(
-            "Settings: j/k select · Space toggle · R reset agents · i refresh enabled .gitignore",
-        ),
+        Line::from("Settings: j/k select · Space toggle · Enter agent details"),
         Line::from("Filter: / or click to type · Enter keep · Esc clear"),
         Line::from("Status: t or click to open · ↑/↓ select · Enter apply · Esc close"),
         Line::from("Catalog: ←/→ fold/unfold preset · Space toggle · u update skill · S sync"),
-        Line::from("Draft: s or Ctrl+S save · d discard · r refresh"),
-        Line::from("General: Tab or Shift+Tab switch tabs · ? close help · q or Ctrl+C quit"),
+        Line::from("Draft: s or Ctrl+S save · r refresh"),
+        Line::from("General: 1 Catalog · 2 Settings · Tab switch tabs · ? help · q quit"),
     ];
     let modal = Paragraph::new(help_lines)
         .block(

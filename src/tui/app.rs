@@ -823,9 +823,7 @@ impl AppState {
                 let maintenance_requested = pending.iter().any(|intent| {
                     matches!(
                         intent,
-                        MutationIntent::Sync { .. }
-                            | MutationIntent::UpdateSkills(_)
-                            | MutationIntent::UpdateGitignore { .. }
+                        MutationIntent::Sync { .. } | MutationIntent::UpdateSkills(_)
                     )
                 });
                 if plan.manifest_changed || maintenance_requested || !plan.hard_blockers.is_empty()
@@ -840,19 +838,6 @@ impl AppState {
                 self.toast = None;
             }
             Err(e) => self.toast = Some(format!("Could not stage change: {e}")),
-        }
-    }
-
-    /// Discards queued actions and reloads the saved settings.
-    pub fn discard_pending(&mut self) {
-        if self.has_pending_changes() {
-            match self.load_saved_view() {
-                Ok(()) => {
-                    self.pending.clear();
-                    self.toast = Some("Discarded unsaved changes".to_string());
-                }
-                Err(e) => self.toast = Some(format!("Could not reload saved settings: {e}")),
-            }
         }
     }
 

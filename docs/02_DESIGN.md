@@ -414,7 +414,7 @@ Markers in `<project-root>/.gitignore`:
 2. **Never** emit a blanket `/.agents/skills/` ignore rule (which would hide `Unmanaged` project-local skills), and **never** emit `/.agent-companion.toml`.
 3. **Block update / removal rules**:
    - On `agc gitignore --remove`: strip the fenced block (and any single trailing blank line introduced with it) from `.gitignore`, preserving all user lines outside the markers verbatim, and set `gitignore = false` if `.agent-companion.toml` exists.
-   - On `agc gitignore` (or TUI `i` followed by Save): set `gitignore = true` if `.agent-companion.toml` exists, and update `.gitignore` as below.
+   - On `agc gitignore`: set `gitignore = true` if `.agent-companion.toml` exists, and update `.gitignore` as below.
    - On any other mutation (`init`, `enable`, `disable`, `preset`, `agents`, `sync`, `update`): automatically update `.gitignore` whenever (`manifest.gitignore == true` or `.gitignore` already contains a managed block) and managed state or changes exist (leaving untouched empty workspaces as pure no-ops on `sync`).
    - Otherwise, when updating `.gitignore`:
      - If `managed_ignore_entries` is non-empty: replace the existing fenced block in-place (or append after a newline if absent; create `.gitignore` if missing) via atomic temp-file write + `rename`.
