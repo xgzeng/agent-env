@@ -6,6 +6,8 @@ use std::process::Command;
 use tempfile::TempDir;
 
 use agent_companion::config::Manifest;
+use agent_companion::ledger::StateLedger;
+use agent_companion::mcp::journal::State as McpState;
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_agent-companion")
@@ -235,11 +237,7 @@ fn skill_command_preserves_v2_mcp_selections() {
     assert_eq!(saved.version, 2);
     assert_eq!(saved.skills.enabled, ["alpha"]);
     assert_eq!(saved.mcp, manifest.mcp);
-    assert!(
-        !project
-            .join(".agents/.agent-companion-mcp-state.json")
-            .exists()
-    );
+    assert_eq!(McpState::load(&project, &[]).unwrap(), McpState::default());
 }
 
 #[cfg(target_os = "linux")]
@@ -305,12 +303,10 @@ command = "fixture-command"
 
     ok(&["preset", "enable", "--mcp", "tools"]);
     let native = project.join(".codex/config.toml");
-    let ownership = project.join(".agents/.agent-companion-mcp-state.json");
-    let skill_ledger = project.join(".agents/.agent-companion-state.json");
+    let ownership = StateLedger::path_in(&project);
+    let initial_skills = StateLedger::load(&project).unwrap();
     assert!(!native.exists());
-    assert!(!ownership.exists());
-    let skill_bytes = fs::read(&skill_ledger).unwrap();
-    fs::write(&skill_ledger, "malformed skill ledger").unwrap();
+    assert_eq!(McpState::load(&project, &[]).unwrap(), McpState::default());
 
     let entry =
         b"# preserve exact native bytes\n[mcp_servers.example]\ncommand = 'fixture-command'\n";
@@ -322,13 +318,13 @@ command = "fixture-command"
     assert!(diagnostic.contains("MCP server 'example' for codex at '.codex/config.toml'"));
     assert!(diagnostic.contains("unmanaged entry does not match"));
     assert_eq!(fs::read(&native).unwrap(), unmanaged);
-    assert!(!ownership.exists());
+    assert_eq!(McpState::load(&project, &[]).unwrap(), McpState::default());
     fs::write(&native, entry).unwrap();
     assert!(ok(&["sync", "--mcp", "--dry-run"]).contains("Adopt MCP server 'example'"));
-    assert!(!ownership.exists());
+    assert_eq!(McpState::load(&project, &[]).unwrap(), McpState::default());
     assert!(ok(&["sync", "--mcp"]).contains("Adopt MCP server 'example'"));
-    assert!(ownership.exists());
-    assert_eq!(fs::read(&skill_ledger).unwrap(), b"malformed skill ledger");
+    assert!(!McpState::load(&project, &[]).unwrap().owned.is_empty());
+    assert_eq!(StateLedger::load(&project).unwrap(), initial_skills);
     assert_eq!(fs::read(&native).unwrap(), entry);
     assert!(ok(&["sync", "--mcp"]).contains("already in sync"));
     let listing = ok(&["list", "--mcp"]);
@@ -366,7 +362,6 @@ command = "fixture-command"
     fs::write(&registry, duplicate).unwrap();
     blocked_registry("invalid MCP registry");
 
-    fs::write(&skill_ledger, skill_bytes).unwrap();
     fs::write(&registry, &registry_bytes).unwrap();
     ok(&["agents", "disable", "codex"]);
     assert_eq!(fs::read(&native).unwrap(), entry);
@@ -404,19 +399,19 @@ command = "fixture-command"
     assert!(!run(&["--force", "sync"]).status.success());
     assert!(!link.is_symlink());
 
-    fs::write(&ownership, "invalid private MCP state").unwrap();
+    let expected_mcp = McpState::load(&project, &[]).unwrap();
     fs::write(&registry, "invalid registry TOML").unwrap();
     assert!(ok(&["sync", "--skill", "--dry-run"]).contains("Create symlink: .codex/skills/alpha"));
     ok(&["sync", "--skill"]);
     assert!(link.is_symlink());
-    assert_eq!(fs::read(&ownership).unwrap(), b"invalid private MCP state");
+    assert_eq!(McpState::load(&project, &[]).unwrap(), expected_mcp);
     assert_eq!(fs::read(&native).unwrap(), b"invalid native TOML");
     let ignores = fs::read_to_string(project.join(".gitignore")).unwrap();
-    assert!(ignores.contains("/.agents/.agent-companion-mcp-state.json"));
+    assert!(ignores.contains("/.agent-companion.lock"));
     assert!(!ignores.lines().any(|line| line == "/.codex/config.toml"));
     ok(&["disable", "--skill", "alpha"]);
     let ignores = fs::read_to_string(project.join(".gitignore")).unwrap();
-    assert!(ignores.contains("/.agents/.agent-companion-mcp-state.json"));
+    assert!(ignores.contains("/.agent-companion.lock"));
 }
 
 #[test]
@@ -919,8 +914,9 @@ fn canonical_agents_stage_mcp_removal_and_respect_global_eligibility() {
 #[cfg(target_os = "linux")]
 #[test]
 fn antigravity_cli_respects_installation_mapping_and_ownership() {
+    use agent_companion::fs_ops::ProjectLock;
     use agent_companion::mcp::adapters::NativeConfig;
-    use agent_companion::mcp::journal::{STATE_PATH, State};
+    use agent_companion::mcp::journal::State;
     use agent_companion::mcp::paths::Target;
 
     let tmp = TempDir::new().unwrap();
@@ -965,11 +961,9 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
         .entry(Target::Antigravity)
         .or_default()
         .insert("example".into(), owned);
-    fs::write(
-        project.join(STATE_PATH),
-        serde_json::to_vec(&state).unwrap(),
-    )
-    .unwrap();
+    state
+        .save(&ProjectLock::try_acquire(&project, &[]).unwrap(), &[])
+        .unwrap();
     let mut manifest = Manifest::default();
     manifest.mcp.servers.enabled.push("example".into());
     manifest.save(&project, &[]).unwrap();

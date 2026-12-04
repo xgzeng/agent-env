@@ -15,7 +15,7 @@ use crate::fs_ops::{
 };
 use crate::git::has_managed_gitignore_block;
 use crate::hash::hash_skill_dir;
-use crate::ledger::{self, StateLedger};
+use crate::ledger::StateLedger;
 use crate::mcp::{commands, registry};
 use crate::skills_manager::Catalog;
 
@@ -189,10 +189,9 @@ pub fn plan_mutation_with_protected(
     let ledger_path = StateLedger::path_in(project_root);
 
     let toml_snapshot = config::snapshot_hash(&toml_path)?;
-    let ledger_snapshot = ledger::snapshot_hash(&ledger_path)?;
 
     let initial_manifest = Manifest::load(project_root)?;
-    let ledger = StateLedger::load(project_root)?;
+    let (ledger, ledger_snapshot) = StateLedger::read_snapshot(project_root, protected)?;
 
     let mut hard_blockers = Vec::new();
     let mut confirmable_blockers = Vec::new();
@@ -209,7 +208,6 @@ pub fn plan_mutation_with_protected(
     for meta_path in [
         toml_path.clone(),
         ledger_path,
-        project_root.join(".agents/.agent-companion.lock"),
         project_root.join(".gitignore"),
     ] {
         if let Err(hb) = check_containment(&meta_path, &canonical_root, protected) {
@@ -1084,7 +1082,12 @@ mod tests {
                 links: vec![".codex/skills/standalone".into()],
             },
         );
-        ledger.save(&proj, &[]).unwrap();
+        ledger
+            .save(
+                &crate::fs_ops::ProjectLock::try_acquire(&proj, &[]).unwrap(),
+                &[],
+            )
+            .unwrap();
         fs::create_dir_all(proj.join(".codex/skills")).unwrap();
         let link = proj.join(".codex/skills/standalone");
         symlink(
@@ -1133,7 +1136,12 @@ mod tests {
                 links: vec![],
             },
         );
-        ledger.save(&proj, &[]).unwrap();
+        ledger
+            .save(
+                &crate::fs_ops::ProjectLock::try_acquire(&proj, &[]).unwrap(),
+                &[],
+            )
+            .unwrap();
 
         // Disabling Rust while MissingPreset remains preserves skills.disabled and defers stale cleanup!
         let plan = plan_mutation_with_protected(
@@ -1155,7 +1163,12 @@ mod tests {
         let m_clean = Manifest::default();
         m_clean.save(&proj, &[]).unwrap();
         let mut l_clean = StateLedger::default();
-        l_clean.save(&proj, &[]).unwrap();
+        l_clean
+            .save(
+                &crate::fs_ops::ProjectLock::try_acquire(&proj, &[]).unwrap(),
+                &[],
+            )
+            .unwrap();
         let conflict_dir = proj.join(".agents/skills/rust-review");
         fs::create_dir_all(&conflict_dir).unwrap();
         fs::write(conflict_dir.join("SKILL.md"), "# Conflict!\n").unwrap();
@@ -1206,7 +1219,12 @@ mod tests {
                 },
             );
         }
-        l_clean.save(&proj, &[]).unwrap();
+        l_clean
+            .save(
+                &crate::fs_ops::ProjectLock::try_acquire(&proj, &[]).unwrap(),
+                &[],
+            )
+            .unwrap();
 
         let upd = plan_mutation_with_protected(
             &proj,

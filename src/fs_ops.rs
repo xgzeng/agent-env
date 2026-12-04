@@ -2,7 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,13 +15,13 @@ use crate::error::{AppError, HardBlocker};
 
 static NONCE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Advisory exclusive non-blocking project lock backed by `.agents/.agent-companion.lock`.
+/// Advisory exclusive non-blocking project lock backed by `.agent-companion.lock`.
 ///
 /// The underlying lock file is intentionally **never unlinked** on `Drop` to prevent
 /// Unix `flock` unlink/inode races across concurrent processes.
 #[derive(Debug)]
 pub struct ProjectLock {
-    file: File,
+    pub(crate) file: File,
     path: PathBuf,
 }
 
@@ -33,14 +33,14 @@ impl Drop for ProjectLock {
 }
 
 impl ProjectLock {
-    /// Ensures `<project_root>/.agents` is contained and acquires an exclusive non-blocking
-    /// advisory lock on `<project_root>/.agents/.agent-companion.lock`.
+    /// Path to the project lock and deployment state.
+    pub const REL_PATH: &str = ".agent-companion.lock";
+
+    /// Acquires an exclusive non-blocking advisory lock on
+    /// `<project_root>/.agent-companion.lock`.
     pub fn try_acquire(project_root: &Path, protected: &[PathBuf]) -> Result<Self, AppError> {
         let canonical_root = canonicalize_project_root(project_root)?;
-        let agents_dir = project_root.join(".agents");
-        ensure_dir_contained(&agents_dir, &canonical_root, protected)?;
-
-        let lock_path = agents_dir.join(".agent-companion.lock");
+        let lock_path = canonical_root.join(Self::REL_PATH);
         check_containment(&lock_path, &canonical_root, protected)?;
 
         // Reject symlinked lock file itself so a pre-planted symlink cannot redirect writes.
@@ -54,13 +54,33 @@ impl ProjectLock {
             .into());
         }
 
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .map_err(|e| AppError::io(format!("opening lock file '{}'", lock_path.display()), e))?;
+        use rustix::fs::{Mode, OFlags, openat};
+
+        let parent =
+            crate::mcp::paths::open_parent(&canonical_root, Path::new(Self::REL_PATH), protected)?;
+        let file = openat(
+            &parent,
+            Self::REL_PATH,
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map(File::from)
+        .map_err(|e| {
+            AppError::io(
+                format!("opening lock file '{}'", lock_path.display()),
+                e.into(),
+            )
+        })?;
+
+        let metadata = file.metadata().map_err(|e| {
+            AppError::io(format!("inspecting lock file '{}'", lock_path.display()), e)
+        })?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(AppError::InvalidProjectRoot {
+                path: lock_path,
+                reason: "project lock must be a regular file with one link".into(),
+            });
+        }
 
         match file.try_lock() {
             Ok(()) => Ok(Self {
@@ -79,6 +99,12 @@ impl ProjectLock {
     /// Returns the lock file path.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(crate) fn project_root(&self) -> &Path {
+        self.path
+            .parent()
+            .expect("lock path includes the project root")
     }
 }
 
@@ -1027,7 +1053,12 @@ mod tests {
 
         let lock1 = ProjectLock::try_acquire(&project, &[]).unwrap();
         let lock_path = lock1.path().to_path_buf();
-        assert!(lock_path.exists());
+        assert_eq!(
+            lock_path,
+            project.canonicalize().unwrap().join(".agent-companion.lock")
+        );
+        assert!(lock_path.is_file());
+        assert!(!project.join(".agents").exists());
 
         let err = ProjectLock::try_acquire(&project, &[]).unwrap_err();
         assert!(matches!(err, AppError::HardBlocked(HardBlocker::LockHeld { .. })));

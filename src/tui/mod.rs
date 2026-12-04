@@ -286,7 +286,10 @@ command = "{command}"
             .flat_map(|file| file.actions.iter().map(|action| action.kind))
             .collect();
         assert_eq!(actions, [crate::mcp::plan::ActionKind::Adopt]);
-        assert!(!ownership.exists());
+        assert_eq!(
+            crate::mcp::journal::State::load(&project, &[]).unwrap(),
+            crate::mcp::journal::State::default()
+        );
         assert_eq!(fs::read(&native).unwrap(), manual_config);
         app.confirm_modal();
         assert!(ownership.exists());

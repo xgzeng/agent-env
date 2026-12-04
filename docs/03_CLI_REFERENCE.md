@@ -36,6 +36,11 @@ The registry path is
 or `$HOME/.config/agent-companion/mcp.toml` otherwise. See the registry format
 and example in the [README](../README.md#configure-the-per-user-mcp-registry-optional).
 
+The project stores local deployment records and recovery metadata as TOML in
+`.agent-companion.lock` at the project root. The same file holds the advisory
+lock for mutations. Managed Git ignore rules cover this file and its temporary
+recovery files.
+
 ## Commands
 
 ### status

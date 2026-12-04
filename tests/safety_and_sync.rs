@@ -44,14 +44,12 @@ fn sync_dry_run_previews_changes_without_writing() {
     assert!(ws.run_cli(&["sync"]).status.success());
     let local = ws.project.join(".agents/skills/review/SKILL.md");
     let link = ws.project.join(".codex/skills/review");
-    let lock = ws.project.join(".agents/.agent-companion.lock");
     let ledger = StateLedger::path_in(&ws.project);
     let gitignore = ws.project.join(".gitignore");
     let before_ledger = fs::read(&ledger).unwrap();
     let before_gitignore = fs::read(&gitignore).unwrap();
     fs::write(&local, "# Edited locally\n").unwrap();
     fs::remove_file(&link).unwrap();
-    fs::remove_file(&lock).unwrap();
 
     let repair = ws.run_cli(&["sync", "--dry-run"]);
     assert!(repair.status.success());
@@ -72,7 +70,6 @@ fn sync_dry_run_previews_changes_without_writing() {
     assert_eq!(fs::read(&gitignore).unwrap(), before_gitignore);
     assert_eq!(fs::read(&manifest_path).unwrap(), manifest);
     assert!(!link.is_symlink());
-    assert!(!lock.exists());
 
     // Simulate removing a skill from the manifest in Git, then preview cleanup.
     fs::write(&local, "# Central\n").unwrap();
@@ -86,7 +83,6 @@ fn sync_dry_run_previews_changes_without_writing() {
     assert!(ws.project.join(".claude/skills/review").is_symlink());
     assert_eq!(fs::read(&ledger).unwrap(), before_ledger);
     assert_eq!(fs::read(&gitignore).unwrap(), before_gitignore);
-    assert!(!lock.exists());
 }
 
 #[test]
@@ -175,15 +171,10 @@ fn acceptance_2_missing_preset_safeguards() {
     let gi = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
     assert!(gi.contains("/.agents/skills/rust-best-practices/"));
     assert!(gi.contains("/.codex/skills/rust-best-practices"));
-    assert!(gi.contains("/.agents/.agent-companion-state.json"));
-    assert!(gi.contains("/.agents/.agent-companion.lock"));
+    assert!(gi.contains("/.agent-companion.lock"));
 
     let porcelain = common::git_status_porcelain(&ws.project);
     assert!(!porcelain.contains("rust-best-practices"), "porcelain: {porcelain}");
-    assert!(
-        !porcelain.contains(".agent-companion-state.json"),
-        "porcelain: {porcelain}"
-    );
     assert!(
         !porcelain.contains(".agent-companion.lock"),
         "porcelain: {porcelain}"
@@ -439,7 +430,10 @@ fn acceptance_11_all_or_nothing_preflight_and_tui_cancel() {
     assert!(!blocked.status.success());
     assert!(!Manifest::path_in(&ws.project).exists());
     assert!(!ws.project.join(".agents/skills/s1").exists());
-    assert!(!StateLedger::path_in(&ws.project).exists());
+    assert_eq!(
+        StateLedger::load(&ws.project).unwrap(),
+        StateLedger::default()
+    );
 
     // TUI dialog cancel leaves zero writes
     let mut app = AppState::new_with_protected(&ws.project, catalog, None, vec![]).unwrap();
@@ -554,12 +548,11 @@ fn acceptance_12_obsolete_links_shared_dirs_and_final_skill_gitignore_cleanlines
     assert!(ws.project.join(".trae/skills/local.txt").is_file());
     assert!(ws.project.join(".trae/skills").is_dir());
 
-    // (c) Disable final skill -> zero untracked .agents/.agent-companion-* files in git status
+    // (c) Disabling the final skill keeps the local lock file ignored.
     assert!(ws.run_cli(&["disable", "alpha"]).status.success());
     let porcelain = common::git_status_porcelain(&ws.project);
     assert!(
-        !porcelain.contains(".agent-companion-state.json")
-            && !porcelain.contains(".agent-companion.lock"),
+        !porcelain.contains(".agent-companion.lock"),
         "expected lock & ledger ignored in git status, got:\n{porcelain}"
     );
 

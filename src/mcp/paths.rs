@@ -158,7 +158,7 @@ fn directory_flags() -> OFlags {
 }
 
 /// Opens a verified file's parent with no symlink traversal at any level.
-pub(super) fn open_parent(
+pub(crate) fn open_parent(
     root: &Path,
     relative: &Path,
     protected: &[PathBuf],

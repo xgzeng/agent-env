@@ -8,7 +8,7 @@ use crate::error::{AppError, HardBlocker};
 use crate::fs_ops::ProjectLock;
 use crate::skills_manager::Catalog;
 
-use super::exec::{Approval, Outcome, apply_locked, sync_directory, write_state};
+use super::exec::{Approval, Outcome, apply_locked, sync_directory};
 use super::journal::{EntryState, Fingerprint, Recovery, State};
 use super::paths::Target;
 use super::plan::{Plan, plan, read_native};
@@ -197,7 +197,7 @@ pub fn sync(
     let manifest = Manifest::load(root)?;
     let initial = plan(root, registry_path, &manifest, catalog, protected);
     validate(&initial, approval)?;
-    if !initial.has_changes() {
+    if !initial.has_changes() && !crate::project_state::recovery_pending(root) {
         return Ok(Outcome {
             warnings: initial.warnings,
             ..Outcome::default()
@@ -334,7 +334,7 @@ pub fn apply_relinquishment(
             ),
         });
     }
-    let _lock = ProjectLock::try_acquire(&root, protected)?;
+    let lock = ProjectLock::try_acquire(&root, protected)?;
     let (mut state, actual_snapshot) = State::read_snapshot(&root, protected)?;
     if actual_snapshot != state_snapshot || live_entry(&root, protected, target, &id)? != live {
         return Err(AppError::McpApply {
@@ -353,7 +353,7 @@ pub fn apply_relinquishment(
             state.owned.remove(&target);
         }
     }
-    write_state(&root, protected, &state)
+    state.save(&lock, protected)
 }
 
 /// Reviews and applies a single CLI relinquishment request.

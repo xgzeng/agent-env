@@ -200,6 +200,10 @@ pub enum AppError {
     #[error("invalid MCP state '{}': {reason}", path.display())]
     InvalidMcpState { path: PathBuf, reason: &'static str },
 
+    /// The local deployment state could not be decoded or encoded safely.
+    #[error("invalid project state '{}': {reason}", path.display())]
+    InvalidProjectState { path: PathBuf, reason: &'static str },
+
     /// Native MCP configuration cannot be interpreted safely.
     #[error("invalid MCP config '{}': {reason}", path.display())]
     InvalidMcpConfig { path: PathBuf, reason: &'static str },
@@ -304,7 +308,7 @@ mod tests {
                 protected: PathBuf::from("/home/user/.skills-manager"),
             },
             HardBlocker::LockHeld {
-                lock_path: PathBuf::from(".agents/.agent-companion.lock"),
+                lock_path: PathBuf::from(".agent-companion.lock"),
             },
             HardBlocker::StaleSnapshot {
                 changed_file: ".agent-companion.toml".to_string(),

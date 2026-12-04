@@ -7,12 +7,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::AppError;
+use crate::fs_ops::ProjectLock;
+use crate::project_state::{self, Section};
 
-use super::paths::{Target, read_project_file};
+use super::paths::Target;
 use super::registry::valid_id;
 
 /// Project-relative path to private MCP state.
-pub const STATE_PATH: &str = ".agents/.agent-companion-mcp-state.json";
+pub const STATE_PATH: &str = ProjectLock::REL_PATH;
 
 /// Prefix reserved for MCP native staging filenames.
 pub const STAGING_PREFIX: &str = ".agent-companion-mcp-stage.";
@@ -111,9 +113,26 @@ pub enum Recovery {
 #[serde(deny_unknown_fields)]
 pub struct FileIdentity {
     /// Device containing the staging file.
+    #[serde(with = "file_id")]
     pub device: u64,
     /// Inode number identifying the staging file on the device.
+    #[serde(with = "file_id")]
     pub inode: u64,
+}
+
+// TOML integers are signed. Decimal strings represent the full range of filesystem IDs.
+mod file_id {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub(super) fn serialize<S: Serializer>(id: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(id)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(D::Error::custom)
+    }
 }
 
 /// Reserved staging file with optional verified identity after exclusive creation.
@@ -181,13 +200,21 @@ impl State {
         root: &Path,
         protected: &[PathBuf],
     ) -> Result<(Self, Option<Fingerprint>), AppError> {
-        match read_project_file(root, Path::new(STATE_PATH), protected)? {
-            Some(bytes) => Ok((
-                Self::decode(&root.join(STATE_PATH), &bytes)?,
-                Some(Fingerprint::from_bytes(&bytes)),
-            )),
+        match project_state::read_section(root, protected, Section::Mcp)? {
+            Some(section) => {
+                let snapshot = Fingerprint::from_bytes(section.to_string().as_bytes());
+                Ok((
+                    Self::decode(&root.join(STATE_PATH), section)?,
+                    Some(snapshot),
+                ))
+            }
             None => Ok((Self::default(), None)),
         }
+    }
+
+    /// Writes MCP ownership and recovery state under the acquired project lock.
+    pub fn save(&self, lock: &ProjectLock, protected: &[PathBuf]) -> Result<(), AppError> {
+        project_state::write_section(lock, protected, Section::Mcp, self)
     }
 
     /// Decodes a captured state snapshot without exposing diagnostic excerpts.
@@ -195,14 +222,14 @@ impl State {
     /// # Errors
     ///
     /// Rejects invalid records and unknown versions.
-    pub fn decode(path: &Path, bytes: &[u8]) -> Result<Self, AppError> {
+    fn decode(path: &Path, section: toml::Table) -> Result<Self, AppError> {
         let invalid = |reason| AppError::InvalidMcpState {
             path: path.to_path_buf(),
             reason,
         };
-        let value = super::strict_json::parse(bytes).map_err(|_| invalid("malformed JSON"))?;
-        let state: Self =
-            serde_json::from_value(value).map_err(|_| invalid("invalid state structure"))?;
+        let state: Self = section
+            .try_into()
+            .map_err(|_| invalid("invalid state structure"))?;
         if state.version != STATE_VERSION {
             return Err(AppError::UnsupportedVersion {
                 path: path.to_path_buf(),
@@ -286,26 +313,32 @@ mod tests {
             .entry(super::Target::Codex)
             .or_default()
             .insert("test".into(), managed);
-        let bytes = serde_json::to_vec(&state).unwrap();
-        assert!(!String::from_utf8_lossy(&bytes).contains(secret));
+        let contents = toml::to_string(&state).unwrap();
+        assert!(!contents.contains(secret));
         assert_eq!(
-            State::decode(Path::new("state.json"), &bytes).unwrap(),
+            State::decode(
+                Path::new(".agent-companion.lock"),
+                contents.parse().unwrap()
+            )
+            .unwrap(),
             state
         );
-        let err = State::decode(Path::new("state.json"), secret.as_bytes()).unwrap_err();
+        let invalid = format!(r#"version = "{secret}""#).parse().unwrap();
+        let err = State::decode(Path::new(".agent-companion.lock"), invalid).unwrap_err();
         assert!(matches!(err, AppError::InvalidMcpState { .. }));
         assert!(!err.to_string().contains(secret));
     }
 
     #[test]
     fn rejects_staging_path_traversal() {
-        let data = json!({
-            "version": 1,
-            "owned": {},
-            "pending": {"codex": {"entries": {}, "staging": {"filename": "../config.toml", "identity": null}}}
-        });
+        let data = r#"version = 1
+[owned]
+[pending.codex.entries]
+[pending.codex.staging]
+filename = "../config.toml"
+"#;
         assert!(matches!(
-            State::decode(Path::new("state.json"), data.to_string().as_bytes()),
+            State::decode(Path::new(".agent-companion.lock"), data.parse().unwrap()),
             Err(AppError::InvalidMcpState {
                 reason: "invalid staging filename",
                 ..

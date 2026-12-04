@@ -261,7 +261,7 @@ fn to_posix_utf8(rel: &Path, full: &Path) -> Result<String, AppError> {
     Ok(parts.join("/"))
 }
 
-fn to_lower_hex(bytes: &[u8]) -> String {
+pub(crate) fn to_lower_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {

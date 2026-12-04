@@ -17,7 +17,7 @@ use crate::fs_ops::{
     is_managed_symlink, relative_symlink_target, remove_dir_atomic,
 };
 use crate::git::{compute_managed_ignore_entries, remove_gitignore_block, sync_gitignore};
-use crate::ledger::{self, DeployedSkill, StateLedger, now_utc_rfc3339};
+use crate::ledger::{DeployedSkill, StateLedger, now_utc_rfc3339};
 use crate::skills_manager::Catalog;
 
 /// Summary of applied changes returned by a successful transaction commit.
@@ -120,8 +120,11 @@ pub fn commit_mutation_with_hook(
     }
 
     // Fast path for clean no-op mutations with no leftover pending cleanup and no fault hooks:
-    // avoid creating .agents/.agent-companion.lock on untouched workspaces.
-    if !plan.has_changes() && matches!(hook, FaultHook::None) {
+    // avoid creating .agent-companion.lock on untouched workspaces.
+    if !plan.has_changes()
+        && matches!(hook, FaultHook::None)
+        && !crate::project_state::recovery_pending(project_root)
+    {
         let ledger = StateLedger::load(project_root)?;
         if ledger.pending_cleanup.is_empty() {
             return Ok(CommitOutcome::Applied(ExecutionSummary {
@@ -146,7 +149,6 @@ pub fn commit_mutation_with_hook(
     };
 
     let toml_path = Manifest::path_in(project_root);
-    let ledger_path = StateLedger::path_in(project_root);
     if config::snapshot_hash(&toml_path)? != plan.toml_snapshot {
         return Ok(CommitOutcome::HardBlocked(vec![
             HardBlocker::StaleSnapshot {
@@ -154,10 +156,10 @@ pub fn commit_mutation_with_hook(
             },
         ]));
     }
-    if ledger::snapshot_hash(&ledger_path)? != plan.ledger_snapshot {
+    if StateLedger::read_snapshot(project_root, protected)?.1 != plan.ledger_snapshot {
         return Ok(CommitOutcome::HardBlocked(vec![
             HardBlocker::StaleSnapshot {
-                changed_file: ".agents/.agent-companion-state.json".to_string(),
+                changed_file: ProjectLock::REL_PATH.to_string(),
             },
         ]));
     }
@@ -218,6 +220,7 @@ pub fn commit_mutation_with_hook(
         callback()?;
     }
 
+    crate::project_state::recover(&lock, protected)?;
     let mut progress = ApplyProgress::default();
     progress
         .summary
@@ -340,16 +343,16 @@ fn apply_deployments(
     if !ledger.pending_cleanup.is_empty() {
         cleanup_recorded_entries(project_root, &ledger.pending_cleanup, protected)?;
         ledger.pending_cleanup.clear();
-        ledger.save(project_root, protected)?;
+        ledger.save(lock, protected)?;
     }
     progress.skill_cleanup_done = true;
     let summary = &mut progress.summary;
 
     for (idx, op) in refreshed_plan.skill_ops.iter().enumerate() {
         execute_skill_op(
-            project_root,
             &canonical_root,
             protected,
+            lock,
             op,
             &mut ledger,
             summary,
@@ -392,16 +395,12 @@ fn apply_deployments(
             summary.gitignore_removed = remove_gitignore_block(project_root, protected)?;
         }
         GitignorePlan::Sync => {
-            let meta_present = (
-                StateLedger::path_in(project_root).is_file(),
-                lock.path().is_file(),
-            );
             let entries = compute_managed_ignore_entries(
                 project_root,
                 &refreshed_plan.target_state.effective_enabled,
                 &refreshed_plan.target_state.active_target_dirs,
                 &ledger,
-                meta_present,
+                lock.path().is_file(),
             );
             let out = sync_gitignore(project_root, &entries, protected)?;
             summary.gitignore_updated |= out.changed;
@@ -419,14 +418,15 @@ fn apply_deployments(
 }
 
 fn execute_skill_op(
-    project_root: &Path,
     canonical_root: &Path,
     protected: &[PathBuf],
+    lock: &ProjectLock,
     op: &PlannedSkillOp,
     ledger: &mut StateLedger,
     summary: &mut ExecutionSummary,
     hook: &FaultHook,
 ) -> Result<(), AppError> {
+    let project_root = canonical_root;
     let canonical_dest = project_root.join(".agents/skills").join(&op.skill);
 
     match &op.kind {
@@ -450,14 +450,14 @@ fn execute_skill_op(
 
                 let del_rec = PendingCleanup::new(CleanupOp::Del, &op.skill);
                 ledger.pending_cleanup.push(del_rec.clone());
-                ledger.save(project_root, protected)?;
+                ledger.save(lock, protected)?;
 
                 remove_dir_atomic(project_root, &canonical_dest, &del_rec, protected)?;
 
                 ledger.pending_cleanup.retain(|r| r != &del_rec);
 
                 if matches!(hook, FaultHook::AbortAfterDirDelete(s) if s == &op.skill) {
-                    ledger.save(project_root, protected)?;
+                    ledger.save(lock, protected)?;
                     return Err(AppError::FaultInjected(format!(
                         "AbortAfterDirDelete({})",
                         op.skill
@@ -467,7 +467,7 @@ fn execute_skill_op(
 
             // 3. Remove skill from ledger.deployed only after directory is gone.
             ledger.deployed.remove(&op.skill);
-            ledger.save(project_root, protected)?;
+            ledger.save(lock, protected)?;
             summary.removed.push(op.skill.clone());
         }
         SkillOpKind::UnlinkDanglingOnly { links_to_unlink } => {
@@ -483,7 +483,7 @@ fn execute_skill_op(
             let (tmp_rec, old_rec) = PendingCleanup::new_pair(&op.skill);
             ledger.pending_cleanup.push(tmp_rec.clone());
             ledger.pending_cleanup.push(old_rec.clone());
-            ledger.save(project_root, protected)?;
+            ledger.save(lock, protected)?;
 
             copy_skill_staged_with_hook(
                 project_root,
@@ -523,7 +523,7 @@ fn execute_skill_op(
                     links: op.desired_links.iter().cloned().collect(),
                 },
             );
-            ledger.save(project_root, protected)?;
+            ledger.save(lock, protected)?;
             summary.copied_or_updated.push(op.skill.clone());
         }
         SkillOpKind::AdoptAndRecord { central_hash } => {
@@ -536,7 +536,7 @@ fn execute_skill_op(
                     links: op.desired_links.iter().cloned().collect(),
                 },
             );
-            ledger.save(project_root, protected)?;
+            ledger.save(lock, protected)?;
             summary.adopted.push(op.skill.clone());
         }
         SkillOpKind::RepairHashAndLinks { central_hash } => {
@@ -549,7 +549,7 @@ fn execute_skill_op(
                     links: op.desired_links.iter().cloned().collect(),
                 },
             );
-            ledger.save(project_root, protected)?;
+            ledger.save(lock, protected)?;
             summary.repaired_links.push(op.skill.clone());
         }
         SkillOpKind::ReconcileLinksOnly => {
@@ -558,7 +558,7 @@ fn execute_skill_op(
                 // Intentionally preserve content_hash and deployed_at on link-only reconciliation.
                 entry.links = op.desired_links.iter().cloned().collect();
             }
-            ledger.save(project_root, protected)?;
+            ledger.save(lock, protected)?;
             summary.repaired_links.push(op.skill.clone());
         }
     }

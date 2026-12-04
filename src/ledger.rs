@@ -1,23 +1,19 @@
-//! Deployment state ledger codec (`.agents/.agent-companion-state.json`).
+//! Deployment state ledger codec (`.agent-companion.lock`).
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use crate::config;
 use crate::error::AppError;
-use crate::fs_ops::{
-    PendingCleanup, atomic_write_bytes, canonicalize_project_root, check_containment,
-    ensure_dir_contained,
-};
+use crate::fs_ops::{PendingCleanup, ProjectLock};
+use crate::project_state::{self, Section};
 
-pub const LEDGER_REL_PATH: &str = ".agents/.agent-companion-state.json";
 pub const CURRENT_LEDGER_VERSION: u32 = 1;
 
-/// Per-skill deployment metadata recorded in `.agents/.agent-companion-state.json`.
+/// Per-skill deployment metadata recorded in `.agent-companion.lock`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeployedSkill {
     pub content_hash: String,
@@ -26,7 +22,7 @@ pub struct DeployedSkill {
     pub links: Vec<String>,
 }
 
-/// Local deployment state ledger at `<project-root>/.agents/.agent-companion-state.json`.
+/// Local deployment state ledger at `<project-root>/.agent-companion.lock`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StateLedger {
     #[serde(default = "default_version")]
@@ -52,28 +48,31 @@ fn default_version() -> u32 {
 }
 
 impl StateLedger {
-    /// Returns the path to `.agents/.agent-companion-state.json` under `project_root`.
+    /// Returns the path to `.agent-companion.lock` under `project_root`.
     pub fn path_in(project_root: &Path) -> PathBuf {
-        project_root.join(LEDGER_REL_PATH)
+        project_root.join(ProjectLock::REL_PATH)
     }
 
-    /// Loads the state ledger, returning `StateLedger::default()` when absent.
+    /// Loads the skill section of project state, defaulting to an empty ledger.
     pub fn load(project_root: &Path) -> Result<Self, AppError> {
-        let path = Self::path_in(project_root);
-        let bytes = match fs::read(&path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => {
-                return Err(AppError::io(
-                    format!("reading state ledger '{}'", path.display()),
-                    e,
-                ));
-            }
+        Self::read_snapshot(project_root, &[]).map(|(ledger, _)| ledger)
+    }
+
+    pub(crate) fn read_snapshot(
+        root: &Path,
+        protected: &[PathBuf],
+    ) -> Result<(Self, Option<[u8; 32]>), AppError> {
+        let Some(section) = project_state::read_section(root, protected, Section::Skills)? else {
+            return Ok((Self::default(), None));
         };
-
-        let ledger: Self = serde_json::from_slice(&bytes)
-            .map_err(|e| AppError::json(format!("parsing state ledger '{}'", path.display()), e))?;
-
+        let path = Self::path_in(root);
+        let snapshot = Sha256::digest(section.to_string().as_bytes()).into();
+        let ledger: Self = section
+            .try_into()
+            .map_err(|_| AppError::InvalidProjectState {
+                path: path.clone(),
+                reason: "invalid skill state structure",
+            })?;
         if ledger.version == 0 || ledger.version > CURRENT_LEDGER_VERSION {
             return Err(AppError::UnsupportedVersion {
                 path,
@@ -82,7 +81,7 @@ impl StateLedger {
             });
         }
 
-        Ok(ledger)
+        Ok((ledger, Some(snapshot)))
     }
 
     /// Sorts and deduplicates per-skill `links` for deterministic JSON diffs.
@@ -93,32 +92,17 @@ impl StateLedger {
         }
     }
 
-    /// Containment-checks `.agents/` and atomically writes `.agents/.agent-companion-state.json`.
-    pub fn save(&self, project_root: &Path, protected: &[PathBuf]) -> Result<(), AppError> {
-        let canonical_root = canonicalize_project_root(project_root)?;
-        let agents_dir = project_root.join(".agents");
-        ensure_dir_contained(&agents_dir, &canonical_root, protected)?;
-
-        let path = Self::path_in(project_root);
-        check_containment(&path, &canonical_root, protected)?;
-
+    /// Writes skill deployment state under the already acquired project lock.
+    pub fn save(&self, lock: &ProjectLock, protected: &[PathBuf]) -> Result<(), AppError> {
         let mut normalized = self.clone();
         normalized.normalize();
-        let mut json = serde_json::to_string_pretty(&normalized)
-            .map_err(|e| AppError::json("serializing state ledger", e))?;
-        json.push('\n');
-        atomic_write_bytes(&path, json.as_bytes())
+        project_state::write_section(lock, protected, Section::Skills, &normalized)
     }
 }
 
 /// Returns the current UTC timestamp formatted as RFC 3339 (e.g. `2026-12-02T01:00:00Z`).
 pub fn now_utc_rfc3339() -> String {
     Timestamp::now().to_string()
-}
-
-/// Computes the SHA-256 hash of raw file bytes at `path`, or `Ok(None)` if absent.
-pub fn snapshot_hash(path: &Path) -> Result<Option<[u8; 32]>, AppError> {
-    config::snapshot_hash(path)
 }
 
 #[cfg(test)]
@@ -128,9 +112,16 @@ mod tests {
     use tempfile::TempDir;
 
     use crate::error::{AppError, HardBlocker};
-    use crate::fs_ops::{CleanupOp, PendingCleanup};
+    use crate::fs_ops::{CleanupOp, PendingCleanup, ProjectLock};
+    use crate::project_state::{self, Section};
 
-    use super::{DeployedSkill, StateLedger, now_utc_rfc3339, snapshot_hash};
+    use super::{DeployedSkill, StateLedger, now_utc_rfc3339};
+
+    fn write_section(root: &std::path::Path, source: &str) {
+        let value: toml::Table = source.parse().unwrap();
+        let lock = ProjectLock::try_acquire(root, &[]).unwrap();
+        project_state::write_section(&lock, &[], Section::Skills, &value).unwrap();
+    }
 
     #[test]
     fn ledger_empty_corrupt_version_and_roundtrip() {
@@ -140,29 +131,32 @@ mod tests {
 
         // Missing -> default
         assert_eq!(StateLedger::load(&proj).unwrap(), StateLedger::default());
-        assert_eq!(snapshot_hash(&StateLedger::path_in(&proj)).unwrap(), None);
+        assert_eq!(StateLedger::read_snapshot(&proj, &[]).unwrap().1, None);
 
-        // Corrupt JSON fails cleanly
+        // Invalid skill state fails cleanly
         fs::create_dir_all(proj.join(".agents")).unwrap();
-        fs::write(StateLedger::path_in(&proj), b"{not valid json").unwrap();
+        write_section(&proj, r#"version = "not a ledger""#);
         assert!(matches!(
             StateLedger::load(&proj).unwrap_err(),
-            AppError::Json { .. }
+            AppError::InvalidProjectState { .. }
         ));
 
         // Unsupported version fails fast
-        fs::write(StateLedger::path_in(&proj), br#"{"version": 42}"#).unwrap();
+        write_section(&proj, "version = 42");
         assert!(matches!(
             StateLedger::load(&proj).unwrap_err(),
             AppError::UnsupportedVersion { found: 42, .. }
         ));
 
         // Older file omitting pending_cleanup defaults to []
-        fs::write(
-            StateLedger::path_in(&proj),
-            br#"{"version":1,"deployed":{"a":{"content_hash":"sha256:00","deployed_at":"2026-12-02T01:00:00Z","links":[]}}}"#,
-        )
-        .unwrap();
+        write_section(
+            &proj,
+            r#"version = 1
+[deployed.a]
+content_hash = "sha256:00"
+deployed_at = "2026-12-02T01:00:00Z"
+links = []"#,
+        );
         let legacy = StateLedger::load(&proj).unwrap();
         assert!(legacy.pending_cleanup.is_empty());
         assert!(legacy.deployed.contains_key("a"));
@@ -187,16 +181,15 @@ mod tests {
             .pending_cleanup
             .push(PendingCleanup::new(CleanupOp::Tmp, "rust-review"));
 
-        ledger.save(&proj, &[]).unwrap();
-        assert!(snapshot_hash(&StateLedger::path_in(&proj)).unwrap().is_some());
+        ledger
+            .save(&ProjectLock::try_acquire(&proj, &[]).unwrap(), &[])
+            .unwrap();
+        assert!(StateLedger::read_snapshot(&proj, &[]).unwrap().1.is_some());
 
         let reloaded = StateLedger::load(&proj).unwrap();
         assert_eq!(
             reloaded.deployed["rust-review"].links,
-            vec![
-                ".codex/skills/rust-review",
-                ".cursor/skills/rust-review",
-            ]
+            vec![".codex/skills/rust-review", ".cursor/skills/rust-review",]
         );
         assert_eq!(reloaded.pending_cleanup.len(), 1);
     }
@@ -207,23 +200,29 @@ mod tests {
         let proj = tmp.path().join("proj");
         fs::create_dir_all(proj.join(".agents")).unwrap();
 
-        // Unknown op fails JSON deserialization
-        fs::write(
-            StateLedger::path_in(&proj),
-            br#"{"version":1,"deployed":{},"pending_cleanup":[{"op":"evil","skill":"x","nonce":"0123456789abcdef"}]}"#,
-        )
-        .unwrap();
+        // Unknown op fails deserialization
+        write_section(
+            &proj,
+            r#"version = 1
+[[pending_cleanup]]
+op = "evil"
+skill = "x"
+nonce = "0123456789abcdef""#,
+        );
         assert!(matches!(
             StateLedger::load(&proj).unwrap_err(),
-            AppError::Json { .. }
+            AppError::InvalidProjectState { .. }
         ));
 
         // Traversal skill name deserializes cleanly and is caught by PendingCleanup::resolve_path
-        fs::write(
-            StateLedger::path_in(&proj),
-            br#"{"version":1,"deployed":{},"pending_cleanup":[{"op":"del","skill":"../docs","nonce":"0123456789abcdef"}]}"#,
-        )
-        .unwrap();
+        write_section(
+            &proj,
+            r#"version = 1
+[[pending_cleanup]]
+op = "del"
+skill = "../docs"
+nonce = "0123456789abcdef""#,
+        );
         let loaded = StateLedger::load(&proj).unwrap();
         let err = loaded.pending_cleanup[0]
             .resolve_path(&proj, &[])

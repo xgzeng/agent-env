@@ -36,10 +36,10 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
   - Live read-only visibility into Skills Manager's central skill library, agent registry, skill presets, tags, and global deployments.
   - Read-only consumption of the user's local MCP registry (`$XDG_CONFIG_HOME/agent-companion/mcp.toml` or `~/.config/agent-companion/mcp.toml`) defining stdio and Streamable HTTP servers and MCP presets under stable IDs.
 - **Single-copy skill deployment**: copies enabled skills from Skills Manager into `.agents/skills/<skill>` and creates relative symlinks in active non-canonical agent directories.
-- **Project-native MCP deployment**: renders enabled MCP servers into supported project config files (Codex `.codex/config.toml`, Claude Code `.mcp.json`, Google Antigravity CLI `.agents/mcp_config.json` on Linux), tracking verified ownership in `.agents/.agent-companion-mcp-state.json` and preserving unrelated native config, comments, approval flags, and unmanaged entries.
+- **Project-native MCP deployment**: renders enabled MCP servers into supported project config files (Codex `.codex/config.toml`, Claude Code `.mcp.json`, Google Antigravity CLI `.agents/mcp_config.json` on Linux), tracking verified ownership in `.agent-companion.lock` and preserving unrelated native config, comments, approval flags, and unmanaged entries.
 - **Shared project-level agent targeting (`[agents] disabled`)**: controls both non-canonical skill symlinking and MCP target eligibility per repository for agents enabled in Skills Manager.
 - **Unified interactive TUI (`ratatui`)**: inline Agents strip, single searchable & filterable table combining skill presets, skills, MCP presets, and MCP servers, contextual preview pane, explicit MCP & destructive-action review before saving, drift badges, and Git-awareness indicators.
-- **Managed `.gitignore` support**: maintains a marker-fenced `.gitignore` block covering managed skill copies, managed symlinks, and private `.agents/.agent-companion-*` state/lock/staging files while leaving `.agent-companion.toml`, unmanaged local skills, and shared native MCP config files outside the ignore block.
+- **Managed `.gitignore` support**: maintains a marker-fenced `.gitignore` block covering managed skill copies, managed symlinks, the project lock, and temporary state and MCP staging files while leaving `.agent-companion.toml`, unmanaged local skills, and shared native MCP config files outside the ignore block.
 - **Scoped & combined CLI workflows**: supports combined reconciliation (`agc sync`), skills-only reconciliation (`agc sync --skill`), and MCP-only reconciliation (`agc sync --mcp`), each with `--dry-run` preview and crash-safe recovery.
 
 ### Explicit Non-Goals (Current Baseline)
@@ -82,17 +82,16 @@ Within `<project-root>`:
    - **`.mcp.json`** (`mcpServers.<id>`) for Claude Code.
    - **`.agents/mcp_config.json`** (`mcpServers.<id>`) for Google Antigravity CLI (`agy`).
    - Unrelated settings, comments (in TOML), tool/approval keys, and unmanaged servers in these shared files are preserved intact.
-4. **Private local state & lock files (under `.agents/`, gitignored)**:
-   - `.agents/.agent-companion-state.json` (deployed skill hashes, created symlinks, and skill cleanup staging).
-   - `.agents/.agent-companion-mcp-state.json` (verified MCP entry ownership fingerprints and crash-recovery journal).
-   - `.agents/.agent-companion.lock` (advisory project lock serializing all skill and MCP mutations).
+4. **Private project state and advisory lock**:
+   - The root-level `.agent-companion.lock` serializes skill and MCP mutations. It stores deployed skill hashes, symlinks and cleanup records alongside MCP ownership fingerprints and pending native writes in a versioned TOML document.
+   - A temporary recovery copy lets Agent Companion finish an interrupted state write. Managed Git ignore rules cover the state file and temporary records.
 5. **Unified project-level agent toggles**:
    - Project agent exclusions (`[agents] disabled`) control **both** non-canonical skill symlinks and MCP target deployment.
    - Canonical `.agents/skills/` copies remain available whenever skills are enabled; for MCP targets that use `.agents/skills` (such as Antigravity CLI), disabling the agent removes its managed MCP entries from `.agents/mcp_config.json` while keeping canonical skills in `.agents/skills/`. Shared skill directories (e.g., `trae` and `trae_cn` sharing `.trae/skills`) stay linked while at least one peer agent remains active.
 
 ### 4.2 Supported Team Git Workflows
-- **Manifest + Shared Native MCP Configs (Default)**: With `gitignore = true` by default, `agent-companion` automatically maintains the managed `.gitignore` block for deployed skill copies, symlinks, and private `.agents/.agent-companion-*` files, while leaving `.agent-companion.toml` and native MCP config files (`.mcp.json`, `.codex/config.toml`, `.agents/mcp_config.json`) trackable. Teammates pull, ensure matching Skills Manager skills and `mcp.toml` definitions exist locally, and run `agc sync` to hydrate skills and adopt matching native MCP entries without rewriting clean files.
-- **Vendored Skill Copies Workflow**: Opt out of managed ignoring via `agc gitignore --remove` (stripping the managed block and setting `gitignore = false`), then commit `.agent-companion.toml`, `.agents/skills/`, relative agent symlinks, and any desired native MCP config files (keeping `.agents/.agent-companion-*` local). On a fresh clone, `agc sync` adopts matching vendored skill copies and matching native MCP entries cleanly without conflict prompts.
+- **Manifest + Shared Native MCP Configs (Default)**: With `gitignore = true` by default, `agent-companion` automatically maintains the managed `.gitignore` block for deployed skill copies, symlinks, and private lock and recovery files, while leaving `.agent-companion.toml` and native MCP config files (`.mcp.json`, `.codex/config.toml`, `.agents/mcp_config.json`) trackable. Teammates pull, ensure matching Skills Manager skills and `mcp.toml` definitions exist locally, and run `agc sync` to hydrate skills and adopt matching native MCP entries without rewriting clean files.
+- **Vendored Skill Copies Workflow**: Opt out of managed ignoring via `agc gitignore --remove` (stripping the managed block and setting `gitignore = false`), then commit `.agent-companion.toml`, `.agents/skills/`, relative agent symlinks, and any desired native MCP config files (keeping the lock and recovery files local). On a fresh clone, `agc sync` adopts matching vendored skill copies and matching native MCP entries cleanly without conflict prompts.
 
 ---
 
@@ -179,7 +178,7 @@ disabled = ["remote-search"]
 | `Unsupported mapping` | Selected server uses a transport or credential reference that the target agent cannot represent on this platform (hard blocker). |
 
 ### 6.2 Core User Safety Guarantees
-1. **Serialized locking & all-or-nothing preflight**: Every mutating CLI and TUI operation validates path containment, catalog/registry inputs, and target files up front before writing, then re-verifies snapshots under `.agents/.agent-companion.lock`. Hitting a blocker or cancelling a prompt makes zero changes to `.agent-companion.toml` or project files.
+1. **Serialized locking & all-or-nothing preflight**: Every mutating CLI and TUI operation validates path containment, catalog/registry inputs, and target files up front before writing, then re-verifies snapshots under `.agent-companion.lock`. Hitting a blocker or cancelling a prompt makes zero changes to `.agent-companion.toml` or project files.
 2. **Unconditional hard blockers (never bypassed by `--force`)**:
    - Requesting to enable a skill, skill preset, MCP server, or MCP preset that is absent from its local catalog/registry, or using an invalid ID.
    - Missing, unreadable, or malformed `mcp.toml` when the operation includes MCP and the project has active MCP selections, managed MCP entries, or pending MCP recovery.
@@ -202,7 +201,7 @@ disabled = ["remote-search"]
 - **Managed fenced `.gitignore` block**:
   - Enabled by default (`gitignore = true`) and kept synced automatically across skill, MCP, preset, and agent mutations (or whenever a managed block already exists in `.gitignore`).
   - Refreshable via `agc gitignore` (`i` in TUI) and removable via `agc gitignore --remove` (which strips the fenced block and sets `gitignore = false`).
-  - Updates only lines inside `# >>> agent-companion managed (do not edit) >>>` ... `# <<< agent-companion managed <<<`, covering per-skill managed copies, managed symlinks, preserved deployments, `.agents/.agent-companion-state.json`, `.agents/.agent-companion-mcp-state.json`, `.agents/.agent-companion.lock`, and temporary MCP staging files.
+  - Updates only lines inside `# >>> agent-companion managed (do not edit) >>>` ... `# <<< agent-companion managed <<<`, covering per-skill managed copies, managed symlinks, preserved deployments, `.agent-companion.lock`, its recovery files, and temporary MCP staging files.
   - Scoped mutations preserve the other domain's ignore entries. Never uses a blanket `.agents/skills/` ignore, never ignores `.agent-companion.toml` or shared native MCP config files (`.mcp.json`, `.codex/config.toml`, `.agents/mcp_config.json`), and never runs `git rm --cached` automatically.
 
 ---
@@ -284,7 +283,7 @@ Dry-run previews (`agc sync --dry-run`, `agc sync --skill --dry-run`, `agc sync 
 
 - **Performance**: TUI cold start to first rendered frame < 150 ms on local SSDs; responsive navigation with 50+ agents, 100+ library skills, and MCP registry entries.
 - **Terminal Hygiene**: Always restore raw mode and alternate screen on normal exit, errors, and panics.
-- **Idempotency & Crash-Safe Convergence**: Repeating `enable`, `disable`, `sync`, or `sync --mcp` on a converged project is a clean no-op. Interrupted multi-file skill swaps or native MCP config replacements recover deterministically on retry via `.agents/.agent-companion-state.json` and `.agents/.agent-companion-mcp-state.json`.
+- **Idempotency & Crash-Safe Convergence**: Repeating `enable`, `disable`, `sync`, or `sync --mcp` on a converged project is a clean no-op. Interrupted multi-file skill swaps or native MCP config replacements recover deterministically on retry via `.agent-companion.lock`.
 - **Security & Secret Redaction**: Never follow symlinks below `<project-root>` when reading or replacing native MCP files; create staging files with owner-only permissions; keep resolved credentials and raw native config values out of all generated files, diagnostics, and journals.
 - **Verification**: Validated by the 12 skill integration & fault-injection scenarios in [02_DESIGN.md §7](02_DESIGN.md#7-verification--acceptance-test-specification), the MCP acceptance scenarios in [mcp-support.md](proposals/archive/mcp-support.md#acceptance-scenarios), and live client verification probes (`tests/live/mcp_compat.py`).
 
@@ -323,6 +322,6 @@ Detailed requirements for project-level MCP selection, native rendering, ownersh
 - **Exact-match adoption**: An exact match compares the complete parsed server entry with the configuration `agent-companion` would write for that agent (ignoring formatting and key order). A dry run reports the match without recording ownership; apply rechecks the entry under lock before recording management.
 - **Canonical connection drift vs. preserved extra fields**: For both created and adopted entries, compare canonical adapter-owned connection keys (transport, process, environment, endpoint, header, and authentication keys, including absent optional keys) against the last deployed fingerprint. Manually added optional connection keys count as edits. Updates replace owned connection keys while preserving unrelated fields (such as agent approval or tool settings); removals that would discard unrelated fields list those field names and require confirmation.
 - **Edit-loss review & hard blockers**: Manual edits to managed connection fields report the server ID, agent, config path, and proposed replacement or removal, requiring CLI `--force` or TUI confirmation (rechecked under lock). Differing unmanaged entries, malformed input, unavailable required registry data, unsafe paths, and unresolved recovery or concurrency conflicts are hard blockers.
-- **Atomic file snapshots**: Under `.agents/.agent-companion.lock`, each native file is planned and rechecked against a full-file byte snapshot immediately before atomic sibling replacement. Any concurrent change anywhere in the file invalidates the plan before replacement.
-- **Redacted recovery journal**: Before writing a native file, `.agents/.agent-companion-mcp-state.json` persists the agent, server ID, intended ownership transition, and whole-entry SHA-256 fingerprints or absence markers (never raw entry contents or literal credentials). If a late failure interrupts apply, CLI and TUI report whether the manifest was saved and which actions completed or remain pending.
+- **Atomic file snapshots**: Under `.agent-companion.lock`, each native file is planned and rechecked against a full-file byte snapshot immediately before atomic sibling replacement. Any concurrent change anywhere in the file invalidates the plan before replacement.
+- **Redacted recovery journal**: Before writing a native file, `.agent-companion.lock` persists the agent, server ID, intended ownership transition, and whole-entry SHA-256 fingerprints or absence markers (never raw entry contents or literal credentials). If a late failure interrupts apply, CLI and TUI report whether the manifest was saved and which actions completed or remain pending.
 - **Release acceptance**: Covered by the numbered scenarios and release checks in [mcp-support.md](proposals/archive/mcp-support.md#acceptance-scenarios), including cross-version data preservation, degraded TUI operation, credential redaction, and convergence after interrupted multi-file writes.

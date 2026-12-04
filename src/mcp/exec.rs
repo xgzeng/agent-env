@@ -77,7 +77,7 @@ pub fn apply_locked_with_hook(
     protected: &[PathBuf],
     plan: &Plan,
     approval: Approval,
-    _lock: &ProjectLock,
+    lock: &ProjectLock,
     mut hook: impl FnMut(FaultPoint, super::paths::Target) -> Result<(), AppError>,
 ) -> Outcome {
     let mut output = Outcome {
@@ -94,7 +94,15 @@ pub fn apply_locked_with_hook(
             .collect(),
         ..Outcome::default()
     };
-    if let Err(error) = apply_files(root, protected, plan, approval, &mut output, &mut hook) {
+    if let Err(error) = apply_files(
+        root,
+        protected,
+        plan,
+        approval,
+        lock,
+        &mut output,
+        &mut hook,
+    ) {
         output.failure = Some(error);
     }
     output
@@ -105,9 +113,17 @@ fn apply_files(
     protected: &[PathBuf],
     plan: &Plan,
     approval: Approval,
+    lock: &ProjectLock,
     output: &mut Outcome,
     hook: &mut impl FnMut(FaultPoint, super::paths::Target) -> Result<(), AppError>,
 ) -> Result<(), AppError> {
+    let canonical_root = canonicalize_project_root(root)?;
+    if lock.path() != canonical_root.join(ProjectLock::REL_PATH) {
+        return Err(AppError::InvalidProjectRoot {
+            path: canonical_root,
+            reason: "project lock belongs to another project".into(),
+        });
+    }
     if !plan.blockers.is_empty() {
         return Err(AppError::McpApply {
             reason: plan.blockers.join("\n"),
@@ -128,7 +144,7 @@ fn apply_files(
         check_snapshot(root, file, protected)?;
     }
     if !plan.has_changes() {
-        return Ok(());
+        return crate::project_state::recover(lock, protected);
     }
     let (mut state, snapshot) = State::read_snapshot(root, protected)?;
     if snapshot != plan.state_snapshot {
@@ -137,12 +153,13 @@ fn apply_files(
         }
         .into());
     }
+    crate::project_state::recover(lock, protected)?;
     for file in &plan.files {
         if !file.pending && file.actions.is_empty() {
             continue;
         }
         hook(FaultPoint::BeforeFile, file.target)?;
-        apply_file(root, protected, file, approval, &mut state, output, hook)?;
+        apply_file(protected, file, approval, lock, &mut state, output, hook)?;
         output.completed.extend(
             file.actions
                 .iter()
@@ -155,14 +172,15 @@ fn apply_files(
 }
 
 fn apply_file(
-    root: &Path,
     protected: &[PathBuf],
     file: &FilePlan,
     approval: Approval,
+    lock: &ProjectLock,
     state: &mut State,
     output: &mut Outcome,
     hook: &mut impl FnMut(FaultPoint, super::paths::Target) -> Result<(), AppError>,
 ) -> Result<(), AppError> {
+    let root = lock.project_root();
     check_snapshot(root, file, protected)?;
     let relative = Path::new(file.target.relative_path());
     let path = checked_file_path(root, relative, protected)?;
@@ -206,7 +224,7 @@ fn apply_file(
                 }),
             },
         );
-        write_state(root, protected, state)?;
+        state.save(lock, protected)?;
 
         let stage_relative = relative.with_file_name(&filename);
         let stage = checked_file_path(root, &stage_relative, protected)?;
@@ -226,7 +244,7 @@ fn apply_file(
                 inode: metadata.ino(),
             });
         }
-        write_state(root, protected, state)?;
+        state.save(lock, protected)?;
         staged
             .write_all(bytes)
             .map_err(|error| io("writing MCP staging file", &stage, error))?;
@@ -265,7 +283,7 @@ fn apply_file(
         record_ownership(state, file.target, action);
     }
     state.pending.remove(&file.target);
-    write_state(root, protected, state)
+    state.save(lock, protected)
 }
 
 fn record_ownership(state: &mut State, target: super::paths::Target, action: &Action) {
@@ -339,46 +357,6 @@ fn cleanup_stage(
     File::from(directory)
         .sync_all()
         .map_err(|error| io("syncing former MCP staging directory", &path, error))
-}
-
-pub(crate) fn write_state(
-    root: &Path,
-    protected: &[PathBuf],
-    state: &State,
-) -> Result<(), AppError> {
-    let relative = Path::new(STATE_PATH);
-    let path = checked_file_path(root, relative, protected)?;
-    ensure_parent(root, &path)?;
-    let mut bytes = serde_json::to_vec_pretty(state).map_err(|_| AppError::InvalidMcpState {
-        path: path.clone(),
-        reason: "state cannot be serialized",
-    })?;
-    bytes.push(b'\n');
-    let stage_relative = relative.with_file_name(format!(
-        ".agent-companion-mcp-state.tmp.{}",
-        generate_nonce_hex16()
-    ));
-    let stage = checked_file_path(root, &stage_relative, protected)?;
-    let directory = open_parent(root, relative, protected)?;
-    let mut file = create_private(&directory, &stage)?;
-    let result = (|| {
-        file.write_all(&bytes)
-            .map_err(|error| io("writing MCP state", &stage, error))?;
-        file.sync_all()
-            .map_err(|error| io("syncing MCP state", &stage, error))?;
-        let path = checked_file_path(root, relative, protected)?;
-        let current_directory = open_parent(root, relative, protected)?;
-        replace_private(&directory, &current_directory, &stage, &path)?;
-        File::from(current_directory)
-            .sync_all()
-            .map_err(|error| io("syncing MCP state directory", &path, error))
-    })();
-    if result.is_err()
-        && let Some(name) = stage.file_name()
-    {
-        let _ = unlinkat(&directory, name, AtFlags::empty());
-    }
-    result
 }
 
 fn create_private(directory: &OwnedFd, path: &Path) -> Result<File, AppError> {

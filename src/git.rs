@@ -106,18 +106,12 @@ pub fn compute_managed_ignore_entries(
     effective_enabled: &BTreeSet<String>,
     active_dirs: &BTreeSet<String>,
     ledger: &StateLedger,
-    metadata_present: (bool, bool),
+    lock_present: bool,
 ) -> Vec<String> {
     let mut entries = BTreeSet::new();
 
-    if metadata_present.0 {
-        entries.insert("/.agents/.agent-companion-state.json".to_string());
-    }
-    if metadata_present.1 {
-        entries.insert("/.agents/.agent-companion.lock".to_string());
-    }
-    if fs::symlink_metadata(project_root.join(crate::mcp::journal::STATE_PATH)).is_ok() {
-        entries.extend(mcp_private_ignore_entries());
+    if lock_present {
+        entries.extend(private_state_ignore_entries());
     }
 
     for skill in effective_enabled {
@@ -149,14 +143,15 @@ pub fn compute_managed_ignore_entries(
     entries.into_iter().collect()
 }
 
-fn mcp_private_ignore_entries() -> impl Iterator<Item = String> {
+fn private_state_ignore_entries() -> impl Iterator<Item = String> {
     let prefix = crate::mcp::journal::STAGING_PREFIX;
     [
-        format!("/{}", crate::mcp::journal::STATE_PATH),
+        format!("/{}", crate::fs_ops::ProjectLock::REL_PATH),
+        format!("/{}", crate::project_state::RECOVERY_PATH),
+        format!("/{}*", crate::project_state::STAGE_PREFIX),
         format!("/{prefix}*"),
         format!("/.agents/{prefix}*"),
         format!("/.codex/{prefix}*"),
-        "/.agents/.agent-companion-mcp-state.tmp.*".into(),
     ]
     .into_iter()
 }
@@ -169,7 +164,7 @@ fn mcp_private_ignore_entries() -> impl Iterator<Item = String> {
 pub fn mcp_ignore_entries(root: &Path, protected: &[PathBuf]) -> Result<Vec<String>, AppError> {
     let path = root.join(".gitignore");
     validate_gitignore_path(root, &path, protected)?;
-    let mut entries = BTreeSet::from(["/.agents/.agent-companion.lock".to_string()]);
+    let mut entries = BTreeSet::new();
     match fs::read_to_string(&path) {
         Ok(content) => {
             let lines: Vec<_> = content.split('\n').collect();
@@ -180,7 +175,7 @@ pub fn mcp_ignore_entries(root: &Path, protected: &[PathBuf]) -> Result<Vec<Stri
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
         Err(error) => return Err(AppError::io(format!("reading '{}'", path.display()), error)),
     }
-    entries.extend(mcp_private_ignore_entries());
+    entries.extend(private_state_ignore_entries());
     Ok(entries.into_iter().collect())
 }
 
@@ -532,14 +527,18 @@ mod tests {
             },
         );
 
-        let entries = compute_managed_ignore_entries(&proj, &eff, &active_dirs, &ledger, (true, true));
+        let entries = compute_managed_ignore_entries(&proj, &eff, &active_dirs, &ledger, true);
         assert_eq!(
             entries,
             vec![
-                "/.agents/.agent-companion-state.json",
-                "/.agents/.agent-companion.lock",
+                "/.agent-companion-mcp-stage.*",
+                "/.agent-companion.lock",
+                "/.agent-companion.lock.recovery",
+                "/.agent-companion.lock.tmp.*",
+                "/.agents/.agent-companion-mcp-stage.*",
                 "/.agents/skills/deferred-skill/",
                 "/.agents/skills/rust-review/",
+                "/.codex/.agent-companion-mcp-stage.*",
                 "/.codex/skills/rust-review",
                 "/.cursor/skills/deferred-skill",
             ]
@@ -550,20 +549,11 @@ mod tests {
         // After disabling final skill, lock & state remain ignored if still present on disk.
         let empty = BTreeSet::new();
         let empty_ledger = StateLedger::default();
-        let retained = compute_managed_ignore_entries(
-            &proj,
-            &empty,
-            &active_dirs,
-            &empty_ledger,
-            (true, true),
-        );
-        assert_eq!(
-            retained,
-            vec![
-                "/.agents/.agent-companion-state.json",
-                "/.agents/.agent-companion.lock",
-            ]
-        );
+        let retained =
+            compute_managed_ignore_entries(&proj, &empty, &active_dirs, &empty_ledger, true);
+        let expected: std::collections::BTreeSet<_> =
+            super::private_state_ignore_entries().collect();
+        assert_eq!(retained, expected.into_iter().collect::<Vec<_>>());
     }
 
     #[test]
@@ -606,7 +596,7 @@ mod tests {
         fs::write(proj.join(".gitignore"), "target/\n*.log\n").unwrap();
 
         let entries = vec![
-            "/.agents/.agent-companion.lock".to_string(),
+            "/.agent-companion.lock".to_string(),
             "/.agents/skills/alpha/".to_string(),
             "/.codex/skills/alpha".to_string(),
         ];
@@ -624,7 +614,7 @@ mod tests {
 
         // Update block in place without duplicating user lines
         let entries2 = vec![
-            "/.agents/.agent-companion.lock".to_string(),
+            "/.agent-companion.lock".to_string(),
             "/.agents/skills/alpha/".to_string(),
         ];
         sync_gitignore(&proj, &entries2, &[]).unwrap();

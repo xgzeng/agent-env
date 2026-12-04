@@ -192,7 +192,10 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     assert!(matches!(err, AppError::FaultInjected(_)));
     assert!(!Manifest::path_in(&ws.project).exists());
     assert!(!ws.project.join(".agents/skills/s1").exists());
-    assert!(!StateLedger::path_in(&ws.project).exists());
+    assert_eq!(
+        StateLedger::load(&ws.project).unwrap(),
+        StateLedger::default()
+    );
 
     // #6(b): FailAfterNthSkill(1) -> manifest written, s1 deployed, s2 missing -> sync converges
     let err = commit_mutation_with_hook(
@@ -252,7 +255,9 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
         skill: "../docs".into(),
         nonce: "0123456789abcdef".into(),
     });
-    bad_ledger.save(&ws.project, &[]).unwrap();
+    bad_ledger
+        .save(&ProjectLock::try_acquire(&ws.project, &[]).unwrap(), &[])
+        .unwrap();
 
     let abort_sync = ws.run_cli(&["sync"]);
     assert!(!abort_sync.status.success());
@@ -264,7 +269,9 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     // Restore valid pending_cleanup and run plain sync -> recovers s1, cleans recorded backups,
     // preserves .old-review-notes/ and leaves Outdated s2 untouched!
     bad_ledger.pending_cleanup = backup_recs;
-    bad_ledger.save(&ws.project, &[]).unwrap();
+    bad_ledger
+        .save(&ProjectLock::try_acquire(&ws.project, &[]).unwrap(), &[])
+        .unwrap();
     assert!(ws.run_cli(&["sync"]).status.success());
     assert_eq!(
         fs::read_to_string(ws.project.join(".agents/skills/s1/SKILL.md")).unwrap(),
@@ -1197,7 +1204,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     use std::process::Command;
 
     use agent_companion::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
-    use agent_companion::mcp::journal::{STATE_PATH, State};
+    use agent_companion::mcp::journal::State;
     use agent_companion::mcp::paths::Target;
     use agent_companion::mcp::plan::plan;
 
@@ -1261,8 +1268,8 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
         assert!(interrupted.failure.is_some());
     }
     assert!(!State::load(&ws.project, &[]).unwrap().pending.is_empty());
+    let mcp_before = State::load(&ws.project, &[]).unwrap();
     let preserved = [
-        STATE_PATH,
         Target::Codex.relative_path(),
         ".agent-companion.toml",
     ]
@@ -1278,6 +1285,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     assert!(!link.exists());
     run(&["sync", "--skill"]);
     assert!(link.is_symlink());
+    assert_eq!(State::load(&ws.project, &[]).unwrap(), mcp_before);
     for (path, bytes) in preserved {
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
