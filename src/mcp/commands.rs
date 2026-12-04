@@ -53,21 +53,21 @@ pub fn protected_paths(catalog: &Catalog) -> Vec<PathBuf> {
     catalog.protected_paths(home.as_deref())
 }
 
-/// Stages one selection under the project lock without applying native config changes.
+/// Stages a batch of selections under the project lock without applying native config changes.
 ///
 /// # Errors
 ///
 /// Rejects invalid IDs, missing enable targets, and manifest write errors.
-pub fn stage_selection(
+pub fn stage_selections(
     root: &Path,
     registry_path: &Path,
-    change: &SelectionChange,
+    changes: &[SelectionChange],
     protected: &[PathBuf],
 ) -> Result<bool, AppError> {
     let _lock = ProjectLock::try_acquire(root, protected)?;
     let original = Manifest::load(root)?;
     let mut updated = original.clone();
-    change_selection(&mut updated, change, registry_path)?;
+    change_selections(&mut updated, changes, registry_path)?;
     updated.normalize();
     let mut original = original;
     original.normalize();
@@ -89,25 +89,58 @@ pub fn change_selection(
     change: &SelectionChange,
     registry_path: &Path,
 ) -> Result<(), AppError> {
-    let (id, enable, preset) = match change {
-        SelectionChange::EnableServer(id) => (id, true, false),
-        SelectionChange::DisableServer(id) => (id, false, false),
-        SelectionChange::EnablePreset(id) => (id, true, true),
-        SelectionChange::DisablePreset(id) => (id, false, true),
+    change_selections(manifest, std::slice::from_ref(change), registry_path)
+}
+
+fn change_selections(
+    manifest: &mut Manifest,
+    changes: &[SelectionChange],
+    registry_path: &Path,
+) -> Result<(), AppError> {
+    let registry = if changes.iter().any(|change| {
+        matches!(
+            change,
+            SelectionChange::EnableServer(_) | SelectionChange::EnablePreset(_)
+        )
+    }) {
+        registry::load(registry_path)?
+    } else {
+        None
     };
-    if !valid_id(id) {
-        return Err(AppError::McpApply {
-            reason: "invalid MCP selection ID".into(),
-        });
-    }
-    if enable {
-        let source = registry::load(registry_path)?.ok_or_else(|| AppError::McpApply {
-            reason: format!("MCP registry is missing at '{}'", registry_path.display()),
-        })?;
-        let exists = if preset {
-            source.presets.contains_key(id)
-        } else {
-            source.servers.contains_key(id)
+    change_selections_from_registry(manifest, changes, registry.as_ref(), registry_path)
+}
+
+pub(crate) fn change_selections_from_registry(
+    manifest: &mut Manifest,
+    changes: &[SelectionChange],
+    registry: Option<&registry::Registry>,
+    registry_path: &Path,
+) -> Result<(), AppError> {
+    for change in changes {
+        let id = match change {
+            SelectionChange::EnableServer(id)
+            | SelectionChange::DisableServer(id)
+            | SelectionChange::EnablePreset(id)
+            | SelectionChange::DisablePreset(id) => id,
+        };
+        if !valid_id(id) {
+            return Err(AppError::McpApply {
+                reason: "invalid MCP selection ID".into(),
+            });
+        }
+        let exists = match (change, registry) {
+            (SelectionChange::EnableServer(id), Some(registry)) => {
+                registry.servers.contains_key(id)
+            }
+            (SelectionChange::EnablePreset(id), Some(registry)) => {
+                registry.presets.contains_key(id)
+            }
+            (SelectionChange::EnableServer(_) | SelectionChange::EnablePreset(_), None) => {
+                return Err(AppError::McpApply {
+                    reason: format!("MCP registry is missing at '{}'", registry_path.display()),
+                });
+            }
+            _ => true,
         };
         if !exists {
             return Err(AppError::McpApply {
@@ -115,6 +148,13 @@ pub fn change_selection(
             });
         }
     }
+    for change in changes {
+        apply_selection(manifest, change);
+    }
+    Ok(())
+}
+
+fn apply_selection(manifest: &mut Manifest, change: &SelectionChange) {
     match change {
         SelectionChange::EnableServer(id) => {
             manifest
@@ -139,7 +179,6 @@ pub fn change_selection(
             .enabled
             .retain(|existing| existing != id),
     }
-    Ok(())
 }
 
 /// Applies only MCP work while bypassing the skill planner and ledger.
@@ -349,9 +388,22 @@ fn live_entry(
         })
 }
 
-/// Formats typed registry items and their effective project status.
+/// Selects which items to include in the MCP registry listing.
+#[derive(Debug, Clone, Copy)]
+pub enum RegistryListing {
+    /// Include servers and presets.
+    All,
+    /// Include only presets.
+    Presets,
+}
+
+/// Formats registry items and their effective project status.
 #[must_use]
-pub fn registry_listing(registry: &super::registry::Registry, manifest: &Manifest) -> String {
+pub fn registry_listing(
+    registry: &registry::Registry,
+    manifest: &Manifest,
+    listing: RegistryListing,
+) -> String {
     let server_ids = registry.servers.keys().cloned().collect();
     let presets = registry
         .presets
@@ -361,20 +413,22 @@ pub fn registry_listing(registry: &super::registry::Registry, manifest: &Manifes
     let selection = resolve_selection(&manifest.mcp, &presets, &server_ids);
     let mut text = String::new();
     use std::fmt::Write;
-    for (id, server) in &registry.servers {
-        let status = if manifest.mcp.servers.disabled.contains(id) {
-            "Disabled override"
-        } else if selection.enabled_servers.contains(id) {
-            "Enabled"
-        } else {
-            "Available"
-        };
-        let _ = writeln!(
-            text,
-            "MCP server [{}] {}: {status}",
-            id,
-            server.name.as_deref().unwrap_or(id)
-        );
+    if matches!(listing, RegistryListing::All) {
+        for (id, server) in &registry.servers {
+            let status = if manifest.mcp.servers.disabled.contains(id) {
+                "Disabled override"
+            } else if selection.enabled_servers.contains(id) {
+                "Enabled"
+            } else {
+                "Available"
+            };
+            let _ = writeln!(
+                text,
+                "MCP server [{}] {}: {status}",
+                id,
+                server.name.as_deref().unwrap_or(id)
+            );
+        }
     }
     for (id, preset) in &registry.presets {
         let status = if manifest.mcp.presets.enabled.contains(id) {

@@ -195,9 +195,12 @@ fn cli_uses_working_directory_inside_a_repository() {
     assert!(nested.join(".agents/skills/alpha/SKILL.md").is_file());
     assert!(!repo.join(".agents").exists());
 
-    run(&["--project", "..", "enable", "beta"]);
+    run(&["enable", "-p", "..", "beta"]);
     assert!(repo.join(".agents/skills/beta/SKILL.md").is_file());
     assert!(!nested.join(".agents/skills/beta/SKILL.md").exists());
+
+    run(&["-p", "..", "disable", "beta"]);
+    assert!(!repo.join(".agents/skills/beta/SKILL.md").exists());
 }
 
 #[test]
@@ -284,7 +287,23 @@ command = "fixture-command"
         String::from_utf8(output.stdout).unwrap()
     };
     ok(&["enable", "alpha"]);
-    ok(&["mcp", "preset", "enable", "tools"]);
+    let manifest_path = Manifest::path_in(&project);
+    let initial_manifest = fs::read(&manifest_path).unwrap();
+    let rejected = run(&["enable", "--mcp", "example", "unknown-server"]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("unknown-server"));
+    assert_eq!(fs::read(&manifest_path).unwrap(), initial_manifest);
+
+    for args in [
+        &["mcp", "list"][..],
+        &["list", "--mcp", "--global"],
+        &["sync", "--mcp", "--skill"],
+        &["sync", "--mcp", "--update"],
+    ] {
+        assert!(!run(args).status.success(), "{args:?}");
+    }
+
+    ok(&["preset", "enable", "--mcp", "tools"]);
     let native = project.join(".codex/config.toml");
     let ownership = project.join(".agents/.skills-companion-mcp-state.json");
     let skill_ledger = project.join(".agents/.skills-companion-state.json");
@@ -297,7 +316,7 @@ command = "fixture-command"
         b"# preserve exact native bytes\n[mcp_servers.example]\ncommand = 'fixture-command'\n";
     let unmanaged = b"[mcp_servers.example]\ncommand = 'different-unmanaged-command'\n";
     fs::write(&native, unmanaged).unwrap();
-    let collision = run(&["--force", "mcp", "sync"]);
+    let collision = run(&["--force", "sync", "--mcp"]);
     assert!(!collision.status.success());
     let diagnostic = String::from_utf8_lossy(&collision.stderr);
     assert!(diagnostic.contains("MCP server 'example' for codex at '.codex/config.toml'"));
@@ -305,22 +324,25 @@ command = "fixture-command"
     assert_eq!(fs::read(&native).unwrap(), unmanaged);
     assert!(!ownership.exists());
     fs::write(&native, entry).unwrap();
-    assert!(ok(&["mcp", "sync", "--dry-run"]).contains("Adopt MCP server 'example'"));
+    assert!(ok(&["sync", "--mcp", "--dry-run"]).contains("Adopt MCP server 'example'"));
     assert!(!ownership.exists());
-    assert!(ok(&["mcp", "sync"]).contains("Adopt MCP server 'example'"));
+    assert!(ok(&["sync", "--mcp"]).contains("Adopt MCP server 'example'"));
     assert!(ownership.exists());
     assert_eq!(fs::read(&skill_ledger).unwrap(), b"malformed skill ledger");
     assert_eq!(fs::read(&native).unwrap(), entry);
-    assert!(ok(&["mcp", "sync"]).contains("already in sync"));
-    assert!(
-        ok(&["mcp", "list"]).contains("MCP preset [tools] tools: Enabled (1/1 members enabled)")
-    );
+    assert!(ok(&["sync", "--mcp"]).contains("already in sync"));
+    let listing = ok(&["list", "--mcp"]);
+    let preset = "MCP preset [tools] tools: Enabled (1/1 members enabled)";
+    assert!(listing.contains(preset));
+    assert!(listing.contains("MCP server [example]"));
+    assert!(!listing.contains("alpha"));
+    assert_eq!(ok(&["preset", "list", "--mcp"]).trim(), preset);
 
     let registry_bytes = fs::read(&registry).unwrap();
     let saved_ownership = fs::read(&ownership).unwrap();
     let saved_manifest = fs::read(Manifest::path_in(&project)).unwrap();
     let blocked_registry = |reason: &str| {
-        let rejected = run(&["--force", "mcp", "sync"]);
+        let rejected = run(&["--force", "sync", "--mcp"]);
         assert!(!rejected.status.success());
         assert!(String::from_utf8_lossy(&rejected.stderr).contains(reason));
         assert_eq!(fs::read(&native).unwrap(), entry);
@@ -384,19 +406,119 @@ command = "fixture-command"
 
     fs::write(&ownership, "invalid private MCP state").unwrap();
     fs::write(&registry, "invalid registry TOML").unwrap();
-    assert!(
-        ok(&["sync", "--skills-only", "--dry-run"]).contains("Create symlink: .codex/skills/alpha")
-    );
-    ok(&["sync", "--skills-only"]);
+    assert!(ok(&["sync", "--skill", "--dry-run"]).contains("Create symlink: .codex/skills/alpha"));
+    ok(&["sync", "--skill"]);
     assert!(link.is_symlink());
     assert_eq!(fs::read(&ownership).unwrap(), b"invalid private MCP state");
     assert_eq!(fs::read(&native).unwrap(), b"invalid native TOML");
     let ignores = fs::read_to_string(project.join(".gitignore")).unwrap();
     assert!(ignores.contains("/.agents/.skills-companion-mcp-state.json"));
     assert!(!ignores.lines().any(|line| line == "/.codex/config.toml"));
-    ok(&["disable", "alpha"]);
+    ok(&["disable", "--skill", "alpha"]);
     let ignores = fs::read_to_string(project.join(".gitignore")).unwrap();
     assert!(ignores.contains("/.agents/.skills-companion-mcp-state.json"));
+}
+
+#[test]
+fn selection_matches_both_catalogs_and_accepts_explicit_scopes() {
+    let tmp = TempDir::new().unwrap();
+    let (home, cli_path, _) = setup_fixture_cli(tmp.path());
+    let project = tmp.path().join("project");
+    let settings = tmp.path().join("settings");
+    let registry = settings.join("skills-companion/mcp.toml");
+    fs::create_dir(&project).unwrap();
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::write(
+        &registry,
+        r#"
+version = 1
+[presets.Core]
+members = ["alpha"]
+[servers.alpha.connection]
+transport = "stdio"
+command = "fixture-alpha"
+[servers.extra.connection]
+transport = "stdio"
+command = "fixture-extra"
+"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(bin())
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &settings)
+            .arg("--project")
+            .arg(&project)
+            .arg("--skills-manager-cli")
+            .arg(&cli_path)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let ok = |args: &[&str]| {
+        let output = run(args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let load = || Manifest::load(&project).unwrap();
+
+    assert!(!run(&["enable", "alpha", "missing"]).status.success());
+    assert!(!Manifest::path_in(&project).exists());
+    ok(&["enable", "--mcp", "alpha"]);
+    assert!(load().skills.enabled.is_empty());
+    assert_eq!(load().mcp.servers.enabled, ["alpha"]);
+    ok(&["disable", "--mcp", "alpha"]);
+    ok(&["enable", "--skill", "alpha"]);
+    assert_eq!(load().skills.enabled, ["alpha"]);
+    assert_eq!(load().mcp.servers.disabled, ["alpha"]);
+
+    ok(&["enable", "alpha", "beta", "extra"]);
+    assert_eq!(load().skills.enabled, ["alpha", "beta"]);
+    assert_eq!(load().mcp.servers.enabled, ["alpha", "extra"]);
+    assert!(load().mcp.servers.disabled.is_empty());
+    let local = project.join(".agents/skills/alpha/SKILL.md");
+    assert!(local.is_file());
+    assert!(!project.join(".codex/config.toml").exists());
+
+    fs::write(&local, "# Local edits\n").unwrap();
+    let before = load();
+    assert!(!run(&["disable", "alpha"]).status.success());
+    assert_eq!(load(), before);
+    ok(&["--force", "disable", "--skill", "alpha"]);
+    assert_eq!(load().skills.enabled, ["beta"]);
+    assert_eq!(load().mcp.servers.enabled, ["alpha", "extra"]);
+    ok(&["enable", "--skill", "alpha"]);
+    ok(&["disable", "--mcp", "alpha"]);
+    assert!(local.is_file());
+    assert_eq!(load().mcp.servers.disabled, ["alpha"]);
+    ok(&["enable", "--mcp", "alpha"]);
+    ok(&["disable", "alpha"]);
+    assert!(!local.is_file());
+    assert_eq!(load().mcp.servers.disabled, ["alpha"]);
+
+    ok(&["preset", "enable", "Core"]);
+    assert_eq!(load().presets.enabled, ["Core"]);
+    assert_eq!(load().mcp.presets.enabled, ["Core"]);
+    let report = ok(&["preset", "list"]);
+    assert!(report.contains("Skill presets:") && report.contains("MCP preset [Core]"));
+    assert!(!ok(&["preset", "list", "--skill"]).contains("MCP preset [Core]"));
+    assert!(!ok(&["list", "--skill"]).contains("MCP server"));
+    assert!(
+        !run(&["preset", "--mcp", "list", "--skill"])
+            .status
+            .success()
+    );
+    ok(&["preset", "disable", "Core"]);
+    assert!(load().presets.enabled.is_empty());
+    assert!(load().mcp.presets.enabled.is_empty());
+
+    fs::remove_file(&registry).unwrap();
+    ok(&["disable", "extra"]);
+    assert!(load().mcp.servers.enabled.is_empty());
 }
 
 #[cfg(target_os = "linux")]
@@ -447,19 +569,18 @@ command = "local-tool"
         assert!(!stdout.contains("local-secret-never-persisted"));
         stdout
     };
-    run(&one, &["mcp", "preset", "enable", "tools"]);
-    run(&one, &["mcp", "preset", "enable", "uncertain"]);
-    run(&two, &["mcp", "enable", "search"]);
+    run(&one, &["preset", "enable", "--mcp", "tools", "uncertain"]);
+    run(&two, &["enable", "--mcp", "search"]);
     let one_manifest = Manifest::load(&one).unwrap();
     assert_eq!(one_manifest.mcp.presets.enabled, ["tools", "uncertain"]);
     assert!(one_manifest.mcp.servers.enabled.is_empty());
     let two_manifest = Manifest::load(&two).unwrap();
     assert!(two_manifest.mcp.presets.enabled.is_empty());
     assert_eq!(two_manifest.mcp.servers.enabled, ["search"]);
-    let one_preview = run(&one, &["mcp", "sync", "--dry-run"]);
+    let one_preview = run(&one, &["sync", "--mcp", "--dry-run"]);
     assert!(one_preview.contains("'local'") && one_preview.contains("'search'"));
     run(&one, &["sync"]);
-    run(&two, &["mcp", "sync"]);
+    run(&two, &["sync", "--mcp"]);
     let one_native = one.join(".codex/config.toml");
     let two_native = two.join(".codex/config.toml");
     let second_bytes = fs::read(&two_native).unwrap();
@@ -484,7 +605,7 @@ command = "local-tool"
             .unwrap()
             .contains("local-tool")
     );
-    run(&one, &["mcp", "preset", "disable", "uncertain"]);
+    run(&one, &["preset", "disable", "--mcp", "uncertain"]);
     let preview = run(&one, &["sync", "--dry-run"]);
     assert!(preview.contains("Remove MCP server 'local'"));
     run(&one, &["sync"]);
@@ -494,9 +615,9 @@ command = "local-tool"
     assert!(!changed_native.contains("local-tool"));
     assert_eq!(fs::read(&two_native).unwrap(), second_bytes);
 
-    run(&one, &["mcp", "disable", "local"]);
+    run(&one, &["disable", "--mcp", "local"]);
     fs::write(&registry, format!("version = 1\n{changed_definition}")).unwrap();
-    assert!(run(&one, &["mcp", "sync"]).contains("missing MCP preset 'tools'"));
+    assert!(run(&one, &["sync", "--mcp"]).contains("missing MCP preset 'tools'"));
     assert_eq!(fs::read_to_string(&one_native).unwrap(), changed_native);
     assert!(
         Manifest::load(&one)
@@ -513,10 +634,10 @@ command = "local-tool"
         "version = 1\n[presets.tools]\nmembers = ['search']\n",
     )
     .unwrap();
-    assert!(run(&one, &["mcp", "sync"]).contains("missing MCP server 'search'"));
+    assert!(run(&one, &["sync", "--mcp"]).contains("missing MCP server 'search'"));
     assert_eq!(fs::read_to_string(&one_native).unwrap(), changed_native);
-    run(&one, &["mcp", "disable", "search"]);
-    run(&one, &["mcp", "sync"]);
+    run(&one, &["disable", "--mcp", "search"]);
+    run(&one, &["sync", "--mcp"]);
     assert!(
         !fs::read_to_string(&one_native)
             .unwrap()
@@ -526,8 +647,8 @@ command = "local-tool"
 
     let first_project = fs::read(&one_native).unwrap();
     let registry_bytes = fs::read(&registry).unwrap();
-    run(&two, &["mcp", "disable", "search"]);
-    run(&two, &["mcp", "sync"]);
+    run(&two, &["disable", "--mcp", "search"]);
+    run(&two, &["sync", "--mcp"]);
     assert!(
         !fs::read_to_string(&two_native)
             .unwrap()
@@ -578,7 +699,7 @@ env = { CHILD_TOKEN = "SOURCE_TOKEN" }
     manifest.mcp.presets.enabled.push("pair".into());
     manifest.save(&project, &[]).unwrap();
     let files_before = fs::read_dir(&project).unwrap().count();
-    let mixed = run(&["mcp", "sync", "--dry-run"]);
+    let mixed = run(&["sync", "--mcp", "--dry-run"]);
     assert!(!mixed.status.success());
     let preview = String::from_utf8_lossy(&mixed.stdout);
     assert!(preview.contains("Create MCP server 'normal'"));
@@ -593,7 +714,7 @@ env = { CHILD_TOKEN = "SOURCE_TOKEN" }
 
     fs::write(&registry, initial.replace("CHILD_TOKEN", "SOURCE_TOKEN")).unwrap();
     let lock = ProjectLock::try_acquire(&project, &[]).unwrap();
-    for args in [&["sync"][..], &["mcp", "sync"][..]] {
+    for args in [&["sync"][..], &["sync", "--mcp"][..]] {
         let blocked = run(args);
         assert!(!blocked.status.success());
         assert!(String::from_utf8_lossy(&blocked.stderr).contains("held by another"));
@@ -602,7 +723,7 @@ env = { CHILD_TOKEN = "SOURCE_TOKEN" }
     drop(lock);
     assert!(run(&["sync"]).status.success());
     assert!(native.exists());
-    assert!(String::from_utf8_lossy(&run(&["mcp", "sync"]).stdout).contains("already in sync"));
+    assert!(String::from_utf8_lossy(&run(&["sync", "--mcp"]).stdout).contains("already in sync"));
 }
 
 #[cfg(target_os = "linux")]
@@ -653,12 +774,12 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
             format!("{stdout}{stderr}")
         };
         http("https://example.test/v1");
-        run(&["mcp", "enable", "search"], true);
+        run(&["enable", "--mcp", "search"], true);
         assert!(
-            run(&["mcp", "sync", "--dry-run"], true)
+            run(&["sync", "--mcp", "--dry-run"], true)
                 .contains(&format!("{first_action} MCP server 'search'"))
         );
-        run(&["mcp", "sync"], true);
+        run(&["sync", "--mcp"], true);
         let baseline = fs::read_to_string(&native).unwrap();
         fs::write(
             &native,
@@ -676,10 +797,10 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
             format!("{updated}\n[mcp_servers.search.http_headers]\nAuthorization = '{literal}'\n");
         fs::write(&native, &with_header).unwrap();
         fs::write(&registry, "version = 1\n[servers.search.connection]\ntransport = 'stdio'\ncommand = 'new-stdio-tool'\n").unwrap();
-        assert!(run(&["mcp", "sync", "--dry-run"], false).contains("confirm MCP Update"));
-        run(&["mcp", "sync"], false);
+        assert!(run(&["sync", "--mcp", "--dry-run"], false).contains("confirm MCP Update"));
+        run(&["sync", "--mcp"], false);
         assert_eq!(fs::read_to_string(&native).unwrap(), with_header);
-        run(&["--force", "mcp", "sync"], true);
+        run(&["--force", "sync", "--mcp"], true);
         let switched = fs::read_to_string(&native).unwrap();
         assert!(switched.contains("new-stdio-tool") && switched.contains("local-tool-approval"));
         for obsolete in [
@@ -691,11 +812,11 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
             assert!(!switched.contains(obsolete));
         }
 
-        run(&["mcp", "disable", "search"], true);
-        let removal_review = run(&["mcp", "sync", "--dry-run"], false);
+        run(&["disable", "--mcp", "search"], true);
+        let removal_review = run(&["sync", "--mcp", "--dry-run"], false);
         assert!(removal_review.contains("also removes fields approval"));
         assert!(!removal_review.contains("local-tool-approval"));
-        run(&["--force", "mcp", "sync"], true);
+        run(&["--force", "sync", "--mcp"], true);
         let final_config = fs::read_to_string(&native).unwrap();
         assert!(final_config.starts_with(unrelated));
         assert!(!final_config.contains("mcp_servers.search"));
@@ -738,7 +859,7 @@ fn canonical_agents_stage_mcp_removal_and_respect_global_eligibility() {
         diagnostic
     };
     run(&["enable", "alpha"], true);
-    run(&["mcp", "preset", "enable", "core"], true);
+    run(&["preset", "enable", "--mcp", "core"], true);
     run(&["sync"], true);
     let copy = project.join(".agents/skills/alpha/SKILL.md");
     let native = project.join(".codex/config.toml");
@@ -782,7 +903,7 @@ fn canonical_agents_stage_mcp_removal_and_respect_global_eligibility() {
     )
     .unwrap();
     assert!(run(&["agents", "enable", "codex"], false).contains("disabled globally"));
-    run(&["mcp", "sync"], true);
+    run(&["sync", "--mcp"], true);
     assert!(copy.is_file());
     assert!(
         !fs::read_to_string(&native)
@@ -874,7 +995,7 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
         diagnostic
     };
     // An installed desktop catalog entry alone must never make the CLI eligible.
-    let ide_only = run(&["mcp", "sync", "--dry-run"], true);
+    let ide_only = run(&["sync", "--mcp", "--dry-run"], true);
     assert!(ide_only.contains("Remove MCP server 'example' for antigravity"));
     // Model a CLI-only install which Skills Manager does not mark installed.
     fs::write(
@@ -888,7 +1009,7 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
     let agy = path.join("agy");
     fs::write(&agy, "#!/bin/sh\n: > \"$0.launched\"\nexit 1\n").unwrap();
     assert!(
-        run(&["mcp", "sync", "--dry-run"], true)
+        run(&["sync", "--mcp", "--dry-run"], true)
             .contains("Remove MCP server 'example' for antigravity")
     );
     fs::set_permissions(&agy, fs::Permissions::from_mode(0o700)).unwrap();
@@ -948,7 +1069,7 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
         claude
     );
 
-    run(&["mcp", "disable", "example"], true);
+    run(&["disable", "--mcp", "example"], true);
     run(&["sync"], true);
     assert!(
         fs::read(&codex_native)

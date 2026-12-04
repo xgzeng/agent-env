@@ -23,6 +23,10 @@ pub enum HardBlocker {
     #[error("missing preset in Skills Manager catalog: '{name}'")]
     MissingPreset { name: String },
 
+    /// A selection name matched neither catalog.
+    #[error("unknown {kind}: '{name}'")]
+    UnknownSelection { kind: &'static str, name: String },
+
     /// A skill name, relative agent directory, or link segment failed path-segment validation.
     #[error("invalid path segment '{value}': {reason}")]
     InvalidPathSegment { value: String, reason: String },

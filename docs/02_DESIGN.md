@@ -249,7 +249,7 @@ Let:
    - Remove skills that dropped out of `effective_enabled` **only if** `!any_missing_preset` (if `any_missing_preset`, passive stale cleanup is deferred per Section 4.3).
 
 5. **Agent symlink toggles (`agents disable`, `agents enable`, `agents reset`)**:
-   - Scope: Only Skills Manager agents with `installed == true`, `enabled == true`, and `project_relative_skills_dir != ".agents/skills"`. Attempting `agents enable` on an uninstalled/globally-disabled agent or a canonical `.agents/skills` agent returns an actionable user error.
+   - Installed, globally enabled agents with a non-canonical project skills directory can be toggled for symlinking. Installed, globally enabled MCP targets can also be toggled, including targets that use the canonical skill directory. This applies to Antigravity CLI when `agy` is detected. Canonical skill copies stay available, and MCP targeting takes effect on the next MCP-inclusive sync.
    - **Shared-directory link rule**: Multiple non-canonical agents may share the same `project_relative_skills_dir` (e.g., `trae` and `trae_cn` share `.trae/skills`; `amp` and `replit` share `.config/agents/skills`). A target directory `D` is **actively linked** iff **at least one** installed & globally-enabled agent with `project_relative_skills_dir == D` is **not** in `manifest.agents.disabled`:
      ```
      active_target_dirs = { a.project_relative_skills_dir
@@ -483,13 +483,16 @@ planner and executor. The [archived implementation plan](plans/archive/mcp_imple
 
 ### 9.1 Commands and project data
 
-| Interface | Effect |
-| --- | --- |
-| `skc list` / `skc mcp list` | Show typed project rows / filter to MCP rows. Include effective selection, eligibility, drift, and recovery blockers. |
-| `skc mcp enable ID` / `disable ID` | Stage a server override in the manifest. |
-| `skc mcp preset enable ID` / `disable ID` | Stage a preset selection. |
-| `skc sync` / `skc mcp sync` / `skc sync --skills-only` | Reconcile both domains, MCP alone, or skills alone. Each accepts `--dry-run`. The existing skill update flag applies only to skill content. |
-| `skc mcp relinquish AGENT ID` | Review and clear one conflicted ownership and recovery record under lock, binding confirmation to the observed entry or its absence. |
+The [CLI reference](03_CLI_REFERENCE.md) defines selection and scope options.
+Unscoped selections match Skills Manager names and MCP registry IDs in the
+same plan. The locked recheck resolves the matches again before saving one
+manifest for the batch. Skill deployments are applied during the selection
+command. MCP deployments and ownership changes are applied at sync.
+
+MCP-scoped commands load only the Skills Manager agent catalog. MCP-only
+selection batches validate IDs under the project lock before saving the
+manifest. Relinquishment clears a conflicted record under lock and binds
+confirmation to the observed entry or its absence.
 
 Extend the manifest codec with sorted ID arrays in `[mcp.presets].enabled` and
 `[mcp.servers].enabled` and `.disabled`. Resolve the union of direct and known

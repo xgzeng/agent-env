@@ -506,8 +506,8 @@ command = "fixture-command"
             let native_before_preview = fs::read(&native).unwrap();
             for args in [
                 &["status"][..],
-                &["mcp", "list"],
-                &["mcp", "sync", "--dry-run"],
+                &["list", "--mcp"],
+                &["sync", "--mcp", "--dry-run"],
             ] {
                 let output = std::process::Command::new(common::bin())
                     .env("HOME", &ws.home)
@@ -643,27 +643,27 @@ command = "second-command"
             .output()
             .unwrap()
     };
-    let without_confirmation = run(&["mcp", "relinquish", "codex", "second"]);
+    let without_confirmation = run(&["relinquish", "codex", "second"]);
     assert!(!without_confirmation.status.success());
     assert!(
         State::load(&ws.project, &[]).unwrap().pending[&Target::Codex]
             .entries
             .contains_key("second")
     );
-    let relinquished = run(&["mcp", "relinquish", "codex", "second", "--force"]);
+    let relinquished = run(&["relinquish", "codex", "second", "--force"]);
     assert!(
         relinquished.status.success(),
         "{}",
         String::from_utf8_lossy(&relinquished.stderr)
     );
-    let reviewed = run(&["mcp", "sync", "--dry-run"]);
+    let reviewed = run(&["sync", "--mcp", "--dry-run"]);
     assert!(!reviewed.status.success());
     let output = String::from_utf8_lossy(&reviewed.stdout);
     assert!(
         output.contains("unmanaged") && output.contains("second"),
         "{output}"
     );
-    for args in [&["mcp", "disable", "second"][..], &["mcp", "sync"]] {
+    for args in [&["disable", "--mcp", "second"][..], &["sync", "--mcp"]] {
         let result = run(args);
         assert!(
             result.status.success(),
@@ -1007,7 +1007,7 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
             .arg(&project)
             .arg("--skills-manager-cli")
             .arg(&fixture)
-            .args(["mcp", "sync"])
+            .args(["sync", "--mcp"])
             .output()
             .unwrap()
     };
@@ -1239,7 +1239,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
         String::from_utf8(result.stdout).unwrap()
     };
     run(&["enable", "skill-a"]);
-    run(&["mcp", "enable", "example"]);
+    run(&["enable", "--mcp", "example"]);
     let manifest = Manifest::load(&ws.project).unwrap();
     let preview = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     {
@@ -1274,9 +1274,9 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     let link = ws.project.join(".codex/skills/skill-a");
     fs::remove_file(&link).unwrap();
     fs::write(&registry, "malformed registry").unwrap();
-    assert!(run(&["sync", "--skills-only", "--dry-run"]).contains("Create symlink"));
+    assert!(run(&["sync", "--skill", "--dry-run"]).contains("Create symlink"));
     assert!(!link.exists());
-    run(&["sync", "--skills-only"]);
+    run(&["sync", "--skill"]);
     assert!(link.is_symlink());
     for (path, bytes) in preserved {
         assert_eq!(fs::read(path).unwrap(), bytes);

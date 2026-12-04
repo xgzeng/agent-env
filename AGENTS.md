@@ -6,7 +6,14 @@
 
 ## Documentation
 
-Official documents that should always be kept up to date:
+### Official documents
+
+These must always match the code.
 
 - [Product Requirements (PRD)](docs/01_PRD.md)
 - [Technical Design & Specification](docs/02_DESIGN.md)
+- [CLI Reference](docs/03_CLI_REFERENCE.md)
+
+## Backward compability
+
+The project is in early development, not every releases are published. NO backward compability is required unless explictly requested by user.

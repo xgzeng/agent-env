@@ -24,7 +24,7 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
    - **Skills**: one canonical copy per enabled skill in `.agents/skills/<skill>` plus portable **relative symlinks** in active non-canonical agent directories (e.g., `.codex/skills/`, `.claude/skills/`).
    - **MCP servers**: targeted, surgical updates to project-native agent config files (`.codex/config.toml`, `.mcp.json`, `.agents/mcp_config.json`) using credential **environment variable references** (never writing resolved secrets) while preserving unrelated settings and unmanaged entries.
 4. Detect drift, local edits, missing definitions, and conflicts across both skills and MCP entries; inspect Git tracking status; and maintain a marker-fenced `.gitignore` block for local copies and private state.
-5. Run quick one-shot CLI commands (`status`, `list`, `enable`, `disable`, `sync`, `preset`, `mcp`, `agents`, `gitignore`, `init`) or stage multi-item changes in the interactive TUI with full preflight review.
+5. Inspect and manage project selections from the [CLI](03_CLI_REFERENCE.md) or stage multi-item changes in the interactive TUI with full preflight review.
 
 ---
 
@@ -40,7 +40,7 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
 - **Shared project-level agent targeting (`[agents] disabled`)**: controls both non-canonical skill symlinking and MCP target eligibility per repository for agents enabled in Skills Manager.
 - **Unified interactive TUI (`ratatui`)**: inline Agents strip, single searchable & filterable table combining skill presets, skills, MCP presets, and MCP servers, contextual preview pane, explicit MCP & destructive-action review before saving, drift badges, and Git-awareness indicators.
 - **Managed `.gitignore` support**: maintains a marker-fenced `.gitignore` block covering managed skill copies, managed symlinks, and private `.agents/.skills-companion-*` state/lock/staging files while leaving `.skills-companion.toml`, unmanaged local skills, and shared native MCP config files outside the ignore block.
-- **Scoped & combined CLI workflows**: supports combined reconciliation (`skc sync`), skills-only reconciliation (`skc sync --skills-only`), and MCP-only reconciliation (`skc mcp sync`), each with `--dry-run` preview and crash-safe recovery.
+- **Scoped & combined CLI workflows**: supports combined reconciliation (`skc sync`), skills-only reconciliation (`skc sync --skill`), and MCP-only reconciliation (`skc sync --mcp`), each with `--dry-run` preview and crash-safe recovery.
 
 ### Explicit Non-Goals (Current Baseline)
 - **Never mutating external global state**: `skills-companion` never writes to `~/.skills-manager/`, `~/.config/skills-companion/mcp.toml` (populated manually in this iteration), or global agent config/skill directories (`~/.codex/`, `~/.claude/`, `~/.gemini/`, etc.).
@@ -57,7 +57,7 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
 ### 3.1 Skills Manager Companion Contract (Skills & Global Agent Enablement)
 - **Prerequisite**: Requires an initialized local Skills Manager installation (`skills-manager-cli >= 1.44.0` under `~/.skills-manager/`, overridable via `--skills-manager-cli` or `SKILLS_MANAGER_CLI`).
 - **Fail-fast when uninitialized**: If Skills Manager is missing or uninitialized, `skills-companion` exits immediately without creating any files or directories under `~/.skills-manager/`, printing an actionable message referencing `skillsmanager.dev`.
-- **Source of truth for skills & agents**: Central skill paths (including custom `repo set-path` locations), agent directory mappings, global skill deployments, global agent enablement, and skill presets are read live from Skills Manager. MCP-only CLI commands (`skc mcp ...`) load only Skills Manager's agent catalog.
+- **Source of truth for skills & agents**: Central skill paths (including custom `repo set-path` locations), agent directory mappings, global skill deployments, global agent enablement, and skill presets are read live from Skills Manager. MCP-scoped commands and `skc relinquish` load only Skills Manager's agent catalog.
 
 ### 3.2 Per-User MCP Registry (`mcp.toml`)
 - **Location**: `$XDG_CONFIG_HOME/skills-companion/mcp.toml` (when `XDG_CONFIG_HOME` is an absolute path) or `~/.config/skills-companion/mcp.toml`.
@@ -140,7 +140,7 @@ disabled = ["remote-search"]
   - Enabling a skill preset enables all of its member skills except those in `[skills] disabled`. Enabling an MCP preset enables all of its member servers except those in `[mcp.servers] disabled`.
   - Explicit per-item `disabled` overrides always win over direct or preset enablement.
   - For skills, enabling a skill already active via an enabled preset does **not** redundantly pin it in `[skills] enabled` (so disabling the preset later still removes it); enabling an inactive skill clears any `[skills] disabled` entry and adds it to `[skills] enabled` if not covered by an enabled preset.
-  - For MCP, `skc mcp enable <id>` clears `<id>` from `[mcp.servers] disabled` and records `<id>` in `[mcp.servers] enabled` (staged in the manifest until reconciled by `sync` or TUI save); `skc mcp disable <id>` removes `<id>` from `[mcp.servers] enabled` and records `<id>` in `[mcp.servers] disabled`.
+  - For MCP, `skc enable --mcp <id>` clears `<id>` from `[mcp.servers] disabled` and records `<id>` in `[mcp.servers] enabled` (staged in the manifest until reconciled by `sync` or TUI save); `skc disable --mcp <id>` removes `<id>` from `[mcp.servers] enabled` and records `<id>` in `[mcp.servers] disabled`.
 - **Disable-only agent subset**: `[agents] disabled` applies to eligible agents enabled in Skills Manager (non-canonical skill symlink agents as well as supported MCP target agents). Enabling brand-new agents happens in Skills Manager first; `skc agents reset` (or `R` in TUI) clears `[agents] disabled`.
 - **Graceful handling of missing catalog/registry items**: Missing skill presets, skills, MCP presets, or MCP servers referenced in `.skills-companion.toml` are surfaced clearly in TUI/CLI status and warnings without crashing or silently erasing them from `.skills-companion.toml`.
 
@@ -170,12 +170,12 @@ disabled = ["remote-search"]
 | Status / Action | User-Facing Meaning |
 |---|---|
 | `In sync` | Native entry in the target config matches the rendered registry definition and has verified `skills-companion` ownership. |
-| `Create` / `Adopt` / `Update` / `Remove` | Pending native config or ownership action to apply on `skc sync`, `skc mcp sync`, or TUI save (`Adopt` records ownership of an exact-match existing entry without rewriting the file). |
+| `Create` / `Adopt` / `Update` / `Remove` | Pending native config or ownership action to apply on `skc sync`, `skc sync --mcp`, or TUI save (`Adopt` records ownership of an exact-match existing entry without rewriting the file). |
 | `Recover` / `Clear missing ownership` | Pending convergent cleanup from an interrupted prior write or an already-removed entry. |
 | `Disabled override` | Excluded via `[mcp.servers] disabled` (overrides any enabled MCP preset). |
 | `Retained (missing definition)` / `Retained (unresolved preset)` | Verified deployment preserved on eligible agents because its server definition or an enabled MCP preset is missing from `mcp.toml`. |
 | `Unmanaged conflict` | An unmanaged same-name entry already exists in the native config with different contents (hard blocker). |
-| `Recovery conflict` | An interrupted write's target entry now matches neither the recorded before nor after state (hard blocker until resolved or relinquished via `skc mcp relinquish`). |
+| `Recovery conflict` | An interrupted write's target entry now matches neither the recorded before nor after state (hard blocker until resolved or relinquished via `skc relinquish`). |
 | `Unsupported mapping` | Selected server uses a transport or credential reference that the target agent cannot represent on this platform (hard blocker). |
 
 ### 6.2 Core User Safety Guarantees
@@ -260,34 +260,23 @@ The TUI stages skill, MCP, agent, sync, and `.gitignore` actions in memory as a 
 ## 8. Functional Requirements — CLI Subcommands
 
 ### 8.1 Binary, Output & Global Options
-- **Binary**: Single Rust binary `skills-companion` (recommended shell alias or package symlink: `skc`).
-- **Output**: Clean, human-readable text output, never echoing secret values.
-- **Global flags**:
-  - `--project <PATH>` — target project directory (defaults to current working directory)
-  - `--skills-manager-cli <PATH>` (or `SKILLS_MANAGER_CLI`) — override `skills-manager-cli` binary path
-  - `--force` — confirm Class B destructive/overwriting guards (skill edit-loss, unmanaged skill/link conflict, embedded `.git`, manual edits or discarded extra fields on managed MCP entries, or MCP relinquishment); never bypasses Class A hard blockers
+
+The single `skills-companion` binary (alias `skc`) opens the TUI when invoked
+without a subcommand. CLI output is human-readable and excludes resolved secret
+values. Global options select a project directory, override the Skills Manager
+executable, or confirm actions subject to Class B guards.
 
 ### 8.2 Subcommand Reference
 
-| Command | Purpose |
-|---|---|
-| `skc` (no args) | Launch unified interactive TUI for skills, presets, agents, and MCP |
-| `skc status` | Show project root, Git awareness, enabled skill presets & skills, active/disabled agents, eligible MCP targets, MCP deployment status, and pending MCP actions/blockers |
-| `skc list [--enabled \| --global \| --drifted \| --preset <NAME> \| --tag <TAG>]` | Unfiltered `skc list` shows skills, skill presets, MCP registry servers/presets, and MCP target statuses together; filter flags narrow to matching skills |
-| `skc enable <SKILL>...` | Enable skill(s) in `.skills-companion.toml` per effective-set rules, copy to `.agents/skills/`, and symlink to active non-canonical agents |
-| `skc disable <SKILL>...` | Disable skill(s) in `.skills-companion.toml`, unlink managed symlinks, and delete `.agents/skills/<skill>` (guarded unless `--force`) |
-| `skc preset list \| enable <PRESET>... \| disable <PRESET>...` | List, enable, or disable Skills Manager skill presets for the project and reconcile affected skills |
-| `skc mcp list` | List MCP registry servers & presets with project selection status, per-target deployment status, planned actions/blockers, and target verification status |
-| `skc mcp enable <ID>` / `skc mcp disable <ID>` | Stage a direct MCP server selection or disable override in `.skills-companion.toml` (reconciled on next `skc sync` or `skc mcp sync`) |
-| `skc mcp preset enable <ID>` / `skc mcp preset disable <ID>` | Stage or remove an MCP preset selection in `.skills-companion.toml` (reconciled on next `skc sync` or `skc mcp sync`) |
-| `skc mcp sync [--dry-run]` | Reconcile MCP native config files and ownership only (skipping skill ledger/tree reads); `--dry-run` previews target files, actions, and blockers with zero writes |
-| `skc mcp relinquish <AGENT> <ID>` | Review (and with `--force`, clear) a conflicted MCP recovery/ownership record while leaving the live native config entry untouched |
-| `skc sync [--update] [--skills-only] [--dry-run]` | Reconcile both skills and MCP together (or skills alone with `--skills-only`). `--update` refreshes outdated skill copies from Skills Manager (MCP definitions always track `mcp.toml` on sync). `--dry-run` previews planned actions, warnings, and blockers without writing or locking. |
-| `skc agents list \| enable <AGENT>... \| disable <AGENT>... \| reset` | Inspect or update `[agents] disabled` for project skill symlinking and MCP targeting (reconciling skill symlinks immediately and noting that MCP targeting reconciles on the next MCP-inclusive sync) |
-| `skc gitignore [--remove]` | Populate/update (or `--remove`) the marker-fenced managed block in `.gitignore` |
-| `skc init` | Create a minimal `.skills-companion.toml` |
+The [CLI reference](03_CLI_REFERENCE.md) defines command syntax, options, and
+exit behavior. Selection commands match each argument against both catalogs
+by default and act on both matches when a skill name and MCP ID coincide.
+`--skill` and `--mcp` scope the commands to a single catalog. Skill changes
+reconcile immediately, while MCP selections are staged in the manifest for
+the next sync that includes MCP. A preflight blocker prevents the entire
+selection batch from being saved.
 
-Dry-run previews (`skc sync --dry-run`, `skc sync --skills-only --dry-run`, `skc mcp sync --dry-run`) perform zero project writes, acquire no locks, launch no subprocess servers, and make no network requests. Hard blockers always exit nonzero; confirmable blockers exit nonzero unless `--force` is passed.
+Dry-run previews (`skc sync --dry-run`, `skc sync --skill --dry-run`, `skc sync --mcp --dry-run`) perform zero project writes, acquire no locks, launch no subprocess servers, and make no network requests. Hard blockers always exit nonzero; confirmable blockers exit nonzero unless `--force` is passed.
 
 ---
 
@@ -295,7 +284,7 @@ Dry-run previews (`skc sync --dry-run`, `skc sync --skills-only --dry-run`, `skc
 
 - **Performance**: TUI cold start to first rendered frame < 150 ms on local SSDs; responsive navigation with 50+ agents, 100+ library skills, and MCP registry entries.
 - **Terminal Hygiene**: Always restore raw mode and alternate screen on normal exit, errors, and panics.
-- **Idempotency & Crash-Safe Convergence**: Repeating `enable`, `disable`, `sync`, or `mcp sync` on a converged project is a clean no-op. Interrupted multi-file skill swaps or native MCP config replacements recover deterministically on retry via `.agents/.skills-companion-state.json` and `.agents/.skills-companion-mcp-state.json`.
+- **Idempotency & Crash-Safe Convergence**: Repeating `enable`, `disable`, `sync`, or `sync --mcp` on a converged project is a clean no-op. Interrupted multi-file skill swaps or native MCP config replacements recover deterministically on retry via `.agents/.skills-companion-state.json` and `.agents/.skills-companion-mcp-state.json`.
 - **Security & Secret Redaction**: Never follow symlinks below `<project-root>` when reading or replacing native MCP files; create staging files with owner-only permissions; keep resolved credentials and raw native config values out of all generated files, diagnostics, and journals.
 - **Verification**: Validated by the 12 skill integration & fault-injection scenarios in [02_DESIGN.md §7](02_DESIGN.md#7-verification--acceptance-test-specification), the MCP acceptance scenarios in [mcp-support.md](proposals/archive/mcp-support.md#acceptance-scenarios), and live client verification probes (`tests/live/mcp_compat.py`).
 
@@ -319,7 +308,7 @@ Detailed requirements for project-level MCP selection, native rendering, ownersh
 | MCP-10 | Show skills, MCP servers, skill presets, and MCP presets together in the main TUI list and the CLI project listing. Identify each row by type so matching names are unambiguous. In the TUI, show preset members within their groups and use the existing search, preview, toggle, and save workflow for both item types. |
 | MCP-11 | An enabled MCP preset enables its member servers. Project-level per-server overrides take precedence. A server stays enabled if explicitly selected or covered by another enabled preset, unless explicitly disabled. Show preset selection separately from whether all or only some of its members are enabled. |
 | MCP-12 | Document how to populate the local registry for this iteration. Build the registry management UI for editing server definitions, presets, and preset membership in a later iteration. Project enable, disable, and apply operations use the registry as a read-only source. |
-| MCP-13 | Support combined sync through `skc sync`, skills-only sync through `skc sync --skills-only`, and a dedicated MCP-only sync. All three sync scopes support dry runs. Skills-only sync preserves MCP selections, native entries, ownership and pending recovery, and skips MCP inputs. MCP-only sync skips skill deployment state and reconciliation. Combined sync and TUI save preflight skills and MCP together. Before any TUI save that would change MCP files or ownership, show the pending MCP actions for explicit review, including changes driven by the registry. A changed plan requires renewed review. A preflight blocker in either requested scope stops project changes, including TUI manifest writes, until resolved or confirmed where applicable. A blocked or cancelled save keeps the draft. |
+| MCP-13 | Support combined sync through `skc sync`, skills-only sync through `skc sync --skill`, and MCP-only sync through `skc sync --mcp`. All three sync scopes support dry runs. Skills-only sync preserves MCP selections, native entries, ownership and pending recovery, and skips MCP inputs. MCP-only sync skips skill deployment state and reconciliation. Combined sync and TUI save preflight skills and MCP together. Before any TUI save that would change MCP files or ownership, show the pending MCP actions for explicit review, including changes driven by the registry. A changed plan requires renewed review. A preflight blocker in either requested scope stops project changes, including TUI manifest writes, until resolved or confirmed where applicable. A blocked or cancelled save keeps the draft. |
 | MCP-14 | On the next sync that includes MCP, apply current registry definitions and resolved preset membership to the project. The normal sync applies eligible changes to verified managed entries without a separate update flag. Existing ownership checks, missing-definition handling, project overrides, and agent eligibility still apply. |
 
 | Target | Project configuration |

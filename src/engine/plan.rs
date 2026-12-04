@@ -16,7 +16,41 @@ use crate::fs_ops::{
 use crate::git::has_managed_gitignore_block;
 use crate::hash::hash_skill_dir;
 use crate::ledger::{self, StateLedger};
+use crate::mcp::{commands, registry};
 use crate::skills_manager::Catalog;
+
+/// The selection operation shared by skill and MCP catalogs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionAction {
+    /// Enable matching skills and servers.
+    Enable,
+    /// Disable matching skills and servers.
+    Disable,
+    /// Enable matching presets.
+    EnablePreset,
+    /// Disable matching presets.
+    DisablePreset,
+}
+
+impl SelectionAction {
+    pub(crate) fn skill_intent(self, names: Vec<String>) -> MutationIntent {
+        match self {
+            Self::Enable => MutationIntent::EnableSkills(names),
+            Self::Disable => MutationIntent::DisableSkills(names),
+            Self::EnablePreset => MutationIntent::EnablePresets(names),
+            Self::DisablePreset => MutationIntent::DisablePresets(names),
+        }
+    }
+
+    pub(crate) fn mcp_change(self, id: String) -> commands::SelectionChange {
+        match self {
+            Self::Enable => commands::SelectionChange::EnableServer(id),
+            Self::Disable => commands::SelectionChange::DisableServer(id),
+            Self::EnablePreset => commands::SelectionChange::EnablePreset(id),
+            Self::DisablePreset => commands::SelectionChange::DisablePreset(id),
+        }
+    }
+}
 
 /// High-level user or TUI mutation intent executed through the 3-phase transaction engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +69,12 @@ pub enum MutationIntent {
     ResetAgents,
     UpdateGitignore {
         remove: bool,
+    },
+    /// Matches names across both catalogs, deploying skills and staging MCP selections.
+    Select {
+        names: Vec<String>,
+        action: SelectionAction,
+        registry_path: PathBuf,
     },
     /// Applies staged actions in order, then reconciles their final state in one transaction.
     Batch(Vec<MutationIntent>),
@@ -723,6 +763,18 @@ fn apply_intent(
                 target_manifest.gitignore = !*remove;
             }
         }
+        MutationIntent::Select {
+            names,
+            action,
+            registry_path,
+        } => apply_catalog_selection(
+            target_manifest,
+            context,
+            options,
+            names,
+            *action,
+            registry_path,
+        )?,
         MutationIntent::Batch(intents) => {
             for intent in intents {
                 apply_intent(intent, target_manifest, context, options)?;
@@ -739,6 +791,78 @@ fn apply_intent(
         }
     }
     Ok(())
+}
+
+fn apply_catalog_selection(
+    manifest: &mut Manifest,
+    context: &IntentContext<'_>,
+    options: &mut MutationOptions,
+    names: &[String],
+    action: SelectionAction,
+    registry_path: &Path,
+) -> Result<(), AppError> {
+    let registry = registry::load(registry_path)?;
+    let enabling = matches!(
+        action,
+        SelectionAction::Enable | SelectionAction::EnablePreset
+    );
+    let presets = matches!(
+        action,
+        SelectionAction::EnablePreset | SelectionAction::DisablePreset
+    );
+    let mut skills = Vec::new();
+    let mut mcp = Vec::new();
+    for name in names {
+        let in_skills = if presets {
+            context.catalog.find_preset(name).is_some()
+                || (!enabling && manifest.presets.enabled.contains(name))
+        } else {
+            context.catalog.find_skill(name).is_some()
+                || (!enabling && context.initial_state.skills.contains_key(name))
+        };
+        let in_registry = registry.as_ref().is_some_and(|registry| {
+            if presets {
+                registry.presets.contains_key(name)
+            } else {
+                registry.servers.contains_key(name)
+                    || (!enabling
+                        && manifest.mcp.presets.enabled.iter().any(|id| {
+                            registry
+                                .presets
+                                .get(id)
+                                .is_some_and(|preset| preset.members.contains(name))
+                        }))
+            }
+        });
+        let configured_mcp = if presets {
+            manifest.mcp.presets.enabled.contains(name)
+        } else {
+            manifest.mcp.servers.enabled.contains(name)
+                || manifest.mcp.servers.disabled.contains(name)
+        };
+        let in_mcp = in_registry || (!enabling && configured_mcp);
+
+        if in_skills || (!enabling && !in_mcp) {
+            skills.push(name.clone());
+        }
+        if in_mcp {
+            mcp.push(action.mcp_change(name.clone()));
+        }
+        if enabling && !in_skills && !in_mcp {
+            options.hard_blockers.push(HardBlocker::UnknownSelection {
+                kind: if presets {
+                    "preset"
+                } else {
+                    "skill or MCP server"
+                },
+                name: name.clone(),
+            });
+        }
+    }
+    if !skills.is_empty() {
+        apply_intent(&action.skill_intent(skills), manifest, context, options)?;
+    }
+    commands::change_selections_from_registry(manifest, &mcp, registry.as_ref(), registry_path)
 }
 
 fn ensure_agent_eligible(catalog: &Catalog, key: &str) -> Result<(), AppError> {

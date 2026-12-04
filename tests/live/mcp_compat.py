@@ -141,8 +141,8 @@ header_env = {{ Authorization = "SKC_HTTP_HEADER" }}
     catalog = json.dumps([{"key": target, "display_name": target, "installed": True, "enabled": True}])
     cli.write_text(f"#!/bin/sh\n[ \"$*\" = '--json agents list' ] || exit 1\ncat <<'CATALOG'\n{catalog}\nCATALOG\n")
     cli.chmod(0o700)
-    base = [skc, "--project", str(project), "--skills-manager-cli", str(cli), "mcp"]
-    for args in (["preset", "enable", "fixture"], ["sync", "--dry-run"], ["sync"]):
+    base = [skc, "--project", str(project), "--skills-manager-cli", str(cli)]
+    for args in (["preset", "enable", "--mcp", "fixture"], ["sync", "--mcp", "--dry-run"], ["sync", "--mcp"]):
         result = subprocess.run(base + args, env=env, text=True, capture_output=True, timeout=15)
         if TOKEN in result.stdout + result.stderr:
             raise RuntimeError("Skills Companion disclosed the fixture credential")

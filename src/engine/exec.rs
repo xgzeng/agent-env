@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use crate::config::{self, Manifest};
 use crate::engine::plan::{
-    GitignorePlan, PlannedMutation, PlannedSkillOp, SkillOpKind, plan_mutation_with_protected,
+    GitignorePlan, MutationIntent, PlannedMutation, PlannedSkillOp, SkillOpKind,
+    plan_mutation_with_protected,
 };
 use crate::error::{AppError, ConfirmableBlocker, HardBlocker};
 use crate::fs_ops::{
@@ -165,6 +166,16 @@ pub fn commit_mutation_with_hook(
         plan_mutation_with_protected(project_root, catalog, &plan.intent, protected)?;
     if !refreshed_plan.hard_blockers.is_empty() {
         return Ok(CommitOutcome::HardBlocked(refreshed_plan.hard_blockers));
+    }
+
+    if let MutationIntent::Select { registry_path, .. } = &plan.intent
+        && plan.target_manifest != refreshed_plan.target_manifest
+    {
+        return Ok(CommitOutcome::HardBlocked(vec![
+            HardBlocker::StaleSnapshot {
+                changed_file: registry_path.display().to_string(),
+            },
+        ]));
     }
 
     if plan
