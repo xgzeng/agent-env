@@ -15,6 +15,10 @@ Run this command from the checkout.
 cargo install --path . --locked
 ```
 
+## macOS desktop prototype
+
+Run `cargo run -p agent-env-desktop --locked` from the checkout. Choose a repository with the + button beside Recent Projects. [Prototype scope](apps/desktop/README.md)
+
 ## Quickstart
 
 Run `agent-env` in your project directory to open the TUI. Press `?` for keybindings.

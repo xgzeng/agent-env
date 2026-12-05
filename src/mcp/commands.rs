@@ -13,7 +13,6 @@ use super::journal::{EntryState, Fingerprint, Recovery, State};
 use super::paths::Target;
 use super::plan::{Plan, plan, read_native};
 use super::registry::{self, valid_id};
-use super::resolve_selection;
 
 /// A typed selection change affecting a project's manifest only.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -404,13 +403,7 @@ pub fn registry_listing(
     manifest: &Manifest,
     listing: RegistryListing,
 ) -> String {
-    let server_ids = registry.servers.keys().cloned().collect();
-    let presets = registry
-        .presets
-        .iter()
-        .map(|(id, preset)| (id.clone(), preset.members.clone()))
-        .collect();
-    let selection = resolve_selection(&manifest.mcp, &presets, &server_ids);
+    let selection = registry.selection(&manifest.mcp);
     let mut text = String::new();
     use std::fmt::Write;
     if matches!(listing, RegistryListing::All) {

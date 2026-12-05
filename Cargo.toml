@@ -1,3 +1,6 @@
+[workspace]
+members = ["apps/desktop"]
+
 [package]
 name = "agent-env"
 version = "0.1.0"

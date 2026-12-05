@@ -180,6 +180,24 @@ pub fn plan_mutation(
     plan_mutation_with_protected(project_root, catalog, intent, &protected)
 }
 
+/// Plans interactive edits with the same project scope and path protections for both frontends.
+pub fn plan_project_draft(
+    root: &Path,
+    catalog: &Catalog,
+    edits: MutationIntent,
+    registry: Option<&Path>,
+    protected: &[PathBuf],
+) -> Result<PlannedMutation, AppError> {
+    let intent = match registry {
+        Some(path) => MutationIntent::Combined {
+            skills: Box::new(edits),
+            registry_path: path.to_owned(),
+        },
+        None => edits,
+    };
+    plan_mutation_with_protected(root, catalog, &intent, protected)
+}
+
 /// Pure testable variant of [`plan_mutation`] with explicit protected paths.
 pub fn plan_mutation_with_protected(
     project_root: &Path,

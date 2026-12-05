@@ -12,6 +12,8 @@
 
 `agent-env` is a fast, keyboard-driven Terminal UI (TUI) and CLI for managing **project-level AI coding agent skills and MCP (Model Context Protocol) servers** inside a repository. It acts as a terminal-native project companion to [Skills Manager](https://skillsmanager.dev/) (`xingkongliang/skills-manager`) while maintaining a lightweight per-user MCP registry for reusable server and preset definitions.
 
+The macOS desktop prototype can open a project, stage library selections and project settings, queue sync, and save through the Rust engine. The [v0.2 proposal](proposals/v0.2-requirements.md) describes the remaining desktop acceptance criteria.
+
 ### Why It Exists
 
 AI coding agents rely on both **skills** (curated instructions and reference workflows) and **MCP servers** (local stdio tools and remote HTTP endpoints). Enabling every skill and MCP server globally bloats agent context windows, slows down startup, exposes irrelevant tools in unrelated repositories, and makes a repository's required capabilities implicit.

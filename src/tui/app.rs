@@ -8,7 +8,7 @@ use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
 use crate::config::Manifest;
 use crate::engine::exec::{CommitOutcome, FaultHook, commit_mutation_with_hook};
-use crate::engine::plan::{MutationIntent, PlannedMutation, plan_mutation_with_protected};
+use crate::engine::plan::{MutationIntent, PlannedMutation, plan_project_draft};
 use crate::engine::{AgentState, ProjectState, SkillStatus, evaluate_project};
 use crate::error::{AppError, ConfirmableBlocker, HardBlocker};
 use crate::hash::{SkillDoc, parse_skill_md};
@@ -321,14 +321,7 @@ impl AppState {
     }
 
     pub(super) fn mcp_selection(&self) -> crate::mcp::McpSelection {
-        let presets = self
-            .mcp_registry
-            .presets
-            .iter()
-            .map(|(id, preset)| (id.clone(), preset.members.clone()))
-            .collect();
-        let servers = self.mcp_registry.servers.keys().cloned().collect();
-        crate::mcp::resolve_selection(&self.manifest.mcp, &presets, &servers)
+        self.mcp_registry.selection(&self.manifest.mcp)
     }
 
     /// Refreshes catalog sequentially from `skills-manager-cli` and re-evaluates local state.
@@ -798,18 +791,11 @@ impl AppState {
     }
 
     fn plan_draft(&self, intent: MutationIntent) -> Result<PlannedMutation, AppError> {
-        let intent = if let Some(path) = &self.registry_path {
-            MutationIntent::Combined {
-                skills: Box::new(intent),
-                registry_path: path.clone(),
-            }
-        } else {
-            intent
-        };
-        plan_mutation_with_protected(
+        plan_project_draft(
             &self.project_root,
             &self.catalog,
-            &intent,
+            intent,
+            self.registry_path.as_deref(),
             &self.protected_paths,
         )
     }

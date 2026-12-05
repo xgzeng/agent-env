@@ -12,7 +12,7 @@
 
 ### 1.1 Component Architecture
 
-`agent-env` is a single Rust binary with data-oriented modules. The skills catalog comes from Skills Manager, and MCP definitions come from the per-user registry.
+The root Cargo package contains the `agent-env` CLI/TUI binary and the shared Rust library. The macOS prototype in `apps/desktop` is a second workspace member. Its Native Shell UI calls the same project draft planner and transaction executor as the terminal frontend. The skills catalog comes from Skills Manager, and MCP definitions come from the per-user registry.
 
 ```mermaid
 flowchart TD
@@ -20,6 +20,8 @@ flowchart TD
     TUI["TUI Frontend (ratatui + crossterm)"] --> SM
     CLI --> Engine["Project & Sync Engine (operates on plain Catalog data)"]
     TUI --> Engine
+    Desktop["macOS prototype (Native Shell)"] --> Engine
+    Desktop --> SM
     SM -- "Catalog { agents, skills, presets }" --> Engine
     Engine --> Config["Manifest Codec (.agent-env.toml)"]
     Engine --> Ledger["State Ledger (.agent-env.lock)"]

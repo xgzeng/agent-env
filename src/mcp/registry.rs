@@ -23,6 +23,20 @@ pub struct Registry {
     pub presets: BTreeMap<String, Preset>,
 }
 
+impl Registry {
+    /// Resolves project server selections against the definitions currently available.
+    #[must_use]
+    pub fn selection(&self, config: &crate::config::McpConfig) -> super::McpSelection {
+        let presets = self
+            .presets
+            .iter()
+            .map(|(id, preset)| (id.clone(), preset.members.clone()))
+            .collect();
+        let servers = self.servers.keys().cloned().collect();
+        super::resolve_selection(config, &presets, &servers)
+    }
+}
+
 impl Default for Registry {
     fn default() -> Self {
         Self {
