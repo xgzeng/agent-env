@@ -1,9 +1,9 @@
 import { expect, open } from "nsh/test";
 
-export async function checkProject(repo: string, phase: number) {
+export async function checkProject(repo: string, phase: number, other?: string) {
   const app = await open(".", {
-    width: 1120, height: 1000,
-    storage: { recent_projects: JSON.stringify([repo]) },
+    platform: "macos", width: 1120, height: 1000,
+    storage: { recent_projects: JSON.stringify(other ? [repo, other] : [repo]) },
   });
   await app.press("id:recent-" + repo);
   await app.waitFor("id:library-search");
@@ -16,6 +16,58 @@ export async function checkProject(repo: string, phase: number) {
   const preset = "SkillPreset//kit";
   const servers = "McpPreset//servers";
   const server = "McpServer/servers/lookup";
+  if (other && phase >= 7) {
+    const switchProject = () => app.press("id:recent-" + other);
+    const choose = (label: string) => app.press("id:save-prompt >> text:" + label);
+    if (phase === 9 || phase === 10) {
+      await app.press("label:Manage .gitignore");
+      if (phase === 9) {
+        await app.window("main").pressClose();
+        await choose("Discard");
+        expect(app.window("main").state()).toBe(null);
+      } else {
+        await app.quitRequest();
+        await choose("Save");
+        expect(app.quit()).toBe(true);
+      }
+      return;
+    }
+    if (phase === 7) {
+      await app.press("label:Manage .gitignore");
+      await app.window("main").pressClose();
+      await app.waitFor("text:Save changes before closing?");
+      await choose("Cancel");
+      await app.quitRequest();
+      await app.waitFor("text:Save changes before quitting?");
+      await choose("Cancel");
+      await switchProject();
+      await choose("Save");
+      expect(app.accessibility("id:save-prompt")).toBe(null);
+      expect(app.texts()).toContain(repo);
+      expect(app.texts()).toContain("Pending");
+      await app.press("text:Discard");
+      await app.press("label:Manage .gitignore");
+      await switchProject();
+      await choose("Discard");
+      await app.waitUntil(() => app.texts().includes(other));
+    } else {
+      await app.press("id:" + keep + "/details");
+      await app.press("text:Queue skill update");
+      await app.press("text:Back to project");
+      await switchProject();
+      await choose("Save");
+      await app.waitFor("text:Save over local changes?");
+      await choose("Cancel");
+      expect(app.accessibility("id:save-prompt")).toBe(null);
+      expect(app.texts()).toContain(repo);
+      status(keep, "Pending");
+      await switchProject();
+      await choose("Save");
+      await choose("Confirm save");
+      await app.waitUntil(() => app.texts().includes(other));
+    }
+    return;
+  }
   if (phase === 1) {
     status(keep, "Available");
     await app.press("label:Type");

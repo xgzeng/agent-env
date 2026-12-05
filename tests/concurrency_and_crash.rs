@@ -948,7 +948,8 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
         conflict
             .blockers
             .iter()
-            .any(|blocker| blocker.contains("conflicted interrupted write"))
+            .any(|blocker| blocker.contains("conflicted interrupted write")
+                && blocker.contains("agent-env relinquish codex example"))
     );
     relinquish(
         &ws.project,

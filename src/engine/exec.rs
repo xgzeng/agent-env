@@ -35,6 +35,26 @@ pub struct ExecutionSummary {
     pub warnings: Vec<String>,
 }
 
+impl ExecutionSummary {
+    /// Reconstructs the remaining interactive draft after an interrupted commit.
+    pub fn retain_pending(&self, edits: &mut Vec<MutationIntent>) {
+        if !self.manifest_written {
+            return;
+        }
+        let update = edits
+            .iter()
+            .any(|edit| matches!(edit, MutationIntent::Sync { update: true }));
+        edits.retain_mut(|edit| match edit {
+            MutationIntent::UpdateSkills(names) => {
+                names.retain(|name| !self.copied_or_updated.contains(name));
+                !names.is_empty()
+            }
+            _ => false,
+        });
+        edits.push(MutationIntent::Sync { update });
+    }
+}
+
 /// Outcome of attempting to commit a [`PlannedMutation`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommitOutcome {
@@ -125,10 +145,17 @@ pub fn commit_mutation_with_hook(
         && matches!(hook, FaultHook::None)
         && !crate::project_state::recovery_pending(project_root)
     {
-        let ledger = StateLedger::load(project_root)?;
-        if ledger.pending_cleanup.is_empty() {
+        let current = plan_mutation_with_protected(project_root, catalog, &plan.intent, protected)?;
+        if !current.has_changes()
+            && current.hard_blockers.is_empty()
+            && current.confirmable_blockers.is_empty()
+            && current.pending_cleanup_count == 0
+            && current.toml_snapshot == plan.toml_snapshot
+            && current.ledger_snapshot == plan.ledger_snapshot
+            && current.mcp == plan.mcp
+        {
             return Ok(CommitOutcome::Applied(ExecutionSummary {
-                warnings: plan.warnings.clone(),
+                warnings: current.warnings,
                 ..ExecutionSummary::default()
             }));
         }

@@ -422,7 +422,11 @@ fn plan_file(
                 }
                 Recovery::Pending => (),
                 Recovery::Conflict => {
-                    blockers.push(entry_error(target, id, "conflicted interrupted write"));
+                    let agent = target.agent_key();
+                    let reason = format!(
+                        "conflicted interrupted write. To keep the native entry, review ownership with agent-env relinquish {agent} {id}"
+                    );
+                    blockers.push(entry_error(target, id, &reason));
                     file.statuses
                         .insert(id.clone(), DeploymentStatus::RecoveryConflict);
                 }

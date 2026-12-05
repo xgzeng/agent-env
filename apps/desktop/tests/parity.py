@@ -1,4 +1,4 @@
-"""Run the disposable Milestone B GUI/TUI walkthrough (Python 3.11+, macOS)."""
+"""Run the disposable GUI/TUI Save and recovery walkthrough (Python 3.11+, macOS)."""
 import fcntl
 import hashlib
 import json
@@ -123,11 +123,11 @@ def run():
             return "g" + "j" * index + " "
         operations = [[0,6,2,8], [2,8], [0,6], [6,7,7,1]]
         with tempfile.NamedTemporaryFile(mode="w+",dir=DESKTOP,suffix=".test.tsx") as entry:
-            def gui_phase(repo, phase):
+            def gui_phase(repo, phase, other=None):
                 entry.seek(0)
                 entry.truncate()
                 entry.write('import {test} from "nsh/test";\nimport {checkProject} from "./tests/library";\n'
-                            f'test("Library phase {phase}", async () => checkProject({json.dumps(str(repo))},{phase}));')
+                            f'test("Library phase {phase}", async () => checkProject({json.dumps(str(repo))},{phase},{json.dumps(str(other)) if other else "undefined"}));')
                 entry.flush()
                 subprocess.run([nsh,"test",Path(entry.name).name],cwd=DESKTOP,env=env,check=True)
             for phase, indexes in enumerate(operations, 1):
@@ -146,7 +146,22 @@ def run():
             for name in ("keep", "lookup"):
                 assert (gui / ".cursor/skills" / name / "SKILL.md").read_bytes() == (source / name / "SKILL.md").read_bytes()
             assert source_hashes(source,registry) == before
-    print("Library parity passed for four paired saves, cross-frontend reopen, and a targeted GUI update.")
+            valid_registry = registry.read_bytes()
+            saved_manifest = (gui / ".agent-env.toml").read_bytes()
+            registry.write_text("invalid = [")
+            gui_phase(gui, 7, tui)
+            assert (gui / ".agent-env.toml").read_bytes() == saved_manifest
+            registry.write_bytes(valid_registry)
+            deployed = gui / ".agents/skills/keep/SKILL.md"
+            deployed.write_text("local edit")
+            gui_phase(gui, 8, tui)
+            assert deployed.read_bytes() == (source / "keep/SKILL.md").read_bytes()
+            assert source_hashes(source,registry) == before
+            gui_phase(gui, 9, tui)
+            assert (gui / ".agent-env.toml").read_bytes() == saved_manifest
+            gui_phase(gui, 10, tui)
+            assert tomllib.loads((gui / ".agent-env.toml").read_text())["gitignore"]
+    print("Four paired saves, cross-frontend reopen, targeted update, and Save navigation checks passed.")
 
 
 if __name__ == "__main__":

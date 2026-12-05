@@ -4,9 +4,25 @@ use agent_env::library::{self, Rows, Snapshot};
 use std::path::{Path, PathBuf};
 
 use agent_env::engine::plan::DraftSnapshot;
-use agent_env::engine::{CommitOutcome, MutationIntent, PlannedMutation, commit_mutation};
+use agent_env::engine::{CommitOutcome, MutationIntent, PlannedMutation};
 use agent_env::mcp::{commands, registry};
 use agent_env::skills_manager::{Catalog, load_catalog};
+
+use agent_env::engine::exec::{FaultHook, commit_mutation_with_hook};
+use agent_env::error::ConfirmableBlocker;
+use std::collections::HashSet;
+
+#[derive(Debug)]
+pub enum SaveOutcome {
+    Saved,
+    Confirm(Confirmation),
+}
+
+#[derive(Debug)]
+pub struct Confirmation {
+    plan: Box<PlannedMutation>,
+    pub blockers: Vec<ConfirmableBlocker>,
+}
 
 pub struct Project {
     pub root: PathBuf,
@@ -158,69 +174,91 @@ impl Project {
         )
     }
 
-    pub fn save(&mut self) -> Result<(), String> {
-        self.save_with_reload(Self::refresh)
+    pub fn save(&mut self, confirmation: Option<Confirmation>) -> Result<SaveOutcome, String> {
+        self.commit(confirmation, &mut FaultHook::None, Self::refresh)
     }
 
+    #[cfg(test)]
     fn save_with_reload(
         &mut self,
         reload: impl FnOnce(&mut Self) -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<SaveOutcome, String> {
+        self.commit(None, &mut FaultHook::None, reload)
+    }
+
+    fn commit(
+        &mut self,
+        confirmation: Option<Confirmation>,
+        hook: &mut FaultHook,
+        reload: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<SaveOutcome, String> {
         if self.reload_required {
-            return Err("Reload the saved project before saving again.".into());
+            return Err("Reload the project before saving again.".into());
         }
         if !self.dirty() {
-            return Ok(());
+            return Ok(SaveOutcome::Saved);
         }
-        let result = commit_mutation(&self.root, &self.catalog, &self.plan, None, false)
-            .map_err(|e| e.to_string())?;
-        match result {
-            CommitOutcome::Applied(_) => {
+        let plan = confirmation.as_ref().map_or(&self.plan, |c| &c.plan);
+        let approved: Option<HashSet<_>> = confirmation
+            .as_ref()
+            .map(|c| c.blockers.iter().cloned().collect());
+        let result = commit_mutation_with_hook(
+            &self.root,
+            &self.catalog,
+            plan,
+            approved.as_ref(),
+            false,
+            &self.protected,
+            hook,
+        );
+        let message = match result {
+            Ok(CommitOutcome::Applied(_)) => {
                 self.edits.clear();
                 self.reload_required = true;
                 reload(self).map_err(|e| format!("Saved. Reload failed: {e}"))?;
-                Ok(())
+                return Ok(SaveOutcome::Saved);
             }
-            CommitOutcome::HardBlocked(ref items)
-                if items
-                    .iter()
-                    .any(|b| matches!(b, agent_env::error::HardBlocker::StaleSnapshot { .. })) =>
-            {
-                reload(self)?;
-                Err("Project changed on disk. Check the refreshed state and save again.".into())
-            }
-            CommitOutcome::NeedsConfirmation {
-                revised: true,
-                blockers,
-                ..
-            } if blockers.is_empty() => {
-                reload(self)?;
-                Err("Native configuration changed on disk. Check the refreshed state and save again.".into())
-            }
-            CommitOutcome::HardBlocked(items) => Err(items
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("\n")),
-            CommitOutcome::NeedsConfirmation { blockers, .. } => {
-                let details = blockers
+            Ok(CommitOutcome::HardBlocked(items)) => {
+                let reason = items
                     .iter()
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join("\n");
-                Err(format!(
-                    "Additional confirmation required. Resolve in the TUI or reload the project. {details}"
-                ))
+                if !items
+                    .iter()
+                    .any(|b| matches!(b, agent_env::error::HardBlocker::StaleSnapshot { .. }))
+                {
+                    return Err(reason);
+                }
+                format!(
+                    "{reason}. Project changed on disk. Check the refreshed state and save again."
+                )
             }
-            CommitOutcome::Partial {
+            Ok(CommitOutcome::NeedsConfirmation { plan, blockers, .. }) if !blockers.is_empty() => {
+                return Ok(SaveOutcome::Confirm(Confirmation { plan, blockers }));
+            }
+            Ok(CommitOutcome::NeedsConfirmation { .. }) => {
+                "Native configuration changed on disk. Check the refreshed state and save again."
+                    .into()
+            }
+            Ok(CommitOutcome::Partial {
                 summary,
                 pending,
                 error,
-            } => Err(format!(
-                "Save interrupted: {error}. Manifest saved: {}. Pending: {}",
-                summary.manifest_written,
-                pending.join(", ")
-            )),
+            }) => {
+                summary.retain_pending(&mut self.edits);
+                format!(
+                    "Save interrupted: {error}\nCompleted: {}\nPending: {}",
+                    agent_env::cli::render::format_summary(&summary, None),
+                    pending.join(", ")
+                )
+            }
+            Err(e) => format!("Save failed: {e}"),
+        };
+        self.reload_required = true;
+        match reload(self) {
+            Ok(()) => Err(message),
+            Err(e) => Err(format!("{message}\nReload failed: {e}")),
         }
     }
 }
@@ -340,8 +378,127 @@ mod tests {
             .stage(MutationIntent::UpdateSkills(vec!["sample".into()]))
             .unwrap();
         assert!(!desktop.plan.confirmable_blockers.is_empty());
-        assert!(desktop.save_with_reload(reload_fixture).is_err());
-        assert_eq!(fs::read_to_string(&deployed).unwrap(), "personal edits");
+        let SaveOutcome::Confirm(first) = desktop.save_with_reload(reload_fixture).unwrap() else {
+            panic!("expected edit loss confirmation")
+        };
+        fs::write(&deployed, "second local edit").unwrap();
+        let SaveOutcome::Confirm(second) = desktop
+            .commit(Some(first), &mut FaultHook::None, reload_fixture)
+            .unwrap()
+        else {
+            panic!("expected changed fingerprint")
+        };
+        assert_eq!(fs::read_to_string(&deployed).unwrap(), "second local edit");
+        assert!(matches!(
+            desktop
+                .commit(Some(second), &mut FaultHook::None, reload_fixture)
+                .unwrap(),
+            SaveOutcome::Saved
+        ));
+        assert_eq!(fs::read_to_string(&deployed).unwrap(), "updated");
+    }
+
+    #[test]
+    fn retry_keeps_partial_updates_and_replans_after_stale_or_failed_save() {
+        use agent_env::{fs_ops::ProjectLock, ledger::StateLedger, library::Kind};
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let source = dir.path().join("library");
+        fs::create_dir(&root).unwrap();
+        for id in ["first", "last"] {
+            let path = source.join(id);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("SKILL.md"), "one").unwrap();
+        }
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "skills": [
+                {"name": "first", "path": source.join("first")},
+                {"name": "last", "path": source.join("last")}
+            ],
+            "presets": [], "agents": []
+        }))
+        .unwrap();
+        let mut p = Project::with_catalog(&root, catalog, dir.path().join("registry")).unwrap();
+        p.select_item(Kind::Skill, "last", true).unwrap();
+        p.save_with_reload(reload_fixture).unwrap();
+        let manifest = Manifest::path_in(&root);
+        let original = fs::read(&manifest).unwrap();
+        let deployed = |id: &str| root.join(".agents/skills").join(id).join("SKILL.md");
+        fs::write(source.join("last/SKILL.md"), "two").unwrap();
+        reload_fixture(&mut p).unwrap();
+        p.select_item(Kind::Skill, "first", true).unwrap();
+        p.stage(MutationIntent::UpdateSkills(vec!["last".into()]))
+            .unwrap();
+        let error = p
+            .commit(None, &mut FaultHook::FailManifestWrite, reload_fixture)
+            .unwrap_err();
+        assert!(error.contains("FailManifestWrite"));
+        assert_eq!(fs::read(&manifest).unwrap(), original);
+        assert!(!deployed("first").exists());
+        fs::write(&manifest, [original.as_slice(), b"\n# external\n"].concat()).unwrap();
+        assert!(
+            p.save_with_reload(reload_fixture)
+                .unwrap_err()
+                .contains(".agent-env.toml")
+        );
+        let mut ledger = StateLedger::load(&root).unwrap();
+        ledger.deployed.get_mut("last").unwrap().deployed_at = "2026-01-01T00:00:00Z".into();
+        ledger
+            .save(&ProjectLock::try_acquire(&root, &[]).unwrap(), &[])
+            .unwrap();
+        assert!(
+            p.save_with_reload(reload_fixture)
+                .unwrap_err()
+                .contains(".agent-env.lock")
+        );
+        assert!(p.dirty() && !deployed("first").exists());
+        let partial = p
+            .commit(None, &mut FaultHook::FailAfterNthSkill(1), reload_fixture)
+            .unwrap_err();
+        assert!(
+            partial.contains("FailAfterNthSkill")
+                && partial.contains("first")
+                && partial.contains("last")
+        );
+        assert_eq!(fs::read_to_string(deployed("first")).unwrap(), "one");
+        assert_eq!(fs::read_to_string(deployed("last")).unwrap(), "one");
+        assert!(p.update_queued("last") && !p.plan.manifest_changed);
+        p.save_with_reload(reload_fixture).unwrap();
+        assert_eq!(fs::read_to_string(deployed("last")).unwrap(), "two");
+        p.stage(MutationIntent::Sync { update: false }).unwrap();
+        assert!(p.plan.skill_ops.is_empty());
+        p.discard();
+        for id in ["first", "last"] {
+            fs::write(source.join(id).join("SKILL.md"), "three").unwrap();
+        }
+        reload_fixture(&mut p).unwrap();
+        p.stage(MutationIntent::Sync { update: true }).unwrap();
+        let manifest_before = fs::read(&manifest).unwrap();
+        assert!(
+            p.commit(None, &mut FaultHook::FailAfterNthSkill(1), reload_fixture)
+                .is_err()
+        );
+        assert_eq!(fs::read(&manifest).unwrap(), manifest_before);
+        assert_eq!(p.plan.skill_ops.len(), 1);
+        assert_eq!(p.plan.skill_ops[0].skill, "last");
+        p.save_with_reload(reload_fixture).unwrap();
+        assert_eq!(fs::read_to_string(deployed("last")).unwrap(), "three");
+        p.stage(MutationIntent::SetGitignore { enabled: false })
+            .unwrap();
+        p.save_with_reload(reload_fixture).unwrap();
+        p.stage(MutationIntent::Sync { update: false }).unwrap();
+        assert!(!p.plan.has_changes());
+        let mut external = fs::read(&manifest).unwrap();
+        external.extend_from_slice(b"# edited after Sync\n");
+        fs::write(&manifest, &external).unwrap();
+        assert!(
+            p.save_with_reload(reload_fixture)
+                .unwrap_err()
+                .contains(".agent-env.toml")
+        );
+        assert!(p.dirty());
+        assert_eq!(fs::read(&manifest).unwrap(), external);
     }
 
     #[test]

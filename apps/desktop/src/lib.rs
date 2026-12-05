@@ -12,11 +12,13 @@ use std::rc::Rc;
 use agent_env::engine::MutationIntent;
 use nsh_base::{button, checkbox, theme};
 use nsh_core::desktop::WindowAttributes;
-use nsh_core::element::desktop::{current_window, window};
+use nsh_core::element::desktop::{
+    cancel_quit_request, current_window, on_quit_request, quit, window,
+};
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 use nsh_core::storage::Storage;
-use project::Project;
+use project::{Confirmation, Project, SaveOutcome};
 
 #[native_module("agent-env/native")]
 fn native(registry: &mut Registry) {
@@ -27,28 +29,68 @@ fn native(registry: &mut Registry) {
 enum Destination {
     Project(PathBuf),
     Close,
+    Quit,
+}
+
+enum Prompt {
+    Leave(Destination),
+    EditLoss {
+        confirmation: Confirmation,
+        destination: Option<Destination>,
+    },
 }
 
 #[derive(Default)]
 struct Workspace {
     recent: Vec<PathBuf>,
     project: Option<Project>,
-    switching_to: Option<Destination>,
+    prompt: Option<Prompt>,
     message: String,
     detail: Option<Detail>,
 }
 
 impl Workspace {
-    fn request_open(&mut self, path: PathBuf) {
+    fn request(&mut self, destination: Destination) {
+        if self.prompt.is_some() {
+            return;
+        }
         if self.project.as_ref().is_some_and(Project::dirty) {
-            self.switching_to = Some(Destination::Project(path));
+            self.prompt = Some(Prompt::Leave(destination));
         } else {
-            self.open(path);
+            self.navigate(destination);
+        }
+    }
+
+    fn navigate(&mut self, destination: Destination) {
+        match destination {
+            Destination::Project(path) => self.open(path),
+            Destination::Close => current_window().close(),
+            Destination::Quit => quit(),
+        }
+    }
+
+    fn save(&mut self, confirmation: Option<Confirmation>, destination: Option<Destination>) {
+        let Some(project) = &mut self.project else {
+            return;
+        };
+        self.message.clear();
+        match project.save(confirmation) {
+            Ok(SaveOutcome::Saved) => {
+                if let Some(destination) = destination {
+                    self.navigate(destination);
+                }
+            }
+            Ok(SaveOutcome::Confirm(confirmation)) => {
+                self.prompt = Some(Prompt::EditLoss {
+                    confirmation,
+                    destination,
+                });
+            }
+            Err(error) => self.message = error,
         }
     }
 
     fn open(&mut self, path: PathBuf) {
-        self.switching_to = None;
         match Project::open(&path) {
             Ok(project) => {
                 self.recent.retain(|p| p != &project.root && p != &path);
@@ -131,7 +173,7 @@ fn sidebar(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
                         match pick_paths(OpenDialog::folders().button_label("Open Project")).await {
                             Ok(Some(paths)) => {
                                 if let Some(path) = paths.into_iter().next() {
-                                    ui.edit(|w| w.request_open(path));
+                                    ui.edit(|w| w.request(Destination::Project(path)));
                                 }
                             }
                             Err(e) => ui.edit(|w| w.message = e),
@@ -166,7 +208,7 @@ fn sidebar(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
                 .accessibility_label(path.display().to_string())
                 .on_press({
                     let path = path.clone();
-                    move || ui.edit(|w| w.request_open(path.clone()))
+                    move || ui.edit(|w| w.request(Destination::Project(path.clone())))
                 })
                 .child(text(folder_name(&path))),
         );
@@ -312,9 +354,7 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
             }))
             .child(action("Save", move || {
                 save.edit(|w| {
-                    if let Some(p) = &mut w.project {
-                        w.message = p.save().err().unwrap_or_default();
-                    }
+                    w.save(None, None);
                 })
             })),
     )
@@ -326,39 +366,7 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
     if !state.message.is_empty() {
         right = right.child(text(state.message.clone()).p_3());
     }
-    if let Some(destination) = &state.switching_to {
-        let title = match destination {
-            Destination::Project(path) => {
-                format!("Save changes before opening {}?", folder_name(path))
-            }
-            Destination::Close => "Save changes before closing?".into(),
-        };
-        let mut prompt = view().p_3().gap_2().child(text(title));
-        for label in ["Save", "Discard", "Cancel"] {
-            let ui = ui.clone();
-            let destination = destination.clone();
-            prompt = prompt.child(action(label, move || {
-                ui.edit(|w| {
-                    if label == "Cancel" {
-                        w.switching_to = None;
-                        return;
-                    }
-                    if label == "Save"
-                        && let Some(p) = &mut w.project
-                        && let Err(e) = p.save()
-                    {
-                        w.message = e;
-                        return;
-                    }
-                    match &destination {
-                        Destination::Project(path) => w.open(path.clone()),
-                        Destination::Close => current_window().close(),
-                    }
-                });
-            }));
-        }
-        right = right.child(prompt);
-    } else if let Some(project) = &state.project {
+    if let Some(project) = &state.project {
         if let Some(detail) = &state.detail {
             right = right.child(inspector::page(ui, project, detail));
         } else {
@@ -370,6 +378,79 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
             .justify_center()
             .child(text("Open a project to view its Library."));
     }
+    if let Some(prompt) = &state.prompt {
+        let (title, actions) = match prompt {
+            Prompt::Leave(destination) => (
+                match destination {
+                    Destination::Project(path) => {
+                        format!("Save changes before opening {}?", folder_name(path))
+                    }
+                    Destination::Close => "Save changes before closing?".into(),
+                    Destination::Quit => "Save changes before quitting?".into(),
+                },
+                &["Save", "Discard", "Cancel"][..],
+            ),
+            Prompt::EditLoss { .. } => (
+                "Save over local changes?".into(),
+                &["Confirm save", "Cancel"][..],
+            ),
+        };
+        let mut panel = view()
+            .test_id("save-prompt")
+            .p_5()
+            .gap_2()
+            .child(text(title.clone()).font_weight(FontWeight::SEMIBOLD));
+        if let Prompt::EditLoss { confirmation, .. } = prompt {
+            for blocker in &confirmation.blockers {
+                panel = panel.child(text(blocker.to_string()));
+            }
+        }
+        let mut buttons = view().flex_row().gap_2();
+        for &label in actions {
+            let ui = ui.clone();
+            buttons = buttons.child(action(label, move || {
+                ui.edit(|w| match (label, w.prompt.take()) {
+                    ("Save", Some(Prompt::Leave(destination))) => w.save(None, Some(destination)),
+                    ("Discard", Some(Prompt::Leave(destination))) => {
+                        if let Some(project) = &mut w.project {
+                            project.discard();
+                        }
+                        w.navigate(destination);
+                    }
+                    (
+                        "Confirm save",
+                        Some(Prompt::EditLoss {
+                            confirmation,
+                            destination,
+                        }),
+                    ) => w.save(Some(confirmation), destination),
+                    _ => (),
+                })
+            }));
+        }
+        let cancel = ui.clone();
+        right = right.child(
+            nsh_base::dialog()
+                .label(title)
+                .on_cancel(move || cancel.edit(|w| w.prompt = None))
+                .child(
+                    view()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .bg(move || theme().foreground.opacity(0.25))
+                        .child(
+                            view()
+                                .w(px(460.))
+                                .max_h(px(400.))
+                                .bg(move || theme().background)
+                                .rounded_md()
+                                .child(scroll().child(panel.child(buttons))),
+                        ),
+                ),
+        );
+    }
+
     view()
         .flex_row()
         .flex_1()
@@ -392,6 +473,11 @@ pub fn App() -> impl IntoElement + use<> {
         revision: signal(0),
         browse: signal(library::Browse::default()),
     };
+    let quit_ui = ui.clone();
+    on_quit_request(move || {
+        cancel_quit_request();
+        quit_ui.edit(|w| w.request(Destination::Quit));
+    });
     let mut attributes = WindowAttributes::default();
     attributes.close_on_press = Some(false);
     window()
@@ -401,19 +487,8 @@ pub fn App() -> impl IntoElement + use<> {
         .attributes(attributes)
         .content(move || {
             let close_ui = ui.clone();
-            let handle = current_window();
-            handle.clone().on_close_press(move |_| {
-                if close_ui
-                    .workspace
-                    .borrow()
-                    .project
-                    .as_ref()
-                    .is_some_and(Project::dirty)
-                {
-                    close_ui.edit(|w| w.switching_to = Some(Destination::Close));
-                } else {
-                    handle.close();
-                }
+            current_window().on_close_press(move |_| {
+                close_ui.edit(|w| w.request(Destination::Close));
             });
             let ui = ui.clone();
             dynamic(move || {

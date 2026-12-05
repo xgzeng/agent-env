@@ -307,6 +307,14 @@ impl AppState {
         )
     }
 
+    fn reload_inputs(&mut self) -> Result<(), AppError> {
+        if self.uses_skills_manager {
+            self.refresh_from_skills_manager()
+        } else {
+            self.refresh_local()
+        }
+    }
+
     fn reload(
         &mut self,
         catalog: Catalog,
@@ -850,15 +858,15 @@ impl AppState {
 
     /// Preflights the complete draft and saves it as a single transaction.
     pub fn save_pending(&mut self) {
-        self.save_draft(AfterSave::KeepEditing);
+        self.save_draft(AfterSave::KeepEditing, &mut FaultHook::None);
     }
 
     pub(super) fn save_pending_and_quit(&mut self) {
         self.modal = ModalState::None;
-        self.save_draft(AfterSave::Quit);
+        self.save_draft(AfterSave::Quit, &mut FaultHook::None);
     }
 
-    fn save_draft(&mut self, after_save: AfterSave) {
+    pub(super) fn save_draft(&mut self, after_save: AfterSave, hook: &mut FaultHook) {
         if !self.has_pending_changes() && self.registry_path.is_none() {
             self.toast = Some("No unsaved changes".to_string());
             return;
@@ -869,6 +877,7 @@ impl AppState {
         }
         let plan = match self.staged_plan.clone().map_or_else(
             || {
+                self.reload_inputs()?;
                 self.snapshot
                     .draft(&self.catalog, &[], &self.protected_paths)
             },
@@ -915,7 +924,7 @@ impl AppState {
             return;
         }
 
-        self.execute_commit(&plan, None, &mut FaultHook::None, after_save);
+        self.execute_commit(&plan, None, hook, after_save);
     }
 
     /// Confirms the active [`ModalState::Confirm`] dialog and runs Phase 3 under lock.
@@ -970,11 +979,7 @@ impl AppState {
                     self.should_quit = true;
                     return;
                 }
-                let reload = if self.uses_skills_manager {
-                    self.refresh_from_skills_manager()
-                } else {
-                    self.refresh_local()
-                };
+                let reload = self.reload_inputs();
                 if let Err(e) = reload {
                     self.toast = Some(format!("Applied. Refresh the project to continue: {e}"));
                     return;
@@ -1010,8 +1015,9 @@ impl AppState {
                 let stale = blockers
                     .iter()
                     .any(|b| matches!(b, HardBlocker::StaleSnapshot { .. }));
-                if stale {
-                    let _ = self.refresh_local();
+                if stale && let Err(reason) = self.reload_inputs() {
+                    self.reload_required = true;
+                    self.toast = Some(format!("Refresh failed: {reason}"));
                 }
                 self.modal = ModalState::HardError {
                     title: "Blocked (Cannot Proceed)".to_string(),
@@ -1024,11 +1030,12 @@ impl AppState {
                 revised,
             }) => {
                 if revised {
-                    if let Err(e) = self.refresh_local() {
+                    if let Err(e) = self.reload_inputs() {
+                        self.reload_required = true;
                         self.toast = Some(format!("Could not reload changed project: {e}"));
                         return;
                     }
-                    if new_blockers.is_empty() && self.has_pending_changes() {
+                    if new_blockers.is_empty() {
                         self.modal = ModalState::None;
                         self.toast = Some(
                             "Project changed on disk. Check the refreshed state and save again."
@@ -1052,19 +1059,24 @@ impl AppState {
                 }
             }
             Err(e) => {
-                self.toast = Some(format!("Commit failed: {e}"));
-                let _ = self.refresh_local();
+                let reload = self.reload_inputs();
+                self.reload_required = reload.is_err();
+                self.toast = Some(match reload {
+                    Ok(()) => format!("Commit failed: {e}"),
+                    Err(reason) => format!("Commit failed: {e}. Reload failed: {reason}"),
+                });
             }
             Ok(CommitOutcome::Partial {
                 summary,
                 pending,
                 error,
             }) => {
-                if summary.manifest_written {
-                    self.pending.clear();
-                    self.pending.push(MutationIntent::Sync { update: false });
+                summary.retain_pending(&mut self.pending);
+                self.staged_plan = None;
+                if let Err(reason) = self.reload_inputs() {
+                    self.reload_required = true;
+                    self.toast = Some(format!("Refresh failed: {reason}"));
                 }
-                let _ = self.refresh_local();
                 self.preview_scroll = 0;
                 self.modal = ModalState::Partial {
                     summary: Box::new(summary),

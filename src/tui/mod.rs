@@ -554,10 +554,8 @@ command = "{command}"
         app.save_pending();
         write_registry("revised-command");
         app.confirm_modal();
-        assert!(matches!(
-            app.modal,
-            ModalState::Confirm { revised: true, .. }
-        ));
+        assert!(matches!(app.modal, ModalState::None));
+        app.save_pending();
         assert!(!native.exists());
         let ownership = project.join(crate::mcp::journal::STATE_PATH);
         let manual_config =
@@ -565,8 +563,10 @@ command = "{command}"
         fs::create_dir_all(native.parent().unwrap()).unwrap();
         fs::write(&native, manual_config).unwrap();
         app.confirm_modal();
+        assert!(matches!(app.modal, ModalState::None));
+        app.save_pending();
         let ModalState::Confirm {
-            revised: true,
+            revised: false,
             plan,
             ..
         } = &app.modal
@@ -616,6 +616,7 @@ command = "{command}"
         let valid = fs::read(&native).unwrap();
         fs::write(&native, "malformed native MCP config").unwrap();
         app.save_pending();
+        app.confirm_modal();
         assert!(matches!(app.modal, ModalState::HardError { .. }));
         assert!(app.has_pending_changes());
         assert!(!project.join(".agents/skills/skill-000").exists());
@@ -770,6 +771,85 @@ command = "{command}"
         app.confirm_modal();
         assert!(project.join(".codex/config.toml").is_file());
         assert!(!app.has_pending_changes());
+    }
+
+    #[test]
+    fn empty_save_reads_registry_again_and_staged_save_detects_manifest_edit() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let registry = tmp.path().join("registry");
+        fs::write(&registry, "version=1").unwrap();
+        let mut catalog = build_large_catalog(&tmp.path().join("library"), 1, 1);
+        catalog.agents[0].key = "codex".into();
+        let mut manifest = Manifest::default();
+        manifest.mcp.servers.enabled.push("new".into());
+        manifest.save(&root, &[]).unwrap();
+        let mut app = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
+        app.set_mcp_registry_path(registry.clone());
+        fs::write(
+            &registry,
+            "version=1\n[servers.new.connection]\ntransport='stdio'\ncommand='fixture'",
+        )
+        .unwrap();
+        app.save_pending();
+        if crate::mcp::paths::Target::Codex.has_verified_mappings() {
+            assert!(matches!(
+                app.modal,
+                ModalState::Confirm { revised: false, .. }
+            ));
+        } else {
+            assert!(matches!(app.modal, ModalState::HardError { .. }));
+        }
+        assert!(!root.join(".codex/config.toml").exists());
+        app.cancel_modal();
+        manifest.mcp.servers.enabled.clear();
+        manifest.save(&root, &[]).unwrap();
+        app.refresh_local().unwrap();
+        app.begin_mutation(MutationIntent::EnableSkills(vec!["skill-000".into()]));
+        manifest.gitignore = !manifest.gitignore;
+        manifest.save(&root, &[]).unwrap();
+        app.save_pending();
+        assert!(matches!(app.modal, ModalState::HardError { .. }));
+        assert!(app.has_pending_changes() && !root.join(".agents/skills/skill-000").exists());
+        app.cancel_modal();
+        app.save_pending();
+        assert!(root.join(".agents/skills/skill-000").exists());
+        assert_eq!(Manifest::load(&root).unwrap().gitignore, manifest.gitignore);
+    }
+
+    #[test]
+    fn partial_save_replays_targeted_updates_after_selections_reach_disk() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let catalog = build_large_catalog(&tmp.path().join("library"), 1, 2);
+        let central = catalog
+            .find_skill("skill-001")
+            .unwrap()
+            .path
+            .join("SKILL.md");
+        let mut app = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
+        app.set_mcp_registry_path(tmp.path().join("registry"));
+        app.begin_mutation(MutationIntent::EnableSkills(vec!["skill-001".into()]));
+        app.save_pending();
+        fs::write(&central, "version two").unwrap();
+        app.refresh_local().unwrap();
+        app.begin_mutation(MutationIntent::EnableSkills(vec!["skill-000".into()]));
+        app.begin_mutation(MutationIntent::UpdateSkills(vec!["skill-001".into()]));
+        app.save_draft(AfterSave::KeepEditing, &mut FaultHook::FailAfterNthSkill(1));
+        assert!(
+            matches!(&app.modal, ModalState::Partial {summary, pending,..} if summary.manifest_written && pending.iter().any(|line|line.contains("skill-001")))
+        );
+        let deployed = root.join(".agents/skills/skill-001/SKILL.md");
+        assert_ne!(fs::read_to_string(&deployed).unwrap(), "version two");
+        app.cancel_modal();
+        app.save_pending();
+        assert_eq!(fs::read_to_string(&deployed).unwrap(), "version two");
+        assert!(!app.has_pending_changes());
+        app.begin_mutation(MutationIntent::Sync { update: false });
+        app.save_pending();
+        assert_eq!(app.toast.as_deref(), Some("Already in sync"));
     }
 
     #[test]
