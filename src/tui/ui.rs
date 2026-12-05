@@ -909,7 +909,7 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
                 } else {
                     Color::DarkGray
                 },
-                detail: "Space applies the selection. S syncs this server.".into(),
+                detail: "Space applies the selection. Press r to repair this server.".into(),
             }
         }
         ListItem::Preset { name, missing } => {
@@ -987,7 +987,7 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
                         (
                             Color::Yellow,
                             format!(
-                                "{active}/{total} skills active, {drifted} drifted/need repair (S to sync)"
+                                "{active}/{total} skills active, {drifted} drifted/need repair (r to repair)"
                             ),
                         )
                     } else {
@@ -1080,7 +1080,7 @@ fn describe_skill_status(
             if change.is_some() {
                 "save to review overwrite"
             } else {
-                "S to sync this skill"
+                "Press r to repair this skill"
             }
         ),
         SkillStatus::MissingFromLibrary => {
@@ -1099,7 +1099,7 @@ fn describe_skill_status(
         }
         SkillStatus::EnabledNeedRepair(reasons) => {
             format!(
-                "{} (S to repair)",
+                "{} (r to repair)",
                 format_repair_reasons(&skill.name, reasons)
             )
         }
@@ -1108,24 +1108,24 @@ fn describe_skill_status(
                 || !skill.foreign_links.is_empty()
                 || !skill.obsolete_links.is_empty();
             if has_link_issues {
-                "central library has a newer version and links need sync (S to sync this skill)"
+                "central library has a newer version and links need repair (r to repair this skill)"
                     .to_string()
             } else {
-                "central library has a newer version; local copy unmodified (u to update)"
+                "central library has a newer version; local copy unmodified (r to update)"
                     .to_string()
             }
         }
         SkillStatus::EnabledModified => {
-            "locally edited in .agents/skills/; protected from overwrite (u to overwrite from library)"
+            "locally edited in .agents/skills/; press r to review overwrite"
                 .to_string()
         }
         SkillStatus::Stale { on_disk } => {
             if any_missing_preset {
                 "no longer enabled; cleanup paused due to missing preset".to_string()
             } else if *on_disk {
-                "no longer enabled; deployed copy remains on disk (S to clean up)".to_string()
+                "no longer enabled; deployed copy remains on disk (r to clean up)".to_string()
             } else {
-                "no longer enabled; orphaned ledger/links remain (S to clean up)".to_string()
+                "no longer enabled; orphaned ledger/links remain (r to clean up)".to_string()
             }
         }
         SkillStatus::DisabledOverride => {
@@ -1229,13 +1229,13 @@ fn render_footer(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                 .selected_item()
                 .is_some_and(|item| app.preset_is_folded(item).is_some()) =>
         {
-            "j/k: move · ←/→: fold/unfold · Enter: preview · Space: toggle · S: sync item · /: search · t: status · ?: help"
+            "j/k: move · ←/→: fold/unfold · Enter: preview · Space: toggle · r: repair · /: search · t: status · ?: help"
         }
         (MainTab::Catalog, ViewMode::List) => {
-            "j/k: move · Enter: preview · Space: toggle · S: sync item · /: search · t: status · ?: help"
+            "j/k: move · Enter: preview · Space: toggle · r: repair · /: search · t: status · ?: help"
         }
         (MainTab::Catalog, ViewMode::Preview) => {
-            "j/k: scroll · J/K: page · g: top · Space: toggle · S: sync item · Esc: back · ?: help"
+            "j/k: scroll · J/K: page · g: top · Space: toggle · r: repair · Esc: back · ?: help"
         }
     };
     let widget = Paragraph::new(vec![
@@ -1397,8 +1397,8 @@ fn render_help_modal(frame: &mut Frame<'_>) {
         Line::from("Settings: j/k select · Space toggle · Enter agent details"),
         Line::from("Filter: / or click to type · Enter keep · Esc clear"),
         Line::from("Status: t or click to open · ↑/↓ select · Enter apply · Esc close"),
-        Line::from("Catalog: ←/→ fold/unfold preset · Space toggle · S sync selected item"),
-        Line::from("Refresh: r reread the catalog and project"),
+        Line::from("Catalog: ←/→ fold/unfold preset · Space toggle · r repair selected item"),
+        Line::from("Refresh: R reread the catalog and project"),
         Line::from("General: 1 Catalog · 2 Settings · Tab switch tabs · ? help · q quit"),
     ];
     let modal = Paragraph::new(help_lines)

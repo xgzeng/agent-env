@@ -221,9 +221,6 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
     }
 
     if key.modifiers.contains(KeyModifiers::CONTROL) {
-        if key.code == KeyCode::Char('s') {
-            app.sync_selected();
-        }
         return;
     }
 
@@ -240,9 +237,9 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
     match key.code {
         KeyCode::Char('q') => app.request_quit(),
         KeyCode::Char('?') => app.modal = ModalState::Help,
-        KeyCode::Char('s' | 'S' | 'u') => app.sync_selected(),
+        KeyCode::Char('r') => app.sync_selected(),
         KeyCode::Char(' ') => toggle_selected(app),
-        KeyCode::Char('r') => {
+        KeyCode::Char('R') => {
             if let Err(e) = app.refresh_from_skills_manager() {
                 app.toast = Some(format!("Refresh failed: {e}"));
             } else {

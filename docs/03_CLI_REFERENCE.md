@@ -99,7 +99,7 @@ selection and records an exclusion that also applies to preset members. Run
 `sync` or `sync --mcp` to apply the staged selections to native files. A
 preflight blocker prevents both kinds of selection from being saved.
 The interactive TUI and desktop app apply selections immediately. The TUI
-also offers Sync for individual items.
+also offers Repair for individual items with `r`.
 
 Use `--skill` to work independently of the MCP registry or `--mcp` to work
 independently of the skill catalog and deployment state.

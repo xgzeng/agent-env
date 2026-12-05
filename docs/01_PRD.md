@@ -236,7 +236,7 @@ Running `agent-env` (or `agent-env`) with no subcommand opens the unified intera
    - **Hard Blocker & Interrupted Apply Modals**: clear, non-bypassable error reporting for Class A blockers, and partial-completion summaries (showing manifest status, completed actions, and pending actions) if an I/O failure interrupts apply.
    - **Help Overlay (`?`)**, dynamic **Status Panel** above the footer explaining the selected skill, preset, MCP item, agent, or project setting, and **Bottom Status Bar** with key hints and toast messages.
 
-The TUI applies each toggle immediately. Item Sync reconciles the selected skill or MCP server, or the members of the selected preset. Skill Sync repairs links and can update the deployed copy from the Library. The engine preflights the action and checks live inputs under the project lock. Cancelling a confirmation leaves that action unapplied.
+The TUI applies each toggle immediately. Repair reconciles the selected skill or MCP server, or the members of the selected preset. For skills, Repair restores links and can update the deployed copy from the Library. The engine preflights the action and checks live inputs under the project lock. Cancelling a confirmation leaves that action unapplied.
 
 ### 7.2 Keybindings
 - **Mouse**: Click a tab to switch, a row to select it, or a preset arrow to fold or unfold it. Scroll the wheel to move through lists or scroll previews and review dialogs.
@@ -246,9 +246,9 @@ The TUI applies each toggle immediately. Item Sync reconciles the selected skill
 - **Search & Filter**: Press `/` or click **Filter** to type. Results update as you type, `Enter` keeps the query, and `Esc` clears it. Press `t` or click **Status** to open the dropdown. Select with `↑`/`↓` and `Enter` or click an option. Press `Esc` to cancel.
 - **Item actions**:
   - `Space` applies the toggle for the selected setting, agent, skill, MCP server, or preset immediately.
-  - `S` syncs the selected Library item.
+  - `r` repairs the selected Catalog item.
 - **Session controls**:
-  - `r` refreshes the catalog, registry, and filesystem view.
+  - `R` refreshes the catalog, registry, and filesystem view.
   - `?`: toggle help · `q` / `Ctrl+C`: quit
 
 ---

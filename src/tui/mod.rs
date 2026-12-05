@@ -1057,7 +1057,7 @@ command = "{command}"
     }
 
     #[test]
-    fn sync_key_repairs_only_the_selected_skill() {
+    fn repair_key_repairs_only_the_selected_skill() {
         let tmp = TempDir::new().unwrap();
         let proj = tmp.path().join("proj");
         fs::create_dir(&proj).unwrap();
@@ -1072,7 +1072,7 @@ command = "{command}"
         app.refresh_local().unwrap();
         assert!(app.skill_is_drifted("skill-000") && app.skill_is_drifted("skill-001"));
         handle_key_event(&mut app, key(KeyCode::Char('j')));
-        handle_key_event(&mut app, key(KeyCode::Char('S')));
+        handle_key_event(&mut app, key(KeyCode::Char('r')));
         assert!(first.is_symlink());
         assert!(!second.exists());
         assert!(app.skill_is_drifted("skill-001"));

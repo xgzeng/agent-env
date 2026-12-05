@@ -178,7 +178,7 @@ def run(release):
             assert not other_link.exists()
             tui_link = tui / ".cursor/skills/keep"
             tui_link.unlink()
-            terminal(tui, env, binary, "gjS")
+            terminal(tui, env, binary, "gjr")
             assert (tui_link / "SKILL.md").read_bytes() == (source / "keep/SKILL.md").read_bytes()
             assert all((repo / ".agent-env.toml").read_bytes() == saved for repo, saved in manifests.items())
             assert source_hashes(source, registry) == before

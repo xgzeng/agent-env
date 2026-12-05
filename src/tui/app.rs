@@ -859,7 +859,7 @@ impl AppState {
             }
             self.apply_item(kind, id, None);
         } else {
-            self.toast = Some("The selected item has no deployment to sync.".into());
+            self.toast = Some("The selected item has no deployment to repair.".into());
         }
     }
 
