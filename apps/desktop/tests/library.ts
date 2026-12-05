@@ -70,6 +70,12 @@ export async function checkProject(repo: string, phase: number, other?: string) 
   }
   if (phase === 1) {
     status(keep, "Available");
+    expect(app.accessibility("id:" + keep + "/use")).toMatchObject({
+      role: "checkbox", name: "Use keep · Skill in kit", checked: "false",
+    });
+    expect(app.accessibility("id:" + preset + "/expand")).toMatchObject({
+      role: "button", expanded: true,
+    });
     await app.press("label:Type");
     await app.press("text:MCP server");
     expect(app.accessibility("id:" + keep + "/use")).toBe(null);
@@ -83,6 +89,7 @@ export async function checkProject(repo: string, phase: number, other?: string) 
     await app.press("text:All");
     await app.press("id:" + preset + "/expand");
     expect(app.accessibility("id:" + keep + "/use")).toBe(null);
+    expect(app.accessibility("id:" + preset + "/expand")?.expanded).toBe(false);
     await app.type("id:library-search", "keep");
     expect(checked(keep)).toBe(false);
     await app.keyboard.press("Meta+A");
@@ -156,4 +163,40 @@ export async function checkProject(repo: string, phase: number, other?: string) 
   if (phase === 1 || phase === 2) status(keep, "Deployed");
   if (phase === 2 || phase === 3) status(server, "No eligible target");
   expect(app.texts().includes("Pending")).toBe(false);
+}
+
+
+export async function checkRelaunchAndSync(repo: string, other: string) {
+  const app = await open(".", {
+    platform: "macos", storage: { recent_projects: JSON.stringify([repo, other]) },
+  });
+  const selectProject = (session: typeof app, path: string) => session.press("id:recent-" + path);
+  const keep = "id:Skill/kit/keep/use";
+  await selectProject(app, repo);
+  expect(app.accessibility(keep)?.checked).toBe("true");
+  await app.press(keep);
+  expect(app.accessibility(keep)?.checked).toBe("false");
+  await selectProject(app, other);
+  await app.press("id:save-prompt >> text:Discard");
+  await app.waitUntil(() => app.texts().includes(other));
+  expect(app.accessibility(keep)?.checked).toBe("true");
+  expect(app.texts().includes("Pending")).toBe(false);
+  const storage = app.storage();
+  expect(JSON.parse(storage.recent_projects)).toEqual([other, repo]);
+  await app.quitRequest();
+  expect(app.quit()).toBe(true);
+
+  const relaunched = await open(".", { platform: "macos", storage });
+  expect(relaunched.texts()).toContain("Open a project to view its Library.");
+  expect(relaunched.accessibility("id:recent-" + other)?.name).toBe(other);
+  expect(relaunched.accessibility("id:recent-" + repo)?.name).toBe(repo);
+  await selectProject(relaunched, repo);
+  for (const scheme of ["dark", "light"] as const) {
+    await relaunched.setColorScheme(scheme);
+    expect(relaunched.accessibility(keep)?.checked).toBe("true");
+  }
+  await relaunched.press("text:Sync");
+  await relaunched.press("text:Save");
+  expect(relaunched.texts().includes("Pending")).toBe(false);
+  expect(relaunched.accessibility("id:Skill/kit/keep/status")?.name).toBe("Deployed");
 }

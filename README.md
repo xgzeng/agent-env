@@ -15,9 +15,12 @@ Run this command from the checkout.
 cargo install --path . --locked
 ```
 
-## macOS desktop prototype
+## macOS desktop
 
-Run `cargo run -p agent-env-desktop --locked` from the checkout. Choose a repository with the + button beside Recent Projects. [Prototype scope](apps/desktop/README.md)
+From the checkout, build the local app bundle with
+`sh apps/desktop/package-macos.sh`, then open
+`apps/desktop/.nsh/out/agent-env.app`. For development, use
+`cargo run -p agent-env-desktop --locked`. [Desktop guide](apps/desktop/README.md)
 
 ## Quickstart
 

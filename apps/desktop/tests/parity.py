@@ -128,8 +128,14 @@ def run(release):
             def gui_phase(repo, phase, other=None):
                 entry.seek(0)
                 entry.truncate()
-                entry.write('import {test} from "nsh/test";\nimport {checkProject} from "./tests/library";\n'
-                            f'test("Library phase {phase}", async () => checkProject({json.dumps(str(repo))},{phase},{json.dumps(str(other)) if other else "undefined"}));')
+                entry.write('import {test} from "nsh/test";\n'
+                            'import {checkProject, checkRelaunchAndSync} from "./tests/library";\n')
+                repo_arg = json.dumps(str(repo))
+                other_arg = json.dumps(str(other)) if other else "undefined"
+                if phase == 11:
+                    entry.write(f'test("Relaunch and repair", async () => checkRelaunchAndSync({repo_arg}, {other_arg}));')
+                else:
+                    entry.write(f'test("Library phase {phase}", async () => checkProject({repo_arg}, {phase}, {other_arg}));')
                 entry.flush()
                 subprocess.run([nsh, "test", *profile_flags, Path(entry.name).name], cwd=DESKTOP, env=env, check=True)
             for phase, indexes in enumerate(operations, 1):
@@ -163,7 +169,14 @@ def run(release):
             assert (gui / ".agent-env.toml").read_bytes() == saved_manifest
             gui_phase(gui, 10, tui)
             assert tomllib.loads((gui / ".agent-env.toml").read_text())["gitignore"]
-    print("Four paired saves, cross-frontend reopen, targeted update, and Save navigation checks passed.")
+            link = gui / ".cursor/skills/keep"
+            link.unlink()
+            manifests = {repo: (repo / ".agent-env.toml").read_bytes() for repo in (gui, tui)}
+            gui_phase(gui, 11, tui)
+            assert (link / "SKILL.md").read_bytes() == (source / "keep/SKILL.md").read_bytes()
+            assert all((repo / ".agent-env.toml").read_bytes() == saved for repo, saved in manifests.items())
+            assert source_hashes(source, registry) == before
+    print("Four paired saves, cross-frontend reopen, targeted update, Save navigation, relaunch, and Sync repair checks passed.")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,17 @@
-# agent-env desktop prototype
+# agent-env desktop
 
-Run `cargo run -p agent-env-desktop` on macOS. Choose a repository with
-the + button beside Recent Projects. The desktop package uses the same
+On macOS, build and open a local desktop bundle from the repository root.
+
+```sh
+sh apps/desktop/package-macos.sh
+open apps/desktop/.nsh/out/agent-env.app
+```
+
+The script builds the locked Cargo release binary for this Mac and applies an
+ad hoc signature for local testing. Pass a different output directory to build
+another copy alongside an existing bundle. For development, run
+`cargo run -p agent-env-desktop --locked`. Choose a repository with the + button
+beside Recent Projects. The desktop package uses the same
 Skills Manager installation, project manifest, MCP registry, and transaction
 engine as the terminal application.
 
