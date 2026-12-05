@@ -9,10 +9,12 @@ use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 use crate::config::Manifest;
 use crate::engine::exec::{CommitOutcome, FaultHook, commit_mutation_with_hook};
 use crate::engine::plan::{MutationIntent, PlannedMutation, plan_project_draft};
-use crate::engine::{AgentState, ProjectState, SkillStatus, evaluate_project};
+use crate::engine::{AgentState, ProjectState, evaluate_project};
 use crate::error::{AppError, ConfirmableBlocker, HardBlocker};
 use crate::hash::{SkillDoc, parse_skill_md};
 use crate::ledger::StateLedger;
+pub use crate::library::StatusFilter;
+use crate::library::{self, Kind, Rows, Snapshot};
 use crate::skills_manager::{Catalog, load_catalog};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +34,7 @@ pub(super) enum PendingSkillChange {
     Enable,
     Disable,
     Links,
+    Edit,
 }
 
 impl PendingSkillChange {
@@ -39,18 +42,10 @@ impl PendingSkillChange {
         match self {
             Self::Enable => "Pending enable",
             Self::Disable => "Pending disable",
+            Self::Edit => "Pending",
             Self::Links => "Pending link changes",
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatusFilter {
-    All,
-    ProjectEnabled,
-    DriftedOrNeedRepair,
-    Global,
-    Available,
 }
 
 impl StatusFilter {
@@ -192,6 +187,10 @@ pub struct AppState {
     pub toast: Option<String>,
     pub should_quit: bool,
     pending: Vec<MutationIntent>,
+    pub library: Rows,
+    registry_readable: bool,
+    saved_manifest: Manifest,
+    saved_mcp: Option<crate::mcp::plan::Plan>,
     saved_state: Option<ProjectState>,
     pub(super) registry_path: Option<PathBuf>,
     pub(super) mcp_registry: crate::mcp::registry::Registry,
@@ -231,6 +230,10 @@ impl AppState {
             cli_override,
             protected_paths,
             catalog,
+            saved_manifest: manifest.clone(),
+            registry_readable: true,
+            saved_mcp: None,
+            library: Rows::new(),
             manifest,
             state,
             tab: MainTab::Catalog,
@@ -255,7 +258,7 @@ impl AppState {
             mcp_plan: None,
             matcher: Matcher::new(MatcherConfig::DEFAULT),
         };
-        app.rebuild_filtered_items();
+        app.rebuild_library();
         Ok(app)
     }
 
@@ -264,6 +267,7 @@ impl AppState {
         self.refresh_mcp_catalog();
         if self.has_pending_changes() {
             let plan = self.plan_draft(MutationIntent::Batch(self.pending.clone()))?;
+            self.saved_manifest = plan.initial_manifest;
             self.saved_state = Some(plan.initial_state);
             self.update_view(plan.target_manifest, plan.target_state);
             return Ok(());
@@ -276,6 +280,7 @@ impl AppState {
         let ledger = StateLedger::load(&self.project_root)?;
         let state = evaluate_project(&self.project_root, &self.catalog, &manifest, &ledger)?;
         self.saved_state = None;
+        self.saved_manifest = manifest.clone();
         self.update_view(manifest, state);
         Ok(())
     }
@@ -286,21 +291,25 @@ impl AppState {
         self.settings_cursor = self.settings_cursor.min(self.state.agents.len());
         self.cached_skill_doc = None;
         self.refresh_mcp_plan();
-        self.rebuild_filtered_items();
+        self.rebuild_library();
     }
 
-    pub(super) fn set_mcp_registry_path(&mut self, path: PathBuf) {
+    pub fn set_mcp_registry_path(&mut self, path: PathBuf) {
         self.registry_path = Some(path);
         self.refresh_mcp_catalog();
         self.refresh_mcp_plan();
-        self.rebuild_filtered_items();
+        self.rebuild_library();
     }
 
     fn refresh_mcp_catalog(&mut self) {
         if let Some(path) = &self.registry_path {
             match crate::mcp::registry::load(path) {
-                Ok(registry) => self.mcp_registry = registry.unwrap_or_default(),
+                Ok(registry) => {
+                    self.registry_readable = true;
+                    self.mcp_registry = registry.unwrap_or_default();
+                }
                 Err(error) => {
+                    self.registry_readable = false;
                     self.mcp_registry = Default::default();
                     self.toast = Some(error.to_string());
                 }
@@ -309,15 +318,23 @@ impl AppState {
     }
 
     fn refresh_mcp_plan(&mut self) {
-        self.mcp_plan = self.registry_path.as_deref().map(|path| {
-            crate::mcp::plan::plan(
-                &self.project_root,
-                path,
-                &self.manifest,
-                &self.catalog,
-                &self.protected_paths,
-            )
-        });
+        let plan = |manifest: &Manifest| {
+            self.registry_path.as_deref().map(|path| {
+                crate::mcp::plan::plan(
+                    &self.project_root,
+                    path,
+                    manifest,
+                    &self.catalog,
+                    &self.protected_paths,
+                )
+            })
+        };
+        self.mcp_plan = plan(&self.manifest);
+        self.saved_mcp = if self.saved_state.is_some() {
+            plan(&self.saved_manifest)
+        } else {
+            None
+        };
     }
 
     pub(super) fn mcp_selection(&self) -> crate::mcp::McpSelection {
@@ -336,7 +353,25 @@ impl AppState {
         self.refresh_local()
     }
 
-    /// Recomputes `filtered_items` using the status filter and fuzzy search.
+    fn rebuild_library(&mut self) {
+        self.library = library::rows(
+            &self.catalog,
+            self.registry_readable.then_some(&self.mcp_registry),
+            Snapshot {
+                manifest: &self.saved_manifest,
+                state: self.saved_state.as_ref().unwrap_or(&self.state),
+            },
+            Snapshot {
+                manifest: &self.manifest,
+                state: &self.state,
+            },
+            self.saved_mcp.as_ref().or(self.mcp_plan.as_ref()),
+            &self.pending,
+        );
+        self.rebuild_filtered_items();
+    }
+
+    /// Applies search and filters to the current Library snapshot.
     pub fn rebuild_filtered_items(&mut self) {
         let prev_selected = self.selected_item().cloned();
         let mut items = Vec::new();
@@ -355,23 +390,13 @@ impl AppState {
 
         // Determine which skills match the active status and search filters.
         let mut matching_skills: BTreeSet<String> = BTreeSet::new();
-        for (name, skill) in &self.state.skills {
-            let status_ok = match self.status_filter {
-                StatusFilter::All => true,
-                StatusFilter::ProjectEnabled => skill.status.is_effectively_enabled(),
-                StatusFilter::DriftedOrNeedRepair => self.skill_is_drifted(name),
-                StatusFilter::Global => skill.is_global,
-                StatusFilter::Available => matches!(
-                    skill.status,
-                    SkillStatus::LibraryOnly | SkillStatus::GlobalOnly
-                ),
-            };
-            if !status_ok {
+        for (name, row) in self.library.get(&Kind::Skill).into_iter().flatten() {
+            if !row.matches(self.status_filter) {
                 continue;
             }
 
             if let Some(ref pat) = pattern {
-                let hay = if let Some(entry) = &skill.catalog_entry {
+                let hay = if let Some(entry) = self.catalog.find_skill(name) {
                     format!(
                         "{name} {} {} {}",
                         entry.description.as_deref().unwrap_or(""),
@@ -399,9 +424,14 @@ impl AppState {
             .iter()
             .map(|p| (p.name.clone(), false))
             .collect();
-        for missing in &self.state.missing_presets {
-            preset_names.push((missing.clone(), true));
-        }
+        preset_names.extend(
+            self.library
+                .get(&Kind::SkillPreset)
+                .into_iter()
+                .flatten()
+                .filter(|(_, row)| !row.defined)
+                .map(|(id, _)| (id.clone(), true)),
+        );
 
         let mut covered_by_presets: HashSet<String> = HashSet::new();
         for (name, missing) in preset_names {
@@ -418,11 +448,8 @@ impl AppState {
                 })
                 .unwrap_or_default();
 
-            let preset_matches_directly = matches!(
-                self.status_filter,
-                StatusFilter::All | StatusFilter::ProjectEnabled
-            ) && (self.status_filter != StatusFilter::ProjectEnabled
-                || self.manifest.presets.enabled.contains(&name))
+            let preset_matches_directly = self.library[&Kind::SkillPreset][&name]
+                .matches(self.status_filter)
                 && match pattern {
                     None => true,
                     Some(ref pat) => {
@@ -468,7 +495,6 @@ impl AppState {
             }
         }
 
-        let mcp = self.mcp_selection();
         let row_matches =
             |id: &str, label: &str, matcher: &mut Matcher, scratch: &mut Vec<char>| {
                 pattern.as_ref().is_none_or(|pattern| {
@@ -477,51 +503,21 @@ impl AppState {
                         .is_some()
                 })
             };
-        let mut unmatched_servers: BTreeSet<_> = self
-            .mcp_registry
-            .servers
-            .iter()
-            .filter(|(id, server)| {
-                let visible = match self.status_filter {
-                    StatusFilter::All => true,
-                    StatusFilter::ProjectEnabled => mcp.enabled_servers.contains(*id),
-                    StatusFilter::Available => !mcp.enabled_servers.contains(*id),
-                    StatusFilter::DriftedOrNeedRepair => self
-                        .mcp_plan
-                        .as_ref()
-                        .is_some_and(|plan| plan.is_drifted(id)),
-                    StatusFilter::Global => false,
-                };
-                visible
-                    && row_matches(
-                        id,
-                        server.name.as_deref().unwrap_or(id),
-                        &mut self.matcher,
-                        &mut scratch,
-                    )
+        let unmatched_servers: BTreeSet<_> = self
+            .library
+            .get(&Kind::McpServer)
+            .into_iter()
+            .flatten()
+            .filter(|(id, row)| {
+                row.matches(self.status_filter)
+                    && row_matches(id, &row.label, &mut self.matcher, &mut scratch)
             })
             .map(|(id, _)| id.clone())
             .collect();
-        if matches!(
-            self.status_filter,
-            StatusFilter::All | StatusFilter::ProjectEnabled
-        ) {
-            unmatched_servers.extend(
-                mcp.missing_servers
-                    .iter()
-                    .filter(|id| row_matches(id, id, &mut self.matcher, &mut scratch))
-                    .cloned(),
-            );
-        }
         let mut grouped = BTreeSet::new();
         for (id, preset) in &self.mcp_registry.presets {
             let matching: Vec<_> = preset.members.intersection(&unmatched_servers).collect();
-            let show_header = match self.status_filter {
-                StatusFilter::All => true,
-                StatusFilter::ProjectEnabled => self.manifest.mcp.presets.enabled.contains(id),
-                StatusFilter::Available => !self.manifest.mcp.presets.enabled.contains(id),
-                _ => false,
-            };
+            let show_header = self.library[&Kind::McpPreset][id].matches(self.status_filter);
             if !matching.is_empty()
                 || (show_header
                     && row_matches(
@@ -541,13 +537,12 @@ impl AppState {
                 }
             }
         }
-        for id in mcp.missing_presets {
-            if matches!(
-                self.status_filter,
-                StatusFilter::All | StatusFilter::ProjectEnabled
-            ) && row_matches(&id, &id, &mut self.matcher, &mut scratch)
+        for (id, row) in self.library.get(&Kind::McpPreset).into_iter().flatten() {
+            if !row.defined
+                && row.matches(self.status_filter)
+                && row_matches(id, id, &mut self.matcher, &mut scratch)
             {
-                items.push(ListItem::McpPreset { id });
+                items.push(ListItem::McpPreset { id: id.clone() });
             }
         }
         for id in unmatched_servers.difference(&grouped) {
@@ -765,29 +760,33 @@ impl AppState {
     }
 
     pub(super) fn pending_skill_change(&self, name: &str) -> Option<PendingSkillChange> {
-        let saved = self.saved_state.as_ref()?;
-        match (
-            saved.effective_enabled.contains(name),
-            self.state.effective_enabled.contains(name),
-        ) {
-            (false, true) => Some(PendingSkillChange::Enable),
-            (true, false) => Some(PendingSkillChange::Disable),
-            (true, true) => {
-                let saved_links = &saved.skills.get(name)?.desired_links;
-                let draft_links = &self.state.skills.get(name)?.desired_links;
-                (saved_links != draft_links).then_some(PendingSkillChange::Links)
-            }
-            (false, false) => None,
+        let row = self.library.get(&Kind::Skill)?.get(name)?;
+        if !row.pending {
+            return None;
         }
+        Some(match (row.saved.enabled, row.draft.enabled) {
+            (false, true) => PendingSkillChange::Enable,
+            (true, false) => PendingSkillChange::Disable,
+            _ if row.links_changed => PendingSkillChange::Links,
+            _ => PendingSkillChange::Edit,
+        })
+    }
+
+    pub(super) fn displayed_skill(&self, name: &str) -> &crate::engine::EvaluatedSkill {
+        self.state.skills.get(name).unwrap_or_else(|| {
+            &self
+                .saved_state
+                .as_ref()
+                .expect("saved-only Library row")
+                .skills[name]
+        })
     }
 
     pub(super) fn skill_is_drifted(&self, name: &str) -> bool {
-        self.saved_state
-            .as_ref()
-            .unwrap_or(&self.state)
-            .skills
-            .get(name)
-            .is_some_and(|skill| skill.status.is_drifted_or_repair())
+        self.library
+            .get(&Kind::Skill)
+            .and_then(|r| r.get(name))
+            .is_some_and(|r| r.repair)
     }
 
     fn plan_draft(&self, intent: MutationIntent) -> Result<PlannedMutation, AppError> {
@@ -812,6 +811,7 @@ impl AppState {
                         MutationIntent::Sync { .. } | MutationIntent::UpdateSkills(_)
                     )
                 });
+                self.saved_manifest = plan.initial_manifest;
                 if plan.manifest_changed || maintenance_requested || !plan.hard_blockers.is_empty()
                 {
                     self.pending = pending;

@@ -429,6 +429,9 @@ fn toggle_selected(app: &mut AppState) {
                 }
                 ListItem::VirtualGroup { .. } => {}
                 ListItem::Skill { name, .. } => {
+                    if !app.library[&crate::library::Kind::Skill][&name].editable {
+                        return;
+                    }
                     let enabled = app.state.effective_enabled.contains(&name);
                     let intent = if enabled {
                         MutationIntent::DisableSkills(vec![name])

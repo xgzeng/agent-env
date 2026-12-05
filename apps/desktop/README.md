@@ -5,10 +5,19 @@ the + button beside Recent Projects. The desktop package uses the same
 Skills Manager installation, project manifest, MCP registry, and transaction
 engine as the terminal application.
 
-Choose skills, servers, presets, or project settings to stage a draft.
+Search the Library by name or ID and filter by type or status. Expand a preset to change individual members. The Use column stages selections, and Status shows deployment state or Pending. Discard clears the project draft, including queued Sync.
 Sync queues reconciliation and Save commits the draft. The prototype reports
 operations requiring additional confirmation and leaves those decisions to
 the TUI. Native macOS MCP deployment still requires client verification.
 
 Use `cargo test --workspace --locked` for Rust checks and `nsh test` from
 this directory for the Native Shell window smoke test (CLI 0.8.1).
+
+
+Run the disposable GUI/TUI parity walkthrough on macOS with Python 3.11 or newer:
+
+```sh
+python3 apps/desktop/tests/parity.py
+```
+
+Run this command from the repository root with Native Shell 0.8.1 on PATH, or set `NSH_BIN` to its executable. The walkthrough provisions its own catalog, registry, home and two repositories. It drives Native Shell controls and the terminal binary and compares the results after each Save.

@@ -1,5 +1,6 @@
 //! `ratatui` rendering for the catalog, project settings, previews, and overlays.
 
+use crate::library::Kind;
 use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -293,20 +294,19 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                             .count()
                     })
                     .unwrap_or(0);
-                let (enabled_char, enabled_color) =
-                    if (total > 0 && active == total) || (total == 0 && enabled) {
-                        ("●", Color::Green)
-                    } else if active > 0 {
-                        ("◐", Color::Yellow)
-                    } else {
-                        ("○", Color::DarkGray)
-                    };
+                let (enabled_char, enabled_color) = if enabled {
+                    ("●", Color::Green)
+                } else {
+                    ("○", Color::DarkGray)
+                };
                 let name_style = if *missing {
                     Style::default().fg(Color::Red)
                 } else {
                     Style::default().fg(Color::Magenta)
                 };
-                let (status_text, status_style) = if *missing {
+                let (status_text, status_style) = if app.library[&Kind::SkillPreset][name].pending {
+                    ("Pending".into(), Style::default().fg(Color::Cyan))
+                } else if *missing {
                     ("Missing".into(), Style::default().fg(Color::Red))
                 } else {
                     (format!("{active}/{total}"), Style::default())
@@ -338,12 +338,7 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
             }
             ListItem::McpPreset { id } => {
                 let preset = app.mcp_registry.presets.get(id);
-                let label = format!(
-                    "[MCP preset] {}",
-                    preset
-                        .and_then(|preset| preset.name.as_deref())
-                        .unwrap_or(id)
-                );
+                let label = format!("[MCP preset] {}", app.library[&Kind::McpPreset][id].label);
                 let label = preset_label(app, item, &label);
                 max_name_width = max_name_width.max(label.chars().count());
                 let enabled = app.manifest.mcp.presets.enabled.contains(id);
@@ -361,7 +356,11 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                 Row::new(vec![
                     Cell::from(label).style(Style::default().fg(Color::Magenta)),
                     Cell::from(if enabled { "●" } else { "○" }),
-                    Cell::from(status),
+                    Cell::from(if app.library[&Kind::McpPreset][id].pending {
+                        "Pending".into()
+                    } else {
+                        status
+                    }),
                     Cell::from("—"),
                     Cell::from(""),
                 ])
@@ -371,22 +370,19 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                 let label = format!(
                     "{}[MCP server] {}",
                     if preset.is_some() { "  |- " } else { "" },
-                    server
-                        .and_then(|server| server.name.as_deref())
-                        .unwrap_or(id)
+                    app.library[&Kind::McpServer][id].label
                 );
                 max_name_width = max_name_width.max(label.chars().count());
                 let enabled = mcp_selection.enabled_servers.contains(id);
-                let status = if server.is_none() {
+                let row = &app.library[&Kind::McpServer][id];
+                let status = if row.pending {
+                    "Pending"
+                } else if server.is_none() {
                     "Missing"
                 } else if app.manifest.mcp.servers.disabled.contains(id) {
                     "Override"
-                } else if app
-                    .mcp_plan
-                    .as_ref()
-                    .is_some_and(|plan| plan.is_drifted(id))
-                {
-                    "Pending"
+                } else if row.repair {
+                    "NeedRepair"
                 } else {
                     ""
                 };
@@ -399,8 +395,10 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                 ])
             }
             ListItem::Skill { name, .. } => {
-                let skill = &app.state.skills[name];
-                let (enabled_char, enabled_color) = if skill.status.is_effectively_enabled() {
+                let skill = app.displayed_skill(name);
+                let (enabled_char, enabled_color) = if !app.library[&Kind::Skill][name].editable {
+                    ("—", Color::DarkGray)
+                } else if app.library[&Kind::Skill][name].draft.enabled {
                     ("●", Color::Green)
                 } else {
                     ("○", Color::DarkGray)
@@ -408,7 +406,11 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                 let (status_text, status_color) = if app.pending_skill_change(name).is_some() {
                     ("Pending", Color::Cyan)
                 } else {
-                    match skill.status {
+                    match app.library[&Kind::Skill][name]
+                        .saved_skill_status
+                        .as_ref()
+                        .unwrap_or(&skill.status)
+                    {
                         SkillStatus::EnabledInSync => ("In Sync", Color::Green),
                         SkillStatus::EnabledNeedRepair(_) => ("NeedRepair", Color::Yellow),
                         SkillStatus::EnabledOutdated => ("Outdated", Color::Yellow),
@@ -681,7 +683,7 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> u16
                 }
             }
             ListItem::Skill { name, .. } => {
-                let skill = &app.state.skills[name];
+                let skill = app.displayed_skill(name);
                 lines.push(Line::from(Span::styled(
                     format!("Skill: {name}"),
                     Style::default().add_modifier(Modifier::BOLD),
@@ -1047,7 +1049,7 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
             detail: "no items match the current search or filters (Esc to clear)".to_string(),
         },
         ListItem::Skill { name, .. } => describe_skill_status(
-            &app.state.skills[name],
+            app.displayed_skill(name),
             app.state.any_missing_preset,
             app.pending_skill_change(name),
         ),

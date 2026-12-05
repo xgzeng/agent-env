@@ -6,6 +6,7 @@ use std::process::Command;
 use tempfile::TempDir;
 
 use agent_env::config::Manifest;
+#[cfg(target_os = "linux")]
 use agent_env::ledger::StateLedger;
 use agent_env::mcp::journal::State as McpState;
 

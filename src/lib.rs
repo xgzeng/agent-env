@@ -8,6 +8,7 @@ pub mod fs_ops;
 pub mod git;
 pub mod hash;
 pub mod ledger;
+pub mod library;
 pub mod mcp;
 mod project_state;
 pub mod skills_manager;

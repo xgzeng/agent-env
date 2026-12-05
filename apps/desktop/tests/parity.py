@@ -1,0 +1,147 @@
+"""Run the disposable Milestone B GUI/TUI walkthrough (Python 3.11+, macOS)."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import shutil
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+import tomllib
+
+DESKTOP = Path(__file__).resolve().parents[1]
+ROOT = DESKTOP.parents[1]
+
+
+def create_fixture(base):
+    home = base / "home"
+    database = home / ".skills-manager"
+    database.mkdir(parents=True)
+    (database / "skills-manager.db").write_bytes(b"fixture catalog")
+    source = base / "library"
+    source.mkdir()
+    skills = []
+    for name, presets in [("lookup", ["kit"]), ("keep", ["kit"]), ("shared", ["kit", "other"])]:
+        path = source / name
+        path.mkdir()
+        (path / "SKILL.md").write_text(f"# {name}\n")
+        skills.append(dict(name=name, path=str(path), presets=presets))
+    catalog = {
+        "agents": [dict(key=key, display_name=key.capitalize(), installed=True, enabled=True,
+                        project_relative_skills_dir=".cursor/skills") for key in ["cursor", "peer"]],
+        "skills": skills, "presets": [dict(name=p) for p in ["kit", "other"]]
+    }
+    for name, entries in catalog.items():
+        (source / (name + ".json")).write_text(json.dumps(entries))
+    cli = base / "skills-manager-cli"
+    cli.write_text('#!/bin/sh\nexec /bin/cat "$LIBRARY_FIXTURE/$2.json"\n')
+    cli.chmod(0o755)
+    config = base / "config"
+    registry = config / "agent-env/mcp.toml"
+    registry.parent.mkdir(parents=True)
+    registry.write_text('version = 1\n[presets.servers]\nmembers = ["lookup","extra"]\n' +
+                        ''.join(f'[servers.{id}.connection]\ntransport="stdio"\ncommand="noop"\n'
+                                for id in ["lookup","extra"]))
+    env = os.environ.copy()
+    for name, default in [("CARGO_HOME",".cargo"), ("RUSTUP_HOME",".rustup")]:
+        env.setdefault(name,str(Path.home() / default))
+    env.update(HOME=str(home), XDG_CONFIG_HOME=str(config), SKILLS_MANAGER_CLI=str(cli),
+               LIBRARY_FIXTURE=str(source), TERM="xterm-256color")
+    repos = [base / "repo-gui", base / "repo-tui"]
+    for repo in repos:
+        subprocess.run(["git","init","-q", repo], env=env, check=True)
+    return env, repos, source, registry
+
+
+def source_hashes(source, registry):
+    return {p: hashlib.sha256(p.read_bytes()).digest()
+            for p in [registry, *source.rglob("*")] if p.is_file()}
+
+
+def terminal(repo, env, binary, keys):
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ,struct.pack("HHHH",50,140,0,0))
+    proc = subprocess.Popen([binary], cwd=repo, env=env, stdin=slave, stdout=slave, stderr=slave)
+    os.close(slave)
+    output = bytearray()
+    try:
+        deadline = time.monotonic() + 20
+        while b"Catalog" not in output:
+            if time.monotonic() > deadline or proc.poll() is not None:
+                raise RuntimeError(output.decode(errors="replace")[-2000:])
+            if select.select([master],[],[],0.2)[0]:
+                output.extend(os.read(master,65536))
+        os.write(master, keys.encode() + b"q")
+        while proc.poll() is None:
+            if time.monotonic() > deadline:
+                raise RuntimeError(output.decode(errors="replace")[-2000:])
+            if select.select([master],[],[],0.1)[0]:
+                output.extend(os.read(master,65536))
+        assert proc.returncode == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        os.close(master)
+
+
+def snapshot(repo, phase, source):
+    manifest = tomllib.loads((repo/".agent-env.toml").read_text())
+    names = {1: {"keep","shared"}, 2: {"keep","lookup","shared"}, 3: set(), 4: {"keep"}}[phase]
+    copies = repo / ".agents/skills"
+    links = repo / ".cursor/skills"
+    assert {p.name for p in copies.glob("*")} == names
+    assert {p.name for p in links.glob("*")} == names
+    for name in names:
+        assert os.readlink(links/name) == f"../../.agents/skills/{name}"
+        assert (links/name/"SKILL.md").read_bytes() == (source/name/"SKILL.md").read_bytes()
+    servers = manifest["mcp"].get("servers",{})
+    assert set(servers.get("enabled", [])) == ({"lookup","extra"} if phase == 4 else {"lookup"} if phase >= 2 else set())
+    assert set(servers.get("disabled", [])) == ({"lookup"} if phase == 1 else set())
+    if phase == 4:
+        assert manifest["agents"]["disabled"] == ["cursor"] and not manifest["gitignore"]
+    ignore = repo / ".gitignore"
+    return manifest, ignore.read_bytes() if ignore.exists() else None
+
+
+def run():
+    subprocess.run(["cargo","build","--locked","-p","agent-env"],cwd=ROOT,check=True)
+    binary = ROOT / "target/debug/agent-env"
+    nsh = os.environ.get("NSH_BIN") or shutil.which("nsh")
+    if not nsh:
+        raise SystemExit("Set NSH_BIN to the installed Native Shell 0.8.1 binary.")
+    with tempfile.TemporaryDirectory() as tmp:
+        env, (gui, tui), source, registry = create_fixture(Path(tmp).resolve())
+        before = source_hashes(source,registry)
+        # TUI catalog order: kit, keep, lookup, shared, other, shared, servers, extra, lookup.
+        def toggle(index):
+            return "g" + "j" * index + " "
+        operations = [[0,6,2,8], [2,8], [0,6], [6,7,7,1]]
+        with tempfile.NamedTemporaryFile(mode="w+",dir=DESKTOP,suffix=".test.tsx") as entry:
+            def gui_phase(repo, phase):
+                entry.seek(0)
+                entry.truncate()
+                entry.write('import {test} from "nsh/test";\nimport {checkProject} from "./tests/library";\n'
+                            f'test("Library phase {phase}", async () => checkProject({json.dumps(str(repo))},{phase}));')
+                entry.flush()
+                subprocess.run([nsh,"test",Path(entry.name).name],cwd=DESKTOP,env=env,check=True)
+            for phase, indexes in enumerate(operations, 1):
+                gui_phase(gui,phase)
+                keys = "".join(toggle(i) for i in indexes)
+                if phase == 4:
+                    keys += "\tg j \t"  # gitignore, then first agent in Settings
+                terminal(tui,env,binary,keys+"s")
+                assert snapshot(gui,phase,source) == snapshot(tui,phase,source)
+            gui_phase(tui,5)
+            terminal(gui,env,binary,"")
+        assert source_hashes(source,registry) == before
+    print("Library parity passed for four saves and cross-frontend reopen.")
+
+
+if __name__ == "__main__":
+    run()

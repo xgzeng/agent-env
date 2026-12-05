@@ -1,0 +1,82 @@
+import { expect, open } from "nsh/test";
+
+export async function checkProject(repo: string, phase: number) {
+  const app = await open(".", {
+    width: 1120, height: 1000,
+    storage: { recent_projects: JSON.stringify([repo]) },
+  });
+  await app.press("id:recent-" + repo);
+  await app.waitFor("id:library-search");
+  const use = (row: string) => app.press("id:" + row + "/use");
+  const checked = (row: string) => app.accessibility("id:" + row + "/use")?.checked === "true";
+  const status = (row: string, label: string) =>
+    expect(app.accessibility("id:" + row + "/status")?.name).toBe(label);
+  const skill = "Skill/kit/lookup";
+  const keep = "Skill/kit/keep";
+  const preset = "SkillPreset//kit";
+  const servers = "McpPreset//servers";
+  const server = "McpServer/servers/lookup";
+  if (phase === 1) {
+    status(keep, "Available");
+    await app.press("label:Type");
+    await app.press("text:MCP server");
+    expect(app.accessibility("id:" + keep + "/use")).toBe(null);
+    expect(checked(server)).toBe(false);
+    await app.press("label:Type");
+    await app.press("text:All");
+    await app.press("label:Status");
+    await app.press("text:Project Enabled");
+    expect(app.texts()).toContain("No matching Library items.");
+    await app.press("label:Status");
+    await app.press("text:All");
+    await app.press("id:" + preset + "/expand");
+    expect(app.accessibility("id:" + keep + "/use")).toBe(null);
+    await app.type("id:library-search", "keep");
+    expect(checked(keep)).toBe(false);
+    await app.keyboard.press("Meta+A");
+    await app.keyboard.press("Backspace");
+    await app.press("id:" + preset + "/expand");
+    await use(preset);
+    status(keep, "Pending");
+    await app.type("id:library-search", "shared");
+    await use("Skill/kit/shared");
+    await app.clear("id:library-search");
+    expect(checked("Skill/other/shared")).toBe(false);
+    status("Skill/other/shared", "Pending");
+    await app.press("text:Sync");
+    await app.press("text:Discard");
+    status(keep, "Available");
+    await use(preset);
+    await use(servers);
+    await use(skill);
+    expect(checked(server)).toBe(true);
+    await use(server);
+  } else if (phase === 2) {
+    await use(skill);
+    await use(server);
+    status(server, "Pending");
+  } else if (phase === 3) {
+    await use(preset);
+    await use(servers);
+  } else if (phase === 4) {
+    await use(servers);
+    await use("McpServer/servers/extra");
+    await use("McpServer/servers/extra");
+    status("McpServer/servers/extra", "Pending");
+    await use(keep);
+    await app.press("label:Cursor");
+    await app.press("label:Manage .gitignore");
+    expect(app.accessibility("label:Cursor")?.name).toBe("Cursor");
+    expect(checked(keep)).toBe(true);
+  } else {
+    expect(checked(keep)).toBe(true);
+    expect(checked(server)).toBe(true);
+    status(keep,"Deployed");
+    status(server,"No eligible target");
+    return;
+  }
+  await app.press("text:Save");
+  if (phase === 1 || phase === 2) status(keep, "Deployed");
+  if (phase === 2 || phase === 3) status(server, "No eligible target");
+  expect(app.texts().includes("Pending")).toBe(false);
+}

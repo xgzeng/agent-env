@@ -292,6 +292,8 @@ Let:
 | `Global Only` | `!in_eff && !in_ledger && !on_disk && !deployed_to.is_empty()` | Read-only visibility showing global agent badges. |
 | `Library Only` | `!in_eff && !in_ledger && !on_disk && deployed_to.is_empty()` | Available in central library to enable. |
 
+The shared Rust Library row model keys entries by kind and stable skill name or MCP ID. It compares saved and draft selection (including direct pins and exclusions), desired links, and queued targeted updates for Pending. Deployment repair uses saved state. Both interactive views consume these facts. For each selected MCP server the model accounts for all eligible clients, including uninspectable targets, and retains outstanding ownership work for other targets. Recovery takes precedence over an in-sync entry on the same target. The desktop shows Mixed when target outcomes differ and No eligible target for an enabled server with no deployment destination or outstanding work.
+
 ---
 
 ## 5. Safety Invariants, Concurrency & Crash-Recovery Protocol

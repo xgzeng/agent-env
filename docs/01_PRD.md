@@ -12,7 +12,7 @@
 
 `agent-env` is a fast, keyboard-driven Terminal UI (TUI) and CLI for managing **project-level AI coding agent skills and MCP (Model Context Protocol) servers** inside a repository. It acts as a terminal-native project companion to [Skills Manager](https://skillsmanager.dev/) (`xingkongliang/skills-manager`) while maintaining a lightweight per-user MCP registry for reusable server and preset definitions.
 
-The macOS desktop prototype can open a project, stage library selections and project settings, queue sync, and save through the Rust engine. The [v0.2 proposal](proposals/v0.2-requirements.md) describes the remaining desktop acceptance criteria.
+The macOS desktop project page shows a searchable Library with type and status filters and expandable presets. Its Use column stages selections, and Status shows deployment state or Pending. Save commits through the Rust engine. Discard restores project settings and selections and clears queued Sync. The [v0.2 proposal](proposals/v0.2-requirements.md) describes the remaining desktop acceptance criteria.
 
 ### Why It Exists
 
@@ -219,8 +219,8 @@ Running `agent-env` (or `agent-env`) with no subcommand opens the unified intera
    - **Catalog tab (default)**:
      - Filter text box supporting fuzzy search by skill and preset name, description, tags, and membership, or by MCP name or ID.
      - Displays **Skill Presets** with nested member skills (`  |- <skill>`), a virtual non-selectable **`Other`** group for uncovered skills, **MCP Presets** (`[MCP preset] <label>`) with nested member servers (`  |- [MCP server] <label>`), and standalone **MCP Servers** (`[MCP server] <label>`) in one navigable table (`Name`, `On`, `Status`, `Global`, `Description`).
-     - Status dropdown: `All` | `Project Enabled` | `Drifted / NeedRepair` | `Global` | `Available`. It filters skills and MCP items, with `Global` showing global skills.
-     - **`On` column**: enabled indicator (`●` enabled, `◐` partially enabled skill preset, `○` disabled). MCP presets use this column to show whether the preset is selected.
+     - Status dropdown: `All` | `Project Enabled` | `Drifted / NeedRepair` | `Global` | `Available`. Project Enabled follows the draft selection. Drifted / NeedRepair follows the saved deployment and includes unresolved references. Available shows defined, unselected entries without a disable override. Global shows globally deployed skills. A preset can appear as context for a matching child. Pending marks a staged selection, override, link change, or targeted update.
+     - **`On` column**: enabled indicator (`●` selected, `○` unselected, `—` unmanaged local skill). Presets show their own selection and report active member counts separately.
      - **`Status` column**: Skill and MCP presets show enabled members over total members (`X/Y`). Unavailable preset definitions show `Missing`.
      - Preset groups start expanded. Folding a preset hides its member rows and keeps the preset and its member counts visible.
    - **Preview View (`Enter` to open, `Esc` to return to the active tab)**:

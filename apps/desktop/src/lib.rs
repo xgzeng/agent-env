@@ -1,5 +1,6 @@
 //! Native macOS project workspace.
 
+mod library;
 mod project;
 
 use std::cell::RefCell;
@@ -7,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use agent_env::engine::MutationIntent;
-use agent_env::mcp::commands::SelectionChange;
 use nsh_base::{button, checkbox, theme};
 use nsh_core::desktop::WindowAttributes;
 use nsh_core::element::desktop::{current_window, window};
@@ -68,11 +68,19 @@ impl Workspace {
 struct Ui {
     workspace: Rc<RefCell<Workspace>>,
     revision: Signal<u64>,
+    browse: Signal<library::Browse>,
 }
 
 impl Ui {
     fn edit(&self, f: impl FnOnce(&mut Workspace)) {
-        f(&mut self.workspace.borrow_mut());
+        let mut state = self.workspace.borrow_mut();
+        let previous = state.project.as_ref().map(|p| p.root.clone());
+        f(&mut state);
+        let switched = previous.as_ref() != state.project.as_ref().map(|p| &p.root);
+        drop(state);
+        if switched {
+            self.browse.set(library::Browse::default());
+        }
         self.revision.update(|n| *n += 1);
     }
 
@@ -150,6 +158,7 @@ fn sidebar(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
                         theme().muted
                     }
                 })
+                .test_id(&format!("recent-{}", path.display()))
                 .accessibility_label(path.display().to_string())
                 .on_press({
                     let path = path.clone();
@@ -226,79 +235,25 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
             },
         ))
         .child(text("Library").text_size(px(20.)));
-    for preset in &p.catalog.presets {
-        let name = &preset.name;
-        let checked = manifest.presets.enabled.contains(name);
-        let names = vec![name.clone()];
-        let change = if checked {
-            MutationIntent::DisablePresets(names)
-        } else {
-            MutationIntent::EnablePresets(names)
-        };
-        body = body.child(choice(
-            ui,
-            &format!("{name} · Skill preset"),
-            checked,
-            saved.presets.enabled.contains(name) != checked,
-            change,
-        ));
-    }
-    for name in plan.target_state.skills.keys() {
-        let checked = plan.target_state.effective_enabled.contains(name);
-        let names = vec![name.clone()];
-        let change = if checked {
-            MutationIntent::DisableSkills(names)
-        } else {
-            MutationIntent::EnableSkills(names)
-        };
-        body = body.child(choice(
-            ui,
-            name,
-            checked,
-            plan.initial_state.effective_enabled.contains(name) != checked,
-            change,
-        ));
-    }
-    for id in p.registry.presets.keys() {
-        let checked = manifest.mcp.presets.enabled.contains(id);
-        let change = if checked {
-            SelectionChange::DisablePreset(id.clone())
-        } else {
-            SelectionChange::EnablePreset(id.clone())
-        };
-        body = body.child(choice(
-            ui,
-            &format!("{id} · MCP preset"),
-            checked,
-            saved.mcp.presets.enabled.contains(id) != checked,
-            p.mcp_edit(change),
-        ));
-    }
-    let enabled = p.enabled_servers(false);
-    let before = p.enabled_servers(true);
-    for id in p.registry.servers.keys() {
-        let checked = enabled.contains(id);
-        let change = if checked {
-            SelectionChange::DisableServer(id.clone())
-        } else {
-            SelectionChange::EnableServer(id.clone())
-        };
-        let pending = before.contains(id) != checked
-            || saved.mcp.servers.enabled.contains(id) != manifest.mcp.servers.enabled.contains(id)
-            || saved.mcp.servers.disabled.contains(id)
-                != manifest.mcp.servers.disabled.contains(id);
-        body = body.child(choice(ui, id, checked, pending, p.mcp_edit(change)));
+    body = body.child(library::panel(ui, p));
+    let mut footer = view().flex_row().items_center().justify_end().gap_2().p_3();
+    if p.dirty() {
+        let discard = ui.clone();
+        footer = footer
+            .child(text("Pending"))
+            .child(action("Discard", move || {
+                discard.edit(|w| {
+                    if let Some(project) = &mut w.project {
+                        project.discard();
+                        w.message.clear();
+                    }
+                })
+            }));
     }
     let sync = ui.clone();
     let save = ui.clone();
     view().flex_1().child(scroll().flex_1().child(body)).child(
-        view()
-            .flex_row()
-            .items_center()
-            .justify_end()
-            .gap_2()
-            .p_3()
-            .child(text(if p.dirty() { "Pending" } else { "" }))
+        footer
             .child(action("Sync", move || {
                 sync.stage(MutationIntent::Sync { update: false })
             }))
@@ -378,6 +333,7 @@ pub fn App() -> impl IntoElement + use<> {
             ..Workspace::default()
         })),
         revision: signal(0),
+        browse: signal(library::Browse::default()),
     };
     let mut attributes = WindowAttributes::default();
     attributes.close_on_press = Some(false);
