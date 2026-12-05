@@ -55,6 +55,11 @@ pub(super) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + 
                 body = body
                     .child(heading(&row.label))
                     .child(text(kind.label()).text_color(|| theme().muted_foreground))
+                    .child(
+                        row.description
+                            .as_ref()
+                            .map(|description| text(description.clone())),
+                    )
                     .child(text(row.status(*kind, &rows)));
                 if row.draft.disabled {
                     body = body.child(text("Disabled by project override"));

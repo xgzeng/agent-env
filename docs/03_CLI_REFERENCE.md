@@ -34,6 +34,7 @@ The registry path is
 `$XDG_CONFIG_HOME/agent-env/mcp.toml` when `XDG_CONFIG_HOME` is absolute,
 or `$HOME/.config/agent-env/mcp.toml` otherwise. See the registry format
 and example in the [README](../README.md#configure-the-per-user-mcp-registry-optional).
+An MCP server or preset may define a `description` for display in the desktop Library.
 
 The project stores local deployment records and recovery metadata as TOML in
 `.agent-env.lock` at the project root. The same file holds the advisory

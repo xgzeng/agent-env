@@ -27,15 +27,18 @@ def create_fixture(base):
     source = base / "library"
     source.mkdir()
     skills = []
-    for name, presets in [("lookup", ["kit"]), ("keep", ["kit"]), ("shared", ["kit", "other"])]:
+    for name, presets in [("lookup", ["kit"]), ("keep", ["kit"]),
+                          ("shared", ["kit", "other"]), ("loose-skill", [])]:
         path = source / name
         path.mkdir()
         (path / "SKILL.md").write_text(f"# {name}\n")
-        skills.append(dict(name=name, path=str(path), presets=presets))
+        skills.append(dict(name=name, description=f"Skill description for {name}",
+                           path=str(path), presets=presets))
     catalog = {
         "agents": [dict(key=key, display_name=key.capitalize(), installed=True, enabled=True,
                         project_relative_skills_dir=".cursor/skills") for key in ["cursor", "peer"]],
-        "skills": skills, "presets": [dict(name=p) for p in ["kit", "other"]]
+        "skills": skills, "presets": [dict(name=p, description=f"Preset description for {p}")
+                                    for p in ["kit", "other"]]
     }
     for name, entries in catalog.items():
         (source / (name + ".json")).write_text(json.dumps(entries))
@@ -45,9 +48,11 @@ def create_fixture(base):
     config = base / "config"
     registry = config / "agent-env/mcp.toml"
     registry.parent.mkdir(parents=True)
-    registry.write_text('version = 1\n[presets.servers]\nmembers = ["lookup","extra"]\n' +
-                        ''.join(f'[servers.{id}.connection]\ntransport="stdio"\ncommand="noop"\n'
-                                for id in ["lookup","extra"]))
+    registry.write_text('version = 1\n[presets.servers]\n'
+                        'description = "Use both MCP servers"\nmembers = ["lookup","extra"]\n' +
+                        ''.join(f'[servers.{id}]\ndescription = "MCP description for {id}"\n'
+                                f'[servers.{id}.connection]\ntransport="stdio"\ncommand="noop"\n'
+                                for id in ["lookup", "extra", "loose-server"]))
     env = os.environ.copy()
     for name, default in [("CARGO_HOME",".cargo"), ("RUSTUP_HOME",".rustup")]:
         env.setdefault(name,str(Path.home() / default))
@@ -120,10 +125,11 @@ def run(release):
     with tempfile.TemporaryDirectory() as tmp:
         env, (gui, tui), source, registry = create_fixture(Path(tmp).resolve())
         before = source_hashes(source,registry)
-        # TUI catalog order: kit, keep, lookup, shared, other, shared, servers, extra, lookup.
+        # Selectable TUI rows: kit, keep, lookup, shared, other, shared, loose-skill, servers,
+        # extra, lookup, loose-server.
         def toggle(index):
             return "g" + "j" * index + " "
-        operations = [[0,6,2,8], [2,8], [0,6], [6,7,7,1]]
+        operations = [[0,7,2,9], [2,9], [0,7], [7,8,8,1]]
         with tempfile.NamedTemporaryFile(mode="w+",dir=DESKTOP,suffix=".test.tsx") as entry:
             def gui_phase(repo, phase, other=None):
                 entry.seek(0)

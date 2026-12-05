@@ -3,7 +3,7 @@
 > **Status:** Active Product Specification (Integrated Skills & Project MCP Management)\
 > **Companion Documents:** [02_DESIGN.md](02_DESIGN.md) (Technical Design & Specification) · [v0.1_implementation_plan.md](plans/archive/v0.1_implementation_plan.md) (Archived Skills Plan) · [mcp_implementation_plan.md](plans/archive/mcp_implementation_plan.md) (Archived MCP Plan)\
 > **Project:** `agent-env`\
-> **Stack:** Rust, Native Shell (macOS desktop), and `ratatui` (terminal)\
+> **Stack:** Rust, Native Shell (Linux and macOS desktop), and `ratatui` (terminal)\
 > **Platforms:** Linux & macOS (Unix symlinks on Linux & macOS; project MCP verified for Codex and Claude Code on Linux and macOS, and for Antigravity CLI on Linux)
 
 ---
@@ -12,7 +12,9 @@
 
 `agent-env` is a fast, keyboard-driven Terminal UI (TUI) and CLI for managing **project-level AI coding agent skills and MCP (Model Context Protocol) servers** inside a repository. It acts as a terminal-native project companion to [Skills Manager](https://skillsmanager.dev/) (`xingkongliang/skills-manager`) while maintaining a lightweight per-user MCP registry for reusable server and preset definitions.
 
-The macOS desktop app has a local Finder-launchable bundle. Its project page shows a searchable Library with type and status filters and expandable presets. The Enabled switch at the right of each editable Library row applies the selection immediately through the shared Rust engine. Status shows the resulting deployment state. Open an item for its selection source, deployment details, and skill documentation or MCP transport. Each agent icon is a toggle that applies project-level agent exclusions immediately. Git tracking shows how Git treats managed paths. Refresh rereads the Library and project. The [archived v0.2 implementation plan](plans/archive/v0.2_implementation_plan.md) records local macOS acceptance.
+The desktop app runs on Linux with GTK 4 and on macOS with a local Finder-launchable bundle. Its project page shows a searchable Library with item descriptions, type and status filters, and expandable presets. Skills and MCP servers outside any preset appear under Others. Item names use color to indicate type and are highlighted when enabled. The Enabled switch at the right of each editable Library row applies the selection immediately through the shared Rust engine. A warning icon flags items that need attention. Open an item for its selection source, deployment details, and skill documentation or MCP transport. Each agent icon is a toggle that applies project-level agent exclusions immediately. Git tracking shows how Git treats managed paths. Refresh rereads the Library and project. The [archived v0.2 implementation plan](plans/archive/v0.2_implementation_plan.md) records local macOS acceptance.
+
+Hover over a desktop project row to show its remove button. The action removes the project from the recent list and preserves the repository on disk.
 
 ### Why It Exists
 

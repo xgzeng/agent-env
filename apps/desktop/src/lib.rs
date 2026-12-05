@@ -1,4 +1,4 @@
-//! Native macOS project workspace.
+//! Native desktop project workspace.
 
 mod inspector;
 mod library;
@@ -23,7 +23,7 @@ use project::{Confirmation, Project, SaveOutcome};
 use ui::{
     PENDING_FOREGROUND, PRESSABLE, SELECTED_PROJECT, SIDEBAR_FOREGROUND, SIDEBAR_HOVER,
     SIDEBAR_INDICATOR, SIDEBAR_SECONDARY, SIDEBAR_SURFACE, WORKSPACE_BORDER, WORKSPACE_SURFACE,
-    agent_toggle, project_mark, selection_mark,
+    agent_toggle, project_mark, remove_project_button, selection_mark,
 };
 
 #[native_module("agent-env/native")]
@@ -109,17 +109,42 @@ impl Workspace {
                 self.recent.insert(index, project.root.clone());
                 self.project = Some(project);
                 self.detail = None;
-                self.message = serde_json::to_string(&self.recent)
-                    .map_err(|e| e.to_string())
-                    .and_then(|json| {
-                        Storage::set_item("recent_projects", json).map_err(|e| e.to_string())
-                    })
-                    .err()
-                    .unwrap_or_default();
+                self.message = save_recent_projects(&self.recent).err().unwrap_or_default();
             }
             Err(e) => self.message = e,
         }
     }
+
+    fn remove_recent(&mut self, path: &Path) {
+        if self.prompt.is_some() {
+            return;
+        }
+        let recent = self
+            .recent
+            .iter()
+            .filter(|p| *p != path)
+            .cloned()
+            .collect::<Vec<_>>();
+        if let Err(error) = save_recent_projects(&recent) {
+            self.message = error;
+            return;
+        }
+        self.recent = recent;
+        if self
+            .project
+            .as_ref()
+            .is_some_and(|project| project.root == path)
+        {
+            self.project = None;
+            self.detail = None;
+        }
+        self.message.clear();
+    }
+}
+
+fn save_recent_projects(recent: &[PathBuf]) -> Result<(), String> {
+    let json = serde_json::to_string(recent).map_err(|e| e.to_string())?;
+    Storage::set_item("recent_projects", json).map_err(|e| e.to_string())
 }
 
 #[derive(Clone)]
@@ -220,22 +245,53 @@ fn sidebar(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
         .child(header);
     let mut recent = view().gap_1();
     for path in &state.recent {
-        let ui = ui.clone();
-        let path = path.clone();
-        let active = state.project.as_ref().is_some_and(|p| p.root == path);
-        recent = recent.child(
+        let active = state.project.as_ref().is_some_and(|p| &p.root == path);
+        recent = recent.child(recent_project_row(ui, path, active));
+    }
+    side.child(scroll().flex_1().child(recent))
+}
+
+fn recent_project_row(ui: &Ui, path: &Path, active: bool) -> impl IntoElement + use<> {
+    let open_ui = ui.clone();
+    let open_path = path.to_owned();
+    let remove_ui = ui.clone();
+    let remove_path = path.to_owned();
+    let remove = move || remove_ui.edit(|workspace| workspace.remove_recent(&remove_path));
+    let remove_with_key = remove.clone();
+    let name = folder_name(path);
+
+    view()
+        .group()
+        .flex_row()
+        .items_center()
+        .pr_1()
+        .rounded_md()
+        .bg(if active {
+            SELECTED_PROJECT
+        } else {
+            SIDEBAR_SURFACE
+        })
+        .hover(move |s| {
+            s.bg(if active {
+                SELECTED_PROJECT
+            } else {
+                SIDEBAR_HOVER
+            })
+        })
+        .on_key_down(move |event: &KeyEvent| {
+            if event.key.as_str() == "Delete"
+                && !event.repeat
+                && event.modifiers == Default::default()
+            {
+                remove_with_key();
+            }
+        })
+        .child(
             button()
-                .app_class(PRESSABLE)
+                .app_class("active:opacity-80 focus-visible:outline-2 focus-visible:outline-ring")
                 .selected(active)
-                .hover(move |style| {
-                    style.bg(move || {
-                        if active {
-                            SELECTED_PROJECT
-                        } else {
-                            SIDEBAR_HOVER
-                        }
-                    })
-                })
+                .flex_1()
+                .min_w_0()
                 .flex_row()
                 .items_center()
                 .gap_2()
@@ -243,28 +299,19 @@ fn sidebar(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
                 .py_2()
                 .rounded_md()
                 .text_color(SIDEBAR_FOREGROUND)
-                .bg(move || {
-                    if active {
-                        SELECTED_PROJECT
-                    } else {
-                        SIDEBAR_SURFACE
-                    }
-                })
                 .test_id(&format!("recent-{}", path.display()))
                 .accessibility_label(path.display().to_string())
-                .on_press({
-                    let path = path.clone();
-                    move || ui.edit(|w| w.request(Destination::Project(path.clone())))
+                .accessibility_description("Press Delete to remove from Projects.")
+                .on_press(move || {
+                    open_ui.edit(|w| w.request(Destination::Project(open_path.clone())))
                 })
-                .child(view().w_1().h_4().rounded_sm().bg(move || {
-                    if active {
-                        SIDEBAR_INDICATOR
-                    } else {
-                        AdaptiveColor::TRANSPARENT
-                    }
+                .child(view().w_1().h_4().rounded_sm().bg(if active {
+                    SIDEBAR_INDICATOR
+                } else {
+                    AdaptiveColor::TRANSPARENT
                 }))
                 .child(
-                    text(folder_name(&path))
+                    text(name.clone())
                         .flex_1()
                         .truncate()
                         .font_weight(if active {
@@ -273,9 +320,8 @@ fn sidebar(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
                             FontWeight::NORMAL
                         }),
                 ),
-        );
-    }
-    side.child(scroll().flex_1().child(recent))
+        )
+        .child(remove_project_button(name, remove))
 }
 
 fn choice(

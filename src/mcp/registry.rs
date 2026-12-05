@@ -53,6 +53,8 @@ impl Default for Registry {
 pub struct Preset {
     /// Optional display name. The ID is the default label.
     pub name: Option<String>,
+    /// Optional summary for display in the Library.
+    pub description: Option<String>,
     /// Server IDs selected by the preset.
     pub members: BTreeSet<String>,
 }
@@ -63,6 +65,8 @@ pub struct Preset {
 pub struct Server {
     /// Optional display name. The ID remains the native entry key.
     pub name: Option<String>,
+    /// Optional summary for display in the Library.
+    pub description: Option<String>,
     /// Process or endpoint and its credential references.
     pub connection: Connection,
 }

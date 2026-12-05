@@ -97,6 +97,7 @@ fn target_statuses(
 #[derive(Debug, PartialEq, Eq)]
 pub struct Row {
     pub label: String,
+    pub description: Option<String>,
     pub saved: Selection,
     pub draft: Selection,
     pub defined: bool,
@@ -251,7 +252,13 @@ pub fn rows(
     collect_updates(edits, &mut updates);
     let empty_links = BTreeSet::new();
     let mut rows = Rows::new();
-    let mut make = |kind, id: &String, display: Option<&str>, defined, repair, members| {
+    let mut make = |kind,
+                    id: &String,
+                    display: Option<&str>,
+                    description: Option<&str>,
+                    defined,
+                    repair,
+                    members| {
         let old = saved.selection(kind, id, &before.enabled_servers);
         let new = draft.selection(kind, id, &after.enabled_servers);
         let skill = draft.state.skills.get(id).filter(|_| kind == Kind::Skill);
@@ -273,6 +280,10 @@ pub fn rows(
                 label: display
                     .filter(|name| *name != id)
                     .map_or_else(|| id.clone(), |name| format!("{name} ({id})")),
+                description: description
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned),
                 saved: old,
                 draft: new,
                 defined,
@@ -305,6 +316,10 @@ pub fn rows(
             Kind::Skill,
             id,
             None,
+            skill
+                .catalog_entry
+                .as_ref()
+                .and_then(|entry| entry.description.as_deref()),
             skill.catalog_entry.is_some(),
             repair,
             BTreeSet::new(),
@@ -317,12 +332,13 @@ pub fn rows(
         .chain(&draft.state.missing_presets)
         .chain(&saved.state.missing_presets)
     {
-        let missing = catalog.find_preset(id).is_none();
+        let preset = catalog.find_preset(id);
         make(
             Kind::SkillPreset,
             id,
             None,
-            !missing,
+            preset.and_then(|p| p.description.as_deref()),
+            preset.is_some(),
             saved.state.missing_presets.contains(id),
             draft
                 .state
@@ -345,6 +361,7 @@ pub fn rows(
             Kind::McpServer,
             id,
             server.and_then(|s| s.name.as_deref()),
+            server.and_then(|s| s.description.as_deref()),
             server.is_some(),
             readable && server.is_none(),
             BTreeSet::new(),
@@ -361,6 +378,7 @@ pub fn rows(
             Kind::McpPreset,
             id,
             preset.and_then(|p| p.name.as_deref()),
+            preset.and_then(|p| p.description.as_deref()),
             preset.is_some(),
             readable && before.missing_presets.contains(id),
             preset.map(|p| p.members.clone()).unwrap_or_default(),

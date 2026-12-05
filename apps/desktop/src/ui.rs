@@ -2,9 +2,11 @@
 
 use std::sync::LazyLock;
 
+use agent_env::library::Kind;
 use agent_env::skills_manager::AgentInfo;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use nsh_base::{checkbox, switch, theme, tooltip};
+use nsh_base::{button, checkbox, switch, theme, tooltip};
+use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
 pub(super) const PRESSABLE: &str =
@@ -27,8 +29,78 @@ pub(super) const SAVE_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0x394ab5, 0xab
 pub(super) const SAVE_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x151d43);
 pub(super) const PENDING_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x364797, 0xb7c7ff);
 
-const SKILL_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xdff3f0, 0x153a3a);
-const SKILL_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x236966, 0x9cdbd2);
+const WARNING_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x8a4b0f, 0xf8c66d);
+
+const SKILL_ENABLED: AdaptiveColor = AdaptiveColor::rgb(0x11614e, 0x8ee7cb);
+const SKILL_DISABLED: AdaptiveColor = AdaptiveColor::rgb(0x536962, 0x91aaa2);
+const SKILL_PRESET_ENABLED: AdaptiveColor = AdaptiveColor::rgb(0x325228, 0xa9df98);
+const SKILL_PRESET_DISABLED: AdaptiveColor = AdaptiveColor::rgb(0x586b52, 0x9daea0);
+const MCP_SERVER_ENABLED: AdaptiveColor = AdaptiveColor::rgb(0x235491, 0xadcaff);
+const MCP_SERVER_DISABLED: AdaptiveColor = AdaptiveColor::rgb(0x54657e, 0x979fb6);
+const MCP_PRESET_ENABLED: AdaptiveColor = AdaptiveColor::rgb(0x5e3c8b, 0xd8bbff);
+const MCP_PRESET_DISABLED: AdaptiveColor = AdaptiveColor::rgb(0x685d78, 0xada0bf);
+
+const TRASH_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 6h18M19 6v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6m3 0V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m-6 4v7m4-7v7"/>
+</svg>"#;
+
+const WARNING_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10.3 4.9 2.5 18a2 2 0 0 0 1.7 3h15.6a2 2 0 0 0 1.7-3L13.7 4.9a2 2 0 0 0-3.4 0ZM12 9v4m0 4h.01"/>
+</svg>"#;
+
+pub(super) fn library_warning(id: &str, status: String) -> impl IntoElement + use<> {
+    view()
+        .test_id(id)
+        .role(AccessibilityRole::Image)
+        .label(status.clone())
+        .w_6()
+        .h_6()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .text_color(WARNING_FOREGROUND)
+        .tooltip(
+            tooltip()
+                .rounded_md()
+                .bg(LIBRARY_SURFACE)
+                .border_1()
+                .border_color(WORKSPACE_BORDER)
+                .px_2()
+                .py_1()
+                .child(text(status).text_sm()),
+        )
+        .child(svg(ImageSrc::svg_markup(WARNING_ICON)).w_4().h_4())
+}
+
+pub(super) fn remove_project_button(
+    name: String,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    view()
+        .flex_shrink_0()
+        .opacity(0.0)
+        .group_hover(|s| s.opacity(1.0))
+        .child(
+            button()
+                .focusable(false)
+                .accessibility_label(format!("Remove {name} from Projects"))
+                .w_6()
+                .h_6()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .text_color(SIDEBAR_SECONDARY)
+                .hover(|s| {
+                    s.bg(SIDEBAR_FOREGROUND.opacity(0.12))
+                        .text_color(SIDEBAR_FOREGROUND)
+                })
+                .active(|s| s.opacity(0.75))
+                .on_press(on_press)
+                .child(svg(ImageSrc::svg_markup(TRASH_ICON)).w_4().h_4()),
+        )
+}
 
 pub(super) fn project_mark() -> impl IntoElement {
     view()
@@ -47,24 +119,53 @@ pub(super) fn project_mark() -> impl IntoElement {
         )
 }
 
-pub(super) fn library_mark(kind: agent_env::library::Kind) -> impl IntoElement {
-    use agent_env::library::Kind;
-
-    let (symbol, surface, foreground) = match kind {
-        Kind::Skill => ("⌘", SKILL_SURFACE, SKILL_FOREGROUND),
-        Kind::SkillPreset => ("▤", SKILL_SURFACE, SKILL_FOREGROUND),
-        Kind::McpServer => ("↔", PENDING_SURFACE, PENDING_FOREGROUND),
-        Kind::McpPreset => ("▤", PENDING_SURFACE, PENDING_FOREGROUND),
-    };
+pub(super) fn library_item_name(name: String, kind: Kind, enabled: bool) -> impl IntoElement {
+    let color = library_item_color(kind, enabled);
     view()
-        .w_6()
-        .h_6()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
+        .self_start()
+        .max_w(percentage(1.0))
+        .px_1()
         .rounded_sm()
-        .bg(surface)
-        .child(text(symbol).text_sm().text_color(foreground))
+        .when(enabled, |name| name.bg(color.opacity(0.12)))
+        .child(
+            text(name)
+                .truncate()
+                .text_color(color)
+                .font_weight(if enabled {
+                    FontWeight::BOLD
+                } else if kind.member_kind().is_some() {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                }),
+        )
+}
+
+fn library_item_color(kind: Kind, enabled: bool) -> AdaptiveColor {
+    match (kind, enabled) {
+        (Kind::Skill, true) => SKILL_ENABLED,
+        (Kind::Skill, false) => SKILL_DISABLED,
+        (Kind::SkillPreset, true) => SKILL_PRESET_ENABLED,
+        (Kind::SkillPreset, false) => SKILL_PRESET_DISABLED,
+        (Kind::McpServer, true) => MCP_SERVER_ENABLED,
+        (Kind::McpServer, false) => MCP_SERVER_DISABLED,
+        (Kind::McpPreset, true) => MCP_PRESET_ENABLED,
+        (Kind::McpPreset, false) => MCP_PRESET_DISABLED,
+    }
+}
+
+pub(super) fn library_disclosure(expanded: bool) -> impl IntoElement {
+    let path = if expanded {
+        "m6 9 6 6 6-6"
+    } else {
+        "m9 6 6 6-6 6"
+    };
+    let icon = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="{path}"/></svg>"#
+    );
+    svg(ImageSrc::svg_markup(&icon)).w_4().h_4()
 }
 
 const VENDOR_ICON_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0xf4f6ff);
@@ -84,25 +185,18 @@ pub(super) fn agent_toggle<F: Fn(&bool) + 'static>(
     enabled: bool,
     on_change: F,
 ) -> impl IntoElement + use<F> {
-    let action = if enabled { "Disable" } else { "Enable" };
     checkbox()
         .test_id(&format!("target-agent-{}", agent.key))
         .accessibility_label(agent.display_name.clone())
         .checked(enabled)
         .on_change(on_change)
         .app_class(PRESSABLE)
-        .w_9()
-        .h_9()
+        .w_10()
+        .h_10()
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .rounded_md()
-        .border_1()
-        .border_color(if enabled {
-            SAVE_SURFACE
-        } else {
-            AdaptiveColor::TRANSPARENT
-        })
         .tooltip(
             tooltip()
                 .rounded_md()
@@ -111,7 +205,7 @@ pub(super) fn agent_toggle<F: Fn(&bool) + 'static>(
                 .border_color(WORKSPACE_BORDER)
                 .px_2()
                 .py_1()
-                .child(text(format!("{action} {}", agent.display_name)).text_sm()),
+                .child(text(agent.display_name.clone()).text_sm()),
         )
         .child(agent_mark(agent, enabled))
 }
@@ -139,15 +233,15 @@ fn agent_mark(agent: &AgentInfo, enabled: bool) -> impl IntoElement + use<> {
         }
     };
     let tile = view()
-        .w_6()
-        .h_6()
+        .w_8()
+        .h_8()
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .rounded_sm()
-        .opacity(if enabled { 1.0 } else { 0.65 });
+        .when(!enabled, |tile| tile.grayscale(1.0).opacity(0.65));
     if let Some(logo) = logo {
-        tile.bg(VENDOR_ICON_SURFACE).child(image(logo).w_4().h_4())
+        tile.bg(VENDOR_ICON_SURFACE).child(image(logo).w_6().h_6())
     } else {
         let initial: String = agent
             .display_name
@@ -158,7 +252,7 @@ fn agent_mark(agent: &AgentInfo, enabled: bool) -> impl IntoElement + use<> {
             .collect();
         tile.bg(PRESET_SURFACE).child(
             text(initial)
-                .text_xs()
+                .text_base()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(PENDING_FOREGROUND),
         )

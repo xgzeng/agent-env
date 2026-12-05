@@ -6,8 +6,8 @@ use nsh_base::{SelectEntry, SelectItem, button, input, select, theme};
 use nsh_core::prelude::*;
 
 use super::ui::{
-    LIBRARY_SURFACE, PENDING_FOREGROUND, PENDING_SURFACE, PRESET_SURFACE, PRESSABLE,
-    WORKSPACE_BORDER, WORKSPACE_SURFACE, enable_switch, library_mark,
+    LIBRARY_SURFACE, PENDING_SURFACE, PRESET_SURFACE, PRESSABLE, WORKSPACE_BORDER,
+    WORKSPACE_SURFACE, enable_switch, library_disclosure, library_item_name, library_warning,
 };
 use super::{Project, Ui};
 
@@ -25,26 +25,41 @@ const STATUSES: [StatusFilter; 5] = [
     StatusFilter::Global,
 ];
 
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    Preset(Kind, String),
+    Others,
+}
+
+enum VisibleRow<'a> {
+    Others,
+    Item {
+        kind: Kind,
+        id: &'a String,
+        preset: Option<&'a String>,
+    },
+}
+
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Browse {
     query: String,
     kind: Option<Kind>,
     status: Option<StatusFilter>,
-    search_folded: BTreeSet<(Kind, String)>,
-    folded: BTreeSet<(Kind, String)>,
+    search_folded: BTreeSet<Group>,
+    folded: BTreeSet<Group>,
 }
 
 impl Browse {
-    fn collapsed(&self, kind: Kind, id: &str) -> bool {
+    fn collapsed(&self, group: &Group) -> bool {
         let set = if self.query.trim().is_empty() {
             &self.folded
         } else {
             &self.search_folded
         };
-        set.contains(&(kind, id.to_owned()))
+        set.contains(group)
     }
 
-    fn toggle_group(&mut self, key: &(Kind, String)) {
+    fn toggle_group(&mut self, key: &Group) {
         let set = if self.query.trim().is_empty() {
             &mut self.folded
         } else {
@@ -61,9 +76,10 @@ impl Browse {
             && row.label.to_lowercase().contains(query)
     }
 
-    fn visible<'a>(&self, rows: &'a Rows) -> Vec<(Kind, &'a String, Option<&'a String>)> {
+    fn visible<'a>(&self, rows: &'a Rows) -> Vec<VisibleRow<'a>> {
         let query = self.query.trim().to_lowercase();
         let mut result = Vec::new();
+        let mut standalone = Vec::new();
         for (parent, child) in [
             (Kind::SkillPreset, Kind::Skill),
             (Kind::McpPreset, Kind::McpServer),
@@ -81,19 +97,37 @@ impl Browse {
                     })
                     .collect();
                 if self.matches(parent, row, &query) || !children.is_empty() {
-                    result.push((parent, id, None));
-                    if !self.collapsed(parent, id) {
-                        result.extend(children.into_iter().map(|member| (child, member, Some(id))));
+                    result.push(VisibleRow::Item {
+                        kind: parent,
+                        id,
+                        preset: None,
+                    });
+                    if !self.collapsed(&Group::Preset(parent, id.clone())) {
+                        result.extend(children.into_iter().map(|id_member| VisibleRow::Item {
+                            kind: child,
+                            id: id_member,
+                            preset: Some(id),
+                        }));
                     }
                 }
             }
-            result.extend(
+            standalone.extend(
                 rows.get(&child)
                     .into_iter()
                     .flatten()
                     .filter(|(id, row)| !grouped.contains(*id) && self.matches(child, row, &query))
-                    .map(|(id, _)| (child, id, None)),
+                    .map(|(id, _)| VisibleRow::Item {
+                        kind: child,
+                        id,
+                        preset: None,
+                    }),
             );
+        }
+        if !standalone.is_empty() {
+            result.push(VisibleRow::Others);
+            if !self.collapsed(&Group::Others) {
+                result.extend(standalone);
+            }
         }
         result
     }
@@ -186,7 +220,6 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
         .border_1()
         .border_color(WORKSPACE_BORDER)
         .bg(LIBRARY_SURFACE)
-        .child(text("Library").text_xl().font_weight(FontWeight::SEMIBOLD))
         .child(toolbar)
         .child(
             view()
@@ -198,7 +231,6 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                 .py_1()
                 .text_color(|| theme().muted_foreground)
                 .child(text("Item").text_sm().pl_8().flex_1())
-                .child(text("Status").text_sm().w_32().flex_shrink_0())
                 .child(
                     text("Enabled")
                         .text_sm()
@@ -214,7 +246,38 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
             if visible.is_empty() {
                 return list.child(text("No matching Library items.").p_2());
             }
-            for (kind, id, parent) in visible {
+            for entry in visible {
+                let VisibleRow::Item {
+                    kind,
+                    id,
+                    preset: parent,
+                } = entry
+                else {
+                    let expanded = !state.collapsed(&Group::Others);
+                    list = list.child(
+                        button()
+                            .key("others")
+                            .test_id("others/expand")
+                            .app_class(PRESSABLE)
+                            .flex_row()
+                            .items_center()
+                            .px_2()
+                            .min_h(px(32.))
+                            .rounded_md()
+                            .bg(WORKSPACE_SURFACE)
+                            .expanded(expanded)
+                            .accessibility_label("Others")
+                            .on_press(move || browse.update(|b| b.toggle_group(&Group::Others)))
+                            .child(
+                                view()
+                                    .w_7()
+                                    .items_center()
+                                    .child(library_disclosure(expanded)),
+                            )
+                            .child(text("Others").font_weight(FontWeight::SEMIBOLD)),
+                    );
+                    continue;
+                };
                 let row = &rows[&kind][id];
                 let prefix = format!("{kind:?}/{}/{id}", parent.map(String::as_str).unwrap_or(""));
                 let label = format!("{} · {}", row.label, kind.label());
@@ -236,8 +299,8 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                         AdaptiveColor::TRANSPARENT
                     });
                 if kind.member_kind().is_some() && !row.members.is_empty() {
-                    let key = (kind, id.clone());
-                    let folded = state.collapsed(kind, id);
+                    let key = Group::Preset(kind, id.clone());
+                    let folded = state.collapsed(&key);
                     line = line.child(
                         button()
                             .app_class(PRESSABLE)
@@ -257,14 +320,22 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                                     b.toggle_group(&key);
                                 })
                             })
-                            .child(text(if folded { "▸" } else { "▾" })),
+                            .child(library_disclosure(!folded)),
                     );
                 } else {
-                    line = line.child(view().w(if parent.is_some() { px(48.) } else { px(28.) }));
+                    line = line.child(view().w(if preset { px(28.) } else { px(48.) }));
                 }
-                let status = row.status(kind, &rows);
-                let attention = pending || row.repair || status == "Conflict";
-                let conflict = status == "Conflict";
+                let needs_attention = row.repair
+                    || row.registry_unavailable
+                    || (kind == Kind::McpServer && row.draft.enabled && row.targets.is_empty());
+                let warning = needs_attention.then(|| row.status(kind, &rows));
+                let summary = row
+                    .description
+                    .iter()
+                    .chain(&warning)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(". ");
                 let inspect = ui.clone();
                 let item_id = id.clone();
                 let control = if row.editable {
@@ -292,6 +363,7 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                         button()
                             .app_class(PRESSABLE)
                             .flex_1()
+                            .min_w_0()
                             .flex_row()
                             .items_center()
                             .gap_2()
@@ -300,46 +372,34 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                             .py_1()
                             .test_id(&format!("{prefix}/details"))
                             .accessibility_label(format!("Details for {label}"))
+                            .when(!summary.is_empty(), |item| {
+                                item.accessibility_description(summary)
+                            })
                             .on_press(move || {
                                 inspect.edit(|w| {
                                     w.detail = Some(super::Detail::Item(kind, item_id.clone()))
                                 })
                             })
-                            .child(library_mark(kind))
-                            .child(text(row.label.clone()).truncate().font_weight(if preset {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            }))
                             .child(
-                                text(kind.label())
-                                    .text_sm()
-                                    .text_color(|| theme().muted_foreground)
-                                    .truncate(),
-                            ),
-                    )
-                    .child(
-                        text(status)
-                            .test_id(&format!("{prefix}/status"))
-                            .w_32()
-                            .flex_shrink_0()
-                            .text_sm()
-                            .font_weight(if attention {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(move || {
-                                if conflict {
-                                    theme().destructive
-                                } else if pending {
-                                    PENDING_FOREGROUND
-                                } else if attention {
-                                    theme().foreground
-                                } else {
-                                    theme().muted_foreground
-                                }
-                            }),
+                                view()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(library_item_name(
+                                        row.label.clone(),
+                                        kind,
+                                        row.draft.enabled,
+                                    ))
+                                    .child(row.description.as_ref().map(|description| {
+                                        text(description.clone())
+                                            .px_1()
+                                            .text_sm()
+                                            .text_color(|| theme().muted_foreground)
+                                            .truncate()
+                                    })),
+                            )
+                            .child(warning.map(|status| {
+                                library_warning(&format!("{prefix}/warning"), status)
+                            })),
                     )
                     .child(control),
                 );
