@@ -16,8 +16,7 @@ use ratatui::widgets::{
 use crate::engine::{EvaluatedSkill, RepairReason, SkillProvenance, SkillStatus};
 use crate::git::GitAwareness;
 use crate::tui::app::{
-    AfterSave, AppState, ListItem, MainTab, ModalState, PendingSkillChange, QuitChoice,
-    StatusFilter, ViewMode,
+    AfterSave, AppState, ListItem, MainTab, ModalState, PendingSkillChange, StatusFilter, ViewMode,
 };
 
 /// Draws the complete TUI frame onto `frame`.
@@ -164,7 +163,6 @@ pub(super) fn draw_with_mouse_targets(frame: &mut Frame<'_>, app: &AppState) -> 
         ModalState::Help => {
             render_help_modal(frame);
         }
-        ModalState::QuitUnsaved { selected } => render_quit_modal(frame, *selected),
     }
     targets
 }
@@ -321,7 +319,6 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                     Cell::from(label).style(name_style),
                     Cell::from(enabled_char).style(Style::default().fg(enabled_color)),
                     Cell::from(status_text).style(status_style),
-                    Cell::from("—").style(Style::default().fg(Color::DarkGray)),
                     Cell::from(desc).style(Style::default().fg(Color::DarkGray)),
                 ])
             }
@@ -329,7 +326,6 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                 max_name_width = max_name_width.max(name.chars().count());
                 Row::new(vec![
                     Cell::from(name.as_str()).style(Style::default().fg(Color::Cyan)),
-                    Cell::from(""),
                     Cell::from(""),
                     Cell::from(""),
                     Cell::from("Skills not covered by any preset")
@@ -364,7 +360,6 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                     } else {
                         status
                     }),
-                    Cell::from("—"),
                     Cell::from(""),
                 ])
             }
@@ -395,7 +390,6 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                     Cell::from(label),
                     Cell::from(if enabled { "●" } else { "○" }),
                     Cell::from(status),
-                    Cell::from("—"),
                     Cell::from(id.as_str()),
                 ])
             }
@@ -416,7 +410,6 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                         .as_ref()
                         .unwrap_or(&skill.status)
                     {
-                        SkillStatus::EnabledInSync => ("In Sync", Color::Green),
                         SkillStatus::EnabledNeedRepair(_) => ("NeedRepair", Color::Yellow),
                         SkillStatus::EnabledOutdated => ("Outdated", Color::Yellow),
                         SkillStatus::EnabledModified => ("Modified", Color::Yellow),
@@ -425,13 +418,10 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                         SkillStatus::Stale { .. } => ("Stale", Color::Red),
                         SkillStatus::DisabledOverride => ("Override", Color::DarkGray),
                         SkillStatus::Unmanaged => ("Unmanaged", Color::Gray),
-                        SkillStatus::GlobalOnly | SkillStatus::LibraryOnly => ("", Color::DarkGray),
+                        SkillStatus::EnabledInSync
+                        | SkillStatus::GlobalOnly
+                        | SkillStatus::LibraryOnly => ("", Color::DarkGray),
                     }
-                };
-                let (global_text, global_style) = if skill.is_global {
-                    ("Global", Style::default().fg(Color::Cyan))
-                } else {
-                    ("—", Style::default().fg(Color::DarkGray))
                 };
                 let desc = skill
                     .catalog_entry
@@ -445,14 +435,13 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                     Cell::from(display_name),
                     Cell::from(enabled_char).style(Style::default().fg(enabled_color)),
                     Cell::from(status_text).style(Style::default().fg(status_color)),
-                    Cell::from(global_text).style(global_style),
                     Cell::from(desc).style(Style::default().fg(Color::DarkGray)),
                 ])
             }
         })
         .collect();
 
-    let header = Row::new(["Name", "On", "Status", "Global", "Description"]).style(
+    let header = Row::new(["Name", "On", "Status", "Description"]).style(
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD),
@@ -463,7 +452,6 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
         Constraint::Length(name_col_width),
         Constraint::Length(2),
         Constraint::Length(11),
-        Constraint::Length(6),
         Constraint::Fill(1),
     ];
 
@@ -836,7 +824,7 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
                     subject,
                     status_label: if agent.project_disabled { "MCP disabled" } else { "MCP active" },
                     status_color: if agent.project_disabled { Color::DarkGray } else { Color::Green },
-                    detail: "Space stages MCP targeting. Canonical skills stay available in .agents/skills/.".into(),
+                    detail: "Space changes MCP targeting. Canonical skills stay available in .agents/skills/.".into(),
                 };
             }
             if !agent.project_disabled {
@@ -921,7 +909,7 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
                 } else {
                     Color::DarkGray
                 },
-                detail: "Space stages the selection. Save reviews pending MCP actions.".into(),
+                detail: "Space applies the selection. S syncs this server.".into(),
             }
         }
         ListItem::Preset { name, missing } => {
@@ -1092,7 +1080,7 @@ fn describe_skill_status(
             if change.is_some() {
                 "save to review overwrite"
             } else {
-                "S to queue sync"
+                "S to sync this skill"
             }
         ),
         SkillStatus::MissingFromLibrary => {
@@ -1120,7 +1108,7 @@ fn describe_skill_status(
                 || !skill.foreign_links.is_empty()
                 || !skill.obsolete_links.is_empty();
             if has_link_issues {
-                "central library has a newer version and links need sync (u to update, S to repair links)"
+                "central library has a newer version and links need sync (S to sync this skill)"
                     .to_string()
             } else {
                 "central library has a newer version; local copy unmodified (u to update)"
@@ -1241,97 +1229,23 @@ fn render_footer(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                 .selected_item()
                 .is_some_and(|item| app.preset_is_folded(item).is_some()) =>
         {
-            "j/k: move · ←/→: fold/unfold · Enter: preview · Space: toggle · /: search · t: status · ?: help"
+            "j/k: move · ←/→: fold/unfold · Enter: preview · Space: toggle · S: sync item · /: search · t: status · ?: help"
         }
         (MainTab::Catalog, ViewMode::List) => {
-            "j/k: move · Enter: preview · Space: toggle · u: queue update · S: queue sync · /: search · t: status · ?: help"
+            "j/k: move · Enter: preview · Space: toggle · S: sync item · /: search · t: status · ?: help"
         }
         (MainTab::Catalog, ViewMode::Preview) => {
-            "j/k: scroll · J/K: page · g: top · Space: toggle · u: queue update · Esc: back · ?: help"
+            "j/k: scroll · J/K: page · g: top · Space: toggle · S: sync item · Esc: back · ?: help"
         }
     };
-    let save = if app.has_pending_changes() {
-        "Unsaved · s: save · "
-    } else {
-        "s: save · "
-    };
     let widget = Paragraph::new(vec![
-        Line::from(vec![
-            Span::styled(save, Style::default().fg(Color::Cyan)),
-            Span::styled(hints, Style::default().fg(Color::DarkGray)),
-        ]),
+        Line::from(Span::styled(hints, Style::default().fg(Color::DarkGray))),
         Line::from(Span::styled(
             app.toast.as_deref().unwrap_or(""),
             Style::default().fg(Color::Yellow),
         )),
     ]);
     frame.render_widget(widget, area);
-}
-
-fn render_quit_modal(frame: &mut Frame<'_>, selected: QuitChoice) {
-    const DIALOG_WIDTH: u16 = 50;
-    const FULL_BUTTON_WIDTH: u16 = 38;
-
-    let screen = frame.area();
-    let width = DIALOG_WIDTH.min(screen.width);
-    let warning = Style::default().fg(Color::Yellow);
-    let full_buttons = width >= FULL_BUTTON_WIDTH;
-    let padding = if full_buttons { " " } else { "" };
-    let action = |choice, shortcut, label| {
-        let style = if choice == selected {
-            Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
-        } else {
-            Style::default()
-        };
-        [
-            Span::styled(padding, style),
-            Span::styled(
-                shortcut,
-                style.add_modifier(Modifier::UNDERLINED | Modifier::BOLD),
-            ),
-            Span::styled(label, style),
-            Span::styled(padding, style),
-        ]
-    };
-    let (save, discard, gap) = if full_buttons {
-        ("ave & quit", "iscard & quit", "      ")
-    } else {
-        ("ave", "iscard", "   ")
-    };
-    let buttons = action(QuitChoice::Save, "S", save)
-        .into_iter()
-        .chain([Span::raw(gap)])
-        .chain(action(QuitChoice::Discard, "D", discard))
-        .collect::<Vec<_>>();
-    let mut lines = vec![
-        Line::styled(
-            "Quit with unsaved changes?",
-            warning.add_modifier(Modifier::BOLD),
-        ),
-        Line::from(buttons),
-    ];
-    if full_buttons && screen.height >= 7 {
-        lines.insert(0, Line::default());
-        lines.insert(2, Line::default());
-        lines.push(Line::default());
-    }
-    let prompt = Paragraph::new(lines).centered().wrap(Wrap { trim: true });
-    let border = Block::bordered()
-        .border_style(warning)
-        .title(" ←→ / Enter ");
-    let inner_width = width.saturating_sub(2);
-    let framed_height = prompt.line_count(inner_width) + 2;
-    let (prompt, height) = if inner_width > 0 && framed_height <= usize::from(screen.height) {
-        (prompt.block(border), framed_height as u16)
-    } else {
-        // Use the border rows for text when the terminal is too short for the frame.
-        let height = prompt.line_count(width).min(usize::from(screen.height)) as u16;
-        (prompt, height)
-    };
-
-    let area = screen.centered(Constraint::Length(width), Constraint::Length(height));
-    frame.render_widget(Clear, area);
-    frame.render_widget(prompt, area);
 }
 
 fn render_confirm_modal(
@@ -1372,7 +1286,7 @@ fn render_confirm_modal(
     lines.push(Line::from(Span::styled(
         match after_save {
             AfterSave::KeepEditing => "[y / Enter] Confirm save    [n / Esc] Keep editing",
-            AfterSave::Quit => "[y / Enter] Confirm save and quit    [n / Esc] Keep editing",
+            AfterSave::Immediate => "[y / Enter] Apply    [n / Esc] Cancel",
         },
         Style::default().fg(Color::Yellow),
     )));
@@ -1483,8 +1397,8 @@ fn render_help_modal(frame: &mut Frame<'_>) {
         Line::from("Settings: j/k select · Space toggle · Enter agent details"),
         Line::from("Filter: / or click to type · Enter keep · Esc clear"),
         Line::from("Status: t or click to open · ↑/↓ select · Enter apply · Esc close"),
-        Line::from("Catalog: ←/→ fold/unfold preset · Space toggle · u update skill · S sync"),
-        Line::from("Draft: s or Ctrl+S save · r refresh"),
+        Line::from("Catalog: ←/→ fold/unfold preset · Space toggle · S sync selected item"),
+        Line::from("Refresh: r reread the catalog and project"),
         Line::from("General: 1 Catalog · 2 Settings · Tab switch tabs · ? help · q quit"),
     ];
     let modal = Paragraph::new(help_lines)

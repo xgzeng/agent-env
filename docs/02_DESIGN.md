@@ -12,7 +12,9 @@
 
 ### 1.1 Component Architecture
 
-The root Cargo package contains the `agent-env` CLI/TUI binary and the shared Rust library. The macOS desktop application in `apps/desktop` is a second workspace member. The local app bundle wraps the locked release binary for launch through macOS Launch Services. Its Native Shell UI calls the same project draft planner and transaction executor as the terminal frontend. The skills catalog comes from Skills Manager, and MCP definitions come from the per-user registry.
+The root Cargo package contains the `agent-env` CLI/TUI binary and the shared Rust library. The macOS desktop application in `apps/desktop` is a second workspace member. The local app bundle wraps the locked release binary for launch through macOS Launch Services. Its Native Shell UI calls the same mutation planner and transaction executor as the terminal frontend. The skills catalog comes from Skills Manager, and MCP definitions come from the per-user registry.
+
+The desktop project page places Refresh in the project header and groups agent and Git settings above the Library. Each agent toggle has a visible name and checked state. Vendor icons are embedded in the desktop executable and matched by catalog key. Custom and unrecognized agents use an initial. The workspace uses a dark Projects sidebar and a separate Library surface in both appearances. Newly opened projects appear first, and selecting an existing project preserves the order. Preset rows group their indented members. Item icons distinguish skills and MCP servers alongside their type labels. The workspace accent marks the active project. Library selections and project settings apply immediately. Eligible Library rows have their own Sync control. Controls use the Native Shell focus and press states. Project switches, row expansion, and deployment status changes update in place.
 
 ```mermaid
 flowchart TD
@@ -63,19 +65,18 @@ We evaluated four integration strategies against upstream `xingkongliang/skills-
 
 ---
 
-### 1.5 TUI Status and Save Workflow
+### 1.5 TUI Status and Item Actions
 
 The Catalog tab handles skill and MCP selections. The Settings tab provides
 project agent toggles, previews, and managed `.gitignore` controls. A single-row
-tab bar switches views. Both tabs share the same draft and save workflow.
+tab bar switches views. Space applies the selected toggle in either tab.
 The renderer records tab and row positions from the current frame so mouse
 clicks use the visible layout and table scroll offset.
 
 The `Status` panel sits between the main pane and the two-row footer in both list and preview views. The renderer measures the styled paragraph at the width inside the border and allocates rows for the wrapped text. When space is limited, it preserves the main pane's eight-row minimum where possible and marks clipped status text with an ellipsis in the bottom border.
 
-The TUI keeps an ordered draft of requested settings and maintenance actions in memory. It compares the draft's effective skill set and desired symlinks with those of the saved manifest to label pending changes in the list, preview, and status panel. Drift labels and the drift filter use observations captured on open or refresh. Both frontends submit the staged snapshot on Save. With an empty draft, the TUI reloads the catalogs and checks for registry-only reconciliation. The desktop provides Sync for this case. One transaction runs the normal preflight, blocker confirmation, and lock-time recheck for the complete draft. The existing CLI commands still execute their single intent directly.
+The Catalog Sync shortcut acts on the selected item. It repairs the links and updates the deployed copy of a selected skill, or reconciles the native configuration of a selected MCP server. For a preset it acts on its members. Drift labels and filters use observations captured on open, refresh, or after an action. The shared executor runs preflight, requests confirmation for destructive changes when needed, and rechecks the plan under the project lock.
 
-The unsaved-changes quit dialog is centered and sized to its wrapped prompt and a single row of two actions. The dialog adds padding when space allows. Narrow terminals use shorter button labels. In a short viewport, the renderer uses the border rows for text when needed. The arrow keys cycle through the actions, starting with **Save & quit** highlighted, and `Enter` activates the highlight. `D` discards the draft and quits, and `Esc` closes the dialog. **Save & quit** uses the same save transaction and carries the quit request through any confirmation or re-confirmation. The TUI exits only after the transaction succeeds. Cancelling confirmation or encountering an error keeps the session and draft open.
 
 ## 2. Skills Manager Integration Specification
 
@@ -283,7 +284,7 @@ Let:
 | `Enabled (In Sync)` | `in_eff && in_lib && in_ledger && on_disk && live_hash == central_hash && deployed_hash == central_hash && links_ok` | Clean no-op on both `sync` and `sync --update` (even if `has_git` is true, since no overwrite occurs; `disable` still raises Class B `Embedded Git Repository` if `has_git`). |
 | `Enabled (NeedRepair)` | `in_eff && in_lib` AND one of:<br>1. `!on_disk` (not yet copied)<br>2. `!in_ledger && on_disk && live_hash == central_hash` (**fresh-clone adoption**)<br>3. `in_ledger && on_disk && live_hash == central_hash && deployed_hash != central_hash` (**crash-reconciled ledger repair**)<br>4. `in_ledger && on_disk && live_hash == central_hash && deployed_hash == central_hash && !links_ok` (missing/broken/obsolete symlinks) | Repaired automatically by plain `agent-env sync` (copies missing dir, writes/repairs `ledger.deployed[S]`, reconciles symlinks) **without `--force`**. |
 | `Conflict (Unmanaged)` | `in_eff && in_lib && !in_ledger && on_disk && live_hash != central_hash` | **Never** linked or silently claimed. Raises Class B `Unmanaged Conflict` blocker; requires TUI confirmation or `--force` to overwrite from library and record in ledger. |
-| `Enabled (Outdated)` | `in_eff && in_lib && in_ledger && on_disk && live_hash != central_hash && live_hash == deployed_hash` | Plain `agent-env sync` reconciles symlinks if `!links_ok` and **leaves skill files untouched**. `agent-env sync --update` (or TUI `u` followed by Save) updates cleanly from library without edit-loss prompt (unless `has_git`, which raises Class B `Embedded Git Repository`). |
+| `Enabled (Outdated)` | `in_eff && in_lib && in_ledger && on_disk && live_hash != central_hash && live_hash == deployed_hash` | Plain `agent-env sync` reconciles symlinks if `!links_ok` and **leaves skill files untouched**. `agent-env sync --update` (or interactive item Sync) updates cleanly from library without edit-loss prompt (unless `has_git`, which raises Class B `Embedded Git Repository`). |
 | `Enabled (Modified)` | `in_eff && in_lib && in_ledger && on_disk && live_hash != central_hash && live_hash != deployed_hash` | Plain `agent-env sync` reconciles symlinks if `!links_ok` and **preserves local edits**. `agent-env sync --update`, `u`, or `disable` raises Class B `Edit-Loss` blocker (plus `Embedded Git Repository` if `has_git`). |
 | `Stale` | `!in_eff && in_ledger` (**whether `on_disk` is true OR false**) | - If `any_missing_preset`: passive `sync` **blocks stale cleanup**, warns `Missing Preset`, and preserves copy/links/ledger.<br>- If `!any_missing_preset` (or explicit `disable S`): removes managed symlinks (`recorded_links` + active dirs), deletes `.agents/skills/<S>` if `on_disk` (guarded by Class B edit-loss if `live_hash != deployed_hash && (!in_lib || live_hash != central_hash)` and Class B embedded-`.git` if `has_git`), and deletes `S` from `ledger.deployed`. If `!on_disk`, cleans up dangling symlinks and orphaned ledger entry immediately with no guard needed. |
 | `Disabled (Override)` | `!in_eff && S ∈ manifest.skills.disabled && (covered_by_enabled_preset(S) || any_missing_preset)` (once not `Stale`) | Displayed with `override off` badge. |
@@ -294,8 +295,7 @@ Let:
 
 The shared Rust Library row model keys entries by kind and stable skill name or MCP ID. It compares saved and draft selection (including direct pins and exclusions), desired links, and queued targeted updates for Pending. Deployment repair uses saved state. Both interactive views consume these facts. For each selected MCP server the model accounts for all eligible clients, including uninspectable targets, and retains outstanding ownership work for other targets. Recovery takes precedence over an in-sync entry on the same target. The desktop shows Mixed when target outcomes differ and No eligible target for an enabled server with no deployment destination or outstanding work.
 
-Both frontends keep a Rust `DraftSnapshot` for the open project. It holds the saved manifest and ledger fingerprints, evaluated skills, registry read outcome, and native file observations for eligible or previously managed targets. Staging uses the captured MCP inputs. The executor compares the resulting file plans with its locked preflight before applying changes. Refresh builds a replacement snapshot and replays pending intents before publishing it. A manifest or ledger read failure leaves the previous project view available. A malformed registry yields a diagnostic, with a blocker when requested selections or existing ownership require it. After a committed save, a reload failure clears submitted intents and restricts further writes until reload succeeds. The desktop carries a requested switch, close or quit through edit-loss confirmation. Closing the main window exits the app once any pending edits are resolved. Cancellation or a failed Save clears that destination. If a partial save wrote the manifest, both frontends reload saved selections and retain Sync, its update option, and outstanding targeted skill updates. A partial save with an unwritten manifest retains all staged intents.
-
+Both frontends keep a Rust `DraftSnapshot` for the open project. It holds the manifest and ledger fingerprints, evaluated skills, registry read outcome, and native file observations for eligible or previously managed targets. Each toggle or item Sync submits one intent. An MCP item plan limits native edits and ownership changes to the selected server or preset members. If an unrelated server has unresolved recovery in a shared native file, use `agent-env sync --mcp` to recover that file before retrying the item action. The executor compares the planned file operations with its locked preflight. Refresh builds a replacement snapshot. A manifest or ledger read failure leaves the previous view available, and a failed reload after an action restricts writes until a successful reload. A malformed registry blocks operations that require it. After partial completion the frontends report completed and outstanding operations and reload committed state. Recovery data persists on disk for retries. Closing the desktop window quits the app.
 
 ---
 
@@ -552,8 +552,8 @@ entries for adoption and interrupted-write recovery. Compare canonical
 connection fields, including absent optional keys, for ordinary drift.
 Compare the complete file bytes and existence for write concurrency.
 Report actions and field names in the review model. Keep native values and
-parser excerpts out of diagnostics. TUI save plans against both catalogs
-even with an empty draft and binds review to the proposed MCP actions.
+parser excerpts out of diagnostics. Interactive actions bind confirmation to the proposed MCP actions when
+a destructive change requires approval.
 
 ### 9.3 Commit and recovery
 

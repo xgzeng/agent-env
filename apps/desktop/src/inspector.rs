@@ -1,5 +1,4 @@
 //! On-demand details for the current project and Library selection.
-use agent_env::engine::{MutationIntent, SkillStatus};
 use agent_env::git::GitAwareness;
 use agent_env::library::{Kind, TargetStatus};
 use agent_env::mcp::registry::Connection;
@@ -11,7 +10,6 @@ use super::{Project, Ui, action};
 #[derive(Clone)]
 pub(super) enum Detail {
     Item(Kind, String),
-    Agent(String),
     Git,
 }
 
@@ -50,46 +48,6 @@ pub(super) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + 
                 } else {
                     "Managed .gitignore disabled"
                 }));
-        }
-        Detail::Agent(key) => {
-            if let Some(agent) = p
-                .plan
-                .target_state
-                .agents
-                .iter()
-                .find(|a| &a.info.key == key)
-            {
-                body = body
-                    .child(heading(&agent.info.display_name))
-                    .child(text(format!("Agent ID · {key}")))
-                    .child(text(if agent.project_disabled {
-                        "Excluded from this project"
-                    } else {
-                        "Active in this project"
-                    }));
-                if agent.target_dir.is_empty() || agent.target_dir == ".agents/skills" {
-                    body = body.child(text("MCP only"));
-                } else {
-                    body = body.child(text(format!("Skill directory · {}", agent.target_dir)));
-                }
-                if !agent.shared_active_peers.is_empty() {
-                    body = body.child(text(format!(
-                        "Shared with active agents · {}",
-                        agent.shared_active_peers.join(", ")
-                    )));
-                }
-                if p.plan
-                    .mcp
-                    .as_ref()
-                    .is_some_and(|m| m.eligible_targets.iter().any(|t| t.agent_key() == key))
-                {
-                    body = body.child(text("Eligible MCP target"));
-                }
-            } else {
-                body = body
-                    .child(heading(key))
-                    .child(text("Agent is no longer eligible."));
-            }
         }
         Detail::Item(kind, id) => {
             let rows = p.library();
@@ -174,23 +132,6 @@ pub(super) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + 
                     ] {
                         if !links.is_empty() {
                             body = body.child(text(format!("{label} · {}", links.join(", "))));
-                        }
-                    }
-                    if row.draft.enabled
-                        && matches!(
-                            skill.status,
-                            SkillStatus::EnabledOutdated | SkillStatus::EnabledModified
-                        )
-                    {
-                        let ui = ui.clone();
-                        let queued = p.update_queued(id);
-                        let id = id.clone();
-                        if queued {
-                            body = body.child(text("Skill update pending"));
-                        } else {
-                            body = body.child(action("Queue skill update", move || {
-                                ui.stage(MutationIntent::UpdateSkills(vec![id.clone()]));
-                            }));
                         }
                     }
                     let local = p.root.join(".agents/skills").join(id);

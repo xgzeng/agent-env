@@ -22,7 +22,8 @@ cargo build --manifest-path "$root/Cargo.toml" --target-dir "$root/target" \
 stage=$(mktemp -d "$output/.agent-env.XXXXXX")
 trap 'rm -rf -- "$stage"' 0
 staged_bundle="$stage/agent-env.app"
-mkdir -p "$staged_bundle/Contents/MacOS"
+mkdir -p "$staged_bundle/Contents/MacOS" "$staged_bundle/Contents/Resources"
+install -m 644 "$desktop/assets/agents/LICENSE" "$staged_bundle/Contents/Resources/AgentIcons-LICENSE.txt"
 install -m 755 "$root/target/release/agent-env-desktop" "$staged_bundle/Contents/MacOS/agent-env"
 
 metadata="$desktop/nsh.json"

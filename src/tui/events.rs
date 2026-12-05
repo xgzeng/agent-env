@@ -5,7 +5,7 @@ use ratatui::layout::Position;
 
 use crate::engine::MutationIntent;
 use crate::tui::app::{
-    AppState, ListItem, MainTab, ModalState, PresetFold, QuitChoice, StatusFilter, ViewMode,
+    AppState, ListItem, MainTab, ModalState, PresetFold, StatusFilter, ViewMode,
 };
 
 use super::ui::MouseTargets;
@@ -217,33 +217,12 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
             }
             return;
         }
-        ModalState::QuitUnsaved { selected } => {
-            let choice = match key.code {
-                KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right => {
-                    *selected = selected.other();
-                    return;
-                }
-                KeyCode::Enter => *selected,
-                KeyCode::Char('s') | KeyCode::Char('S') => QuitChoice::Save,
-                KeyCode::Char('D') => QuitChoice::Discard,
-                KeyCode::Esc => {
-                    app.modal = ModalState::None;
-                    return;
-                }
-                _ => return,
-            };
-            match choice {
-                QuitChoice::Save => app.save_pending_and_quit(),
-                QuitChoice::Discard => app.should_quit = true,
-            }
-            return;
-        }
         ModalState::None => {}
     }
 
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         if key.code == KeyCode::Char('s') {
-            app.save_pending();
+            app.sync_selected();
         }
         return;
     }
@@ -261,16 +240,8 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
     match key.code {
         KeyCode::Char('q') => app.request_quit(),
         KeyCode::Char('?') => app.modal = ModalState::Help,
-        KeyCode::Char('s') => app.save_pending(),
+        KeyCode::Char('s' | 'S' | 'u') => app.sync_selected(),
         KeyCode::Char(' ') => toggle_selected(app),
-        KeyCode::Char('u') => {
-            if app.tab == MainTab::Catalog
-                && let Some(ListItem::Skill { name, .. }) = app.selected_item().cloned()
-            {
-                app.begin_mutation(MutationIntent::UpdateSkills(vec![name]));
-            }
-        }
-        KeyCode::Char('S') => app.begin_mutation(MutationIntent::Sync { update: false }),
         KeyCode::Char('r') => {
             if let Err(e) = app.refresh_from_skills_manager() {
                 app.toast = Some(format!("Refresh failed: {e}"));
@@ -400,9 +371,11 @@ fn handle_navigation(app: &mut AppState, key: KeyEvent) {
 }
 
 fn toggle_selected(app: &mut AppState) {
+    use crate::library::Kind;
+
     match app.tab {
         MainTab::Settings if app.gitignore_selected() => {
-            app.begin_mutation(MutationIntent::SetGitignore {
+            app.apply_change(MutationIntent::SetGitignore {
                 enabled: !app.manifest.gitignore,
             });
         }
@@ -414,63 +387,21 @@ fn toggle_selected(app: &mut AppState) {
                 } else {
                     MutationIntent::DisableAgents(vec![key])
                 };
-                app.begin_mutation(intent);
+                app.apply_change(intent);
             }
         }
         MainTab::Catalog => {
-            let Some(item) = app.selected_item().cloned() else {
-                return;
+            let (kind, id) = match app.selected_item().cloned() {
+                Some(ListItem::Preset { name, .. }) => (Kind::SkillPreset, name),
+                Some(ListItem::Skill { name, .. }) => (Kind::Skill, name),
+                Some(ListItem::McpPreset { id }) => (Kind::McpPreset, id),
+                Some(ListItem::McpServer { id, .. }) => (Kind::McpServer, id),
+                _ => return,
             };
-            match item {
-                ListItem::Preset { name, .. } => {
-                    let intent = if app.manifest.presets.enabled.contains(&name) {
-                        MutationIntent::DisablePresets(vec![name])
-                    } else {
-                        MutationIntent::EnablePresets(vec![name])
-                    };
-                    app.begin_mutation(intent);
-                }
-                ListItem::VirtualGroup { .. } => {}
-                ListItem::Skill { name, .. } => {
-                    if !app.library[&crate::library::Kind::Skill][&name].editable {
-                        return;
-                    }
-                    let enabled = app.state.effective_enabled.contains(&name);
-                    let intent = if enabled {
-                        MutationIntent::DisableSkills(vec![name])
-                    } else {
-                        MutationIntent::EnableSkills(vec![name])
-                    };
-                    app.begin_mutation(intent);
-                }
-                ListItem::McpPreset { id } => {
-                    use crate::mcp::commands::SelectionChange;
-                    if let Some(registry_path) = &app.registry_path {
-                        let change = if app.manifest.mcp.presets.enabled.contains(&id) {
-                            SelectionChange::DisablePreset(id)
-                        } else {
-                            SelectionChange::EnablePreset(id)
-                        };
-                        app.begin_mutation(MutationIntent::McpSelection {
-                            change,
-                            registry_path: registry_path.clone(),
-                        });
-                    }
-                }
-                ListItem::McpServer { id, .. } => {
-                    use crate::mcp::commands::SelectionChange;
-                    if let Some(registry_path) = &app.registry_path {
-                        let change = if app.mcp_selection().enabled_servers.contains(&id) {
-                            SelectionChange::DisableServer(id)
-                        } else {
-                            SelectionChange::EnableServer(id)
-                        };
-                        app.begin_mutation(MutationIntent::McpSelection {
-                            change,
-                            registry_path: registry_path.clone(),
-                        });
-                    }
-                }
+            if let Some(row) = app.library.get(&kind).and_then(|items| items.get(&id))
+                && row.editable
+            {
+                app.apply_item(kind, id, Some(!row.draft.enabled));
             }
         }
     }

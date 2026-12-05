@@ -245,11 +245,21 @@ impl Snapshot {
     }
 
     pub fn plan(&self, path: &Path, manifest: &Manifest, catalog: &Catalog) -> Plan {
-        plan_from(
+        self.plan_scoped(path, manifest, catalog, None)
+    }
+
+    pub(crate) fn plan_scoped(
+        &self,
+        path: &Path,
+        manifest: &Manifest,
+        catalog: &Catalog,
+        servers: Option<&BTreeSet<String>>,
+    ) -> Plan {
+        plan_scoped_from(
             path,
             &self.registry,
             Ok(self.state.clone()),
-            manifest,
+            (manifest, servers),
             catalog,
             Capabilities::for_target,
             |target| {
@@ -274,6 +284,27 @@ fn plan_from(
     capabilities: impl Fn(Target) -> Capabilities,
     read: impl Fn(Target) -> Result<Option<Vec<u8>>, AppError>,
 ) -> Plan {
+    plan_scoped_from(
+        registry_path,
+        load,
+        state,
+        (manifest, None),
+        catalog,
+        capabilities,
+        read,
+    )
+}
+
+fn plan_scoped_from(
+    registry_path: &Path,
+    load: &registry::RegistryLoad,
+    state: Result<(State, Option<Fingerprint>), AppError>,
+    scope: (&Manifest, Option<&BTreeSet<String>>),
+    catalog: &Catalog,
+    capabilities: impl Fn(Target) -> Capabilities,
+    read: impl Fn(Target) -> Result<Option<Vec<u8>>, AppError>,
+) -> Plan {
+    let (manifest, scope) = scope;
     let supported = Target::ALL
         .iter()
         .map(|target| target.agent_key().to_owned())
@@ -294,7 +325,8 @@ fn plan_from(
         }
     };
     plan.state_snapshot = snapshot;
-    let needs_registry = !manifest.mcp.presets.enabled.is_empty()
+    let needs_registry = scope.is_some()
+        || !manifest.mcp.presets.enabled.is_empty()
         || manifest
             .mcp
             .servers
@@ -345,13 +377,28 @@ fn plan_from(
     let known_selected: BTreeSet<_> = selection
         .enabled_servers
         .intersection(&server_ids)
+        .filter(|id| scope.is_none_or(|scope| scope.contains(*id)))
         .cloned()
         .collect();
     for target in Target::ALL {
         let wants = plan.eligible_targets.contains(&target);
         let pending = state.pending.get(&target);
-        let owned = state.owned.get(&target).cloned().unwrap_or_default();
-        if owned.is_empty() && pending.is_none() && (!wants || known_selected.is_empty()) {
+        let mut owned = state.owned.get(&target).cloned().unwrap_or_default();
+        if let Some(scope) = scope {
+            owned.retain(|id, _| scope.contains(id));
+            let pending_here =
+                pending.is_some_and(|p| p.entries.keys().any(|id| scope.contains(id)));
+            if owned.is_empty() && !pending_here && (!wants || known_selected.is_empty()) {
+                continue;
+            }
+            if pending.is_some_and(|p| p.entries.keys().any(|id| !scope.contains(id))) {
+                plan.blockers.push(format!(
+                    "Pending MCP work for another server in '{}'. Run agent-env sync --mcp to recover it.",
+                    target.relative_path()
+                ));
+                continue;
+            }
+        } else if owned.is_empty() && pending.is_none() && (!wants || known_selected.is_empty()) {
             continue;
         }
         let inputs = FileInputs {

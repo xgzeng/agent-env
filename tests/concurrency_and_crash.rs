@@ -1374,3 +1374,88 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
         }
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn scoped_mcp_sync_preserves_other_native_entries_and_unrelated_drift() {
+    use agent_env::engine::exec::commit_mutation;
+    use agent_env::library::Kind;
+    use agent_env::mcp::adapters::NativeConfig;
+    use agent_env::mcp::paths::Target;
+
+    let ws = common::TestWorkspace::new();
+    let catalog = Catalog {
+        agents: ws
+            .default_agents()
+            .into_iter()
+            .filter(|a| a.key == "codex")
+            .collect(),
+        ..Default::default()
+    };
+    let registry = ws.home.join("mcp.toml");
+    fs::write(
+        &registry,
+        r#"
+version = 1
+[servers.first.connection]
+transport = "stdio"
+command = "fixture-first"
+[servers.second.connection]
+transport = "stdio"
+command = "fixture-second"
+"#,
+    )
+    .unwrap();
+    let mut manifest = Manifest::default();
+    manifest.mcp.servers.enabled = vec!["first".into(), "second".into()];
+    manifest.save(&ws.project, &[]).unwrap();
+    let manifest_path = Manifest::path_in(&ws.project);
+    let original_manifest = fs::read(&manifest_path).unwrap();
+    let native = ws.project.join(Target::Codex.relative_path());
+    fs::create_dir_all(native.parent().unwrap()).unwrap();
+    // The second selected server conflicts with a manual native entry.
+    fs::write(&native, "[mcp_servers.second]\ncommand = 'unmanaged'\n").unwrap();
+    let read_entries = || {
+        NativeConfig::parse(Target::Codex, Some(&fs::read(&native).unwrap()))
+            .unwrap()
+            .entries()
+            .unwrap()
+    };
+    let second = read_entries()["second"].clone();
+
+    let make_plan = |enabled| {
+        plan_mutation_with_protected(
+            &ws.project,
+            &catalog,
+            &MutationIntent::library_item(
+                Kind::McpServer,
+                "first".into(),
+                enabled,
+                Some(&registry),
+            ),
+            &[],
+        )
+        .unwrap()
+    };
+    let plan = make_plan(None);
+    assert!(plan.hard_blockers.is_empty(), "{:?}", plan.hard_blockers);
+    assert!(matches!(
+        commit_mutation(&ws.project, &catalog, &plan, None, false).unwrap(),
+        CommitOutcome::Applied(_)
+    ));
+    assert_eq!(fs::read(&manifest_path).unwrap(), original_manifest);
+    assert!(read_entries().contains_key("first"));
+    assert_eq!(read_entries()["second"], second);
+
+    let plan = make_plan(Some(false));
+    assert!(matches!(
+        commit_mutation(&ws.project, &catalog, &plan, None, false).unwrap(),
+        CommitOutcome::Applied(_)
+    ));
+    assert!(!read_entries().contains_key("first"));
+    assert_eq!(read_entries()["second"], second);
+    assert_eq!(
+        Manifest::load(&ws.project).unwrap().mcp.servers.enabled,
+        ["second"]
+    );
+}

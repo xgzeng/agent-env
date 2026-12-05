@@ -112,6 +112,11 @@ pub struct Row {
 }
 
 impl Row {
+    /// Whether this item can reconcile its saved deployment on demand.
+    pub fn can_sync(&self) -> bool {
+        self.editable && self.defined && (self.saved.enabled || self.repair)
+    }
+
     pub fn status(&self, kind: Kind, rows: &Rows) -> String {
         if self.pending {
             return "Pending".into();

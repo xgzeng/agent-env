@@ -1,4 +1,4 @@
-"""Run the disposable GUI/TUI Save and recovery walkthrough (Python 3.11+, macOS)."""
+"""Run the disposable GUI/TUI item reconciliation walkthrough (Python 3.11+, macOS)."""
 import argparse
 import fcntl
 import hashlib
@@ -129,13 +129,10 @@ def run(release):
                 entry.seek(0)
                 entry.truncate()
                 entry.write('import {test} from "nsh/test";\n'
-                            'import {checkProject, checkRelaunchAndSync} from "./tests/library";\n')
+                            'import {checkProject} from "./tests/library";\n')
                 repo_arg = json.dumps(str(repo))
                 other_arg = json.dumps(str(other)) if other else "undefined"
-                if phase == 11:
-                    entry.write(f'test("Relaunch and repair", async () => checkRelaunchAndSync({repo_arg}, {other_arg}));')
-                else:
-                    entry.write(f'test("Library phase {phase}", async () => checkProject({repo_arg}, {phase}, {other_arg}));')
+                entry.write(f'test("Library phase {phase}", async () => checkProject({repo_arg}, {phase}, {other_arg}));')
                 entry.flush()
                 subprocess.run([nsh, "test", *profile_flags, Path(entry.name).name], cwd=DESKTOP, env=env, check=True)
             for phase, indexes in enumerate(operations, 1):
@@ -143,7 +140,7 @@ def run(release):
                 keys = "".join(toggle(i) for i in indexes)
                 if phase == 4:
                     keys += "\tg j \t"  # gitignore, then first agent in Settings
-                terminal(tui,env,binary,keys+"s")
+                terminal(tui,env,binary,keys)
                 assert snapshot(gui,phase,source) == snapshot(tui,phase,source)
             gui_phase(tui,5)
             terminal(gui,env,binary,"")
@@ -165,18 +162,21 @@ def run(release):
             gui_phase(gui, 8, tui)
             assert deployed.read_bytes() == (source / "keep/SKILL.md").read_bytes()
             assert source_hashes(source,registry) == before
-            gui_phase(gui, 9, tui)
-            assert (gui / ".agent-env.toml").read_bytes() == saved_manifest
-            gui_phase(gui, 10, tui)
-            assert tomllib.loads((gui / ".agent-env.toml").read_text())["gitignore"]
             link = gui / ".cursor/skills/keep"
+            other_link = gui / ".cursor/skills/lookup"
             link.unlink()
+            other_link.unlink()
             manifests = {repo: (repo / ".agent-env.toml").read_bytes() for repo in (gui, tui)}
             gui_phase(gui, 11, tui)
             assert (link / "SKILL.md").read_bytes() == (source / "keep/SKILL.md").read_bytes()
+            assert not other_link.exists()
+            tui_link = tui / ".cursor/skills/keep"
+            tui_link.unlink()
+            terminal(tui, env, binary, "gjS")
+            assert (tui_link / "SKILL.md").read_bytes() == (source / "keep/SKILL.md").read_bytes()
             assert all((repo / ".agent-env.toml").read_bytes() == saved for repo, saved in manifests.items())
             assert source_hashes(source, registry) == before
-    print("Four paired saves, cross-frontend reopen, targeted update, Save navigation, relaunch, and Sync repair checks passed.")
+    print("Immediate GUI/TUI edits, relaunch, targeted Sync, and overwrite confirmation passed.")
 
 
 if __name__ == "__main__":

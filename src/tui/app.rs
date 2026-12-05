@@ -135,32 +135,13 @@ pub enum ModalState {
         error: String,
     },
     Help,
-    QuitUnsaved {
-        selected: QuitChoice,
-    },
 }
 
-/// The action highlighted in the unsaved-changes dialog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QuitChoice {
-    Save,
-    Discard,
-}
-
-impl QuitChoice {
-    pub(super) fn other(self) -> Self {
-        match self {
-            Self::Save => Self::Discard,
-            Self::Discard => Self::Save,
-        }
-    }
-}
-
-/// What to do after the draft has been saved successfully.
+/// Whether to keep draft edits if execution is interrupted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterSave {
     KeepEditing,
-    Quit,
+    Immediate,
 }
 
 pub struct AppState {
@@ -828,6 +809,60 @@ impl AppState {
             .is_some_and(|r| r.repair)
     }
 
+    /// Applies one UI operation or opens a confirmation for its exact preflight.
+    pub(super) fn apply_change(&mut self, intent: MutationIntent) {
+        if self.reload_required {
+            self.toast = Some("Refresh the project before editing.".into());
+            return;
+        }
+        match self
+            .snapshot
+            .draft(&self.catalog, &[intent], &self.protected_paths)
+        {
+            Ok(plan) => {
+                self.execute_commit(&plan, None, &mut FaultHook::None, AfterSave::Immediate)
+            }
+            Err(error) => self.toast = Some(format!("Could not apply the change: {error}")),
+        }
+    }
+
+    pub(super) fn apply_item(&mut self, kind: Kind, id: String, enabled: Option<bool>) {
+        self.apply_change(MutationIntent::library_item(
+            kind,
+            id,
+            enabled,
+            self.registry_path.as_deref(),
+        ));
+    }
+
+    pub(super) fn sync_selected(&mut self) {
+        if self.tab != MainTab::Catalog {
+            return;
+        }
+        let (kind, id) = match self.selected_item() {
+            Some(ListItem::Preset { name, .. }) => (Kind::SkillPreset, name),
+            Some(ListItem::Skill { name, .. }) => (Kind::Skill, name),
+            Some(ListItem::McpPreset { id }) => (Kind::McpPreset, id),
+            Some(ListItem::McpServer { id, .. }) => (Kind::McpServer, id),
+            _ => return,
+        };
+        if self
+            .library
+            .get(&kind)
+            .and_then(|items| items.get(id))
+            .is_some_and(crate::library::Row::can_sync)
+        {
+            let id = id.clone();
+            if let Err(error) = self.refresh_local() {
+                self.toast = Some(format!("Could not refresh the item: {error}"));
+                return;
+            }
+            self.apply_item(kind, id, None);
+        } else {
+            self.toast = Some("The selected item has no deployment to sync.".into());
+        }
+    }
+
     /// Previews an action in memory until the user saves the draft.
     pub fn begin_mutation(&mut self, intent: MutationIntent) {
         if self.reload_required {
@@ -845,25 +880,14 @@ impl AppState {
         }
     }
 
-    /// Quits immediately when clean or prompts before discarding a draft.
+    /// Closes the terminal interface.
     pub fn request_quit(&mut self) {
-        if self.has_pending_changes() {
-            self.modal = ModalState::QuitUnsaved {
-                selected: QuitChoice::Save,
-            };
-        } else {
-            self.should_quit = true;
-        }
+        self.should_quit = true;
     }
 
     /// Preflights the complete draft and saves it as a single transaction.
     pub fn save_pending(&mut self) {
         self.save_draft(AfterSave::KeepEditing, &mut FaultHook::None);
-    }
-
-    pub(super) fn save_pending_and_quit(&mut self) {
-        self.modal = ModalState::None;
-        self.save_draft(AfterSave::Quit, &mut FaultHook::None);
     }
 
     pub(super) fn save_draft(&mut self, after_save: AfterSave, hook: &mut FaultHook) {
@@ -975,10 +999,6 @@ impl AppState {
                 self.pending.clear();
                 self.staged_plan = None;
                 self.reload_required = true;
-                if after_save == AfterSave::Quit {
-                    self.should_quit = true;
-                    return;
-                }
                 let reload = self.reload_inputs();
                 if let Err(e) = reload {
                     self.toast = Some(format!("Applied. Refresh the project to continue: {e}"));
@@ -1038,7 +1058,7 @@ impl AppState {
                     if new_blockers.is_empty() {
                         self.modal = ModalState::None;
                         self.toast = Some(
-                            "Project changed on disk. Check the refreshed state and save again."
+                            "Project changed on disk. Check the refreshed state and retry the action."
                                 .into(),
                         );
                         return;
@@ -1071,7 +1091,9 @@ impl AppState {
                 pending,
                 error,
             }) => {
-                summary.retain_pending(&mut self.pending);
+                if after_save != AfterSave::Immediate {
+                    summary.retain_pending(&mut self.pending);
+                }
                 self.staged_plan = None;
                 if let Err(reason) = self.reload_inputs() {
                     self.reload_required = true;

@@ -5,6 +5,10 @@ use agent_env::library::{Kind, Row, Rows, StatusFilter};
 use nsh_base::{SelectEntry, SelectItem, button, checkbox, input, select, theme};
 use nsh_core::prelude::*;
 
+use super::ui::{
+    LIBRARY_SURFACE, PENDING_FOREGROUND, PENDING_SURFACE, PRESET_SURFACE, PRESSABLE,
+    WORKSPACE_BORDER, WORKSPACE_SURFACE, library_mark, selection_mark,
+};
 use super::{Project, Ui};
 
 const KINDS: [Kind; 4] = [
@@ -117,12 +121,14 @@ fn filter(
         })
         .trigger(
             view()
-                .px_2()
-                .py_2()
+                .px_3()
+                .h_9()
+                .justify_center()
                 .rounded_md()
                 .border_1()
-                .border_color(|| theme().input)
-                .child(text(move || format!("{label} · {} ▾", current()))),
+                .border_color(WORKSPACE_BORDER)
+                .bg(WORKSPACE_SURFACE)
+                .child(text(move || format!("{label} · {} ▾", current())).text_sm()),
         )
         .popup_style(|s| s.p_1().rounded_md().bg(|| theme().popover).shadow_md())
         .render_item(|entry: &SelectEntry| view().px_2().py_1().child(text(entry.title.clone())))
@@ -143,7 +149,8 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                 .px_2()
                 .rounded_md()
                 .border_1()
-                .border_color(|| theme().input)
+                .border_color(WORKSPACE_BORDER)
+                .bg(WORKSPACE_SURFACE)
                 .label("Search Library")
                 .test_id("library-search")
                 .placeholder("Search…")
@@ -174,18 +181,29 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
     let ui = ui.clone();
     view()
         .gap_2()
+        .p_3()
+        .rounded_lg()
+        .border_1()
+        .border_color(WORKSPACE_BORDER)
+        .bg(LIBRARY_SURFACE)
+        .child(text("Library").text_xl().font_weight(FontWeight::SEMIBOLD))
         .child(toolbar)
         .child(
             view()
                 .flex_row()
+                .items_center()
+                .border_b_1()
+                .border_color(WORKSPACE_BORDER)
                 .px_2()
-                .child(text("Use").w(px(46.)))
-                .child(text("Item").flex_1())
-                .child(text("Status").w(px(130.))),
+                .py_1()
+                .text_color(|| theme().muted_foreground)
+                .child(text("Use").text_sm().w(px(36.)).text_center())
+                .child(text("Item").text_sm().pl_8().flex_1())
+                .child(text("Status").text_sm().w(px(188.))),
         )
         .child(dynamic(move || {
             let state = browse.get();
-            let mut list = view();
+            let mut list = view().gap_1();
             let visible = state.visible(&rows);
             if visible.is_empty() {
                 return list.child(text("No matching Library items.").p_2());
@@ -194,13 +212,23 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                 let row = &rows[&kind][id];
                 let prefix = format!("{kind:?}/{}/{id}", parent.map(String::as_str).unwrap_or(""));
                 let label = format!("{} · {}", row.label, kind.label());
+                let pending = row.pending;
+                let preset = kind.member_kind().is_some();
                 let mut line = view()
                     .key(prefix.clone())
                     .test_id(&prefix)
                     .flex_row()
                     .items_center()
                     .px_2()
-                    .min_h(px(34.));
+                    .min_h(px(32.))
+                    .rounded_md()
+                    .bg(if pending {
+                        PENDING_SURFACE
+                    } else if preset {
+                        PRESET_SURFACE
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    });
                 if row.editable {
                     let ui = ui.clone();
                     let id = id.clone();
@@ -209,31 +237,34 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                         .map_or_else(|| format!("Use {label}"), |p| format!("Use {label} in {p}"));
                     line = line.child(
                         checkbox()
-                            .w(px(46.))
+                            .app_class(PRESSABLE)
+                            .w(px(36.))
+                            .h_7()
+                            .items_center()
+                            .justify_center()
+                            .rounded_sm()
                             .test_id(&format!("{prefix}/use"))
                             .checked(checked)
                             .accessibility_label(control_label)
-                            .focus_visible(|s| s.outline(px(2.)).outline_color(|| theme().ring))
                             .on_change(move |value: &bool| {
-                                ui.edit(|w| {
-                                    if let Some(p) = &mut w.project {
-                                        w.message = p
-                                            .select_item(kind, &id, *value)
-                                            .err()
-                                            .unwrap_or_default();
-                                    }
-                                })
+                                ui.apply_item(kind, id.clone(), Some(*value));
                             })
-                            .child(text(if checked { "☑" } else { "☐" })),
+                            .child(selection_mark(checked)),
                     );
                 } else {
-                    line = line.child(text("—").w(px(46.)));
+                    line = line.child(text("—").w(px(36.)).text_center());
                 }
                 if kind.member_kind().is_some() && !row.members.is_empty() {
                     let key = (kind, id.clone());
                     let folded = state.collapsed(kind, id);
                     line = line.child(
                         button()
+                            .app_class(PRESSABLE)
+                            .w_7()
+                            .h_7()
+                            .rounded_sm()
+                            .items_center()
+                            .justify_center()
                             .expanded(!folded)
                             .test_id(&format!("{prefix}/expand"))
                             .accessibility_label(format!(
@@ -245,18 +276,43 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                                     b.toggle_group(&key);
                                 })
                             })
-                            .child(text(if folded { "▸" } else { "▾" }).px_2()),
+                            .child(text(if folded { "▸" } else { "▾" })),
                     );
+                } else {
+                    line = line.child(view().w(if parent.is_some() { px(48.) } else { px(28.) }));
                 }
-                let indent = if parent.is_some() { 38. } else { 0. };
+                let status = row.status(kind, &rows);
+                let attention = pending || row.repair || status == "Conflict";
+                let conflict = status == "Conflict";
                 let inspect = ui.clone();
                 let item_id = id.clone();
+                let sync_ui = ui.clone();
+                let sync_id = id.clone();
+                let mut sync = view().w(px(58.)).items_center();
+                if row.can_sync() {
+                    sync = sync.child(
+                        button()
+                            .app_class(PRESSABLE)
+                            .rounded_sm()
+                            .px_2()
+                            .py_1()
+                            .test_id(&format!("{prefix}/sync"))
+                            .accessibility_label(format!("Sync {label}"))
+                            .on_press(move || sync_ui.apply_item(kind, sync_id.clone(), None))
+                            .child(text("Sync").text_sm()),
+                    );
+                }
                 list = list.child(
                     line.child(
                         button()
+                            .app_class(PRESSABLE)
                             .flex_1()
-                            .pl(px(indent))
-                            .items_start()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .rounded_sm()
+                            .px_1()
+                            .py_1()
                             .test_id(&format!("{prefix}/details"))
                             .accessibility_label(format!("Details for {label}"))
                             .on_press(move || {
@@ -264,14 +320,42 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                                     w.detail = Some(super::Detail::Item(kind, item_id.clone()))
                                 })
                             })
-                            .child(text(label)),
+                            .child(library_mark(kind))
+                            .child(text(row.label.clone()).truncate().font_weight(if preset {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            }))
+                            .child(
+                                text(kind.label())
+                                    .text_sm()
+                                    .text_color(|| theme().muted_foreground)
+                                    .truncate(),
+                            ),
                     )
                     .child(
-                        text(row.status(kind, &rows))
+                        text(status)
                             .test_id(&format!("{prefix}/status"))
                             .w(px(130.))
-                            .text_color(|| theme().muted_foreground),
-                    ),
+                            .text_sm()
+                            .font_weight(if attention {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(move || {
+                                if conflict {
+                                    theme().destructive
+                                } else if pending {
+                                    PENDING_FOREGROUND
+                                } else if attention {
+                                    theme().foreground
+                                } else {
+                                    theme().muted_foreground
+                                }
+                            }),
+                    )
+                    .child(sync),
                 );
             }
             list

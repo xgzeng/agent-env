@@ -137,9 +137,7 @@ mod tests {
     use crate::engine::exec::FaultHook;
     use crate::skills_manager::{AgentInfo, Catalog, PresetInfo, SkillInfo};
 
-    use super::app::{
-        AfterSave, AppState, ListItem, MainTab, ModalState, QuitChoice, StatusFilter, ViewMode,
-    };
+    use super::app::{AfterSave, AppState, ListItem, MainTab, ModalState, StatusFilter, ViewMode};
     use super::events::{handle_key_event, handle_mouse_event};
     use super::ui::{MouseTargets, draw_with_mouse_targets, render_to_test_buffer};
     use super::{TERMINAL_ACTIVE, restore_terminal_state};
@@ -165,8 +163,14 @@ mod tests {
                 })
             })
             .expect("preset row should be visible");
-        let (through_status, _) = row.split_once('—').expect("preset has a Global column");
-        assert!(through_status.trim_end().ends_with(count), "got: {row}");
+        let (_, after_selection) = row
+            .split_once(['●', '○'])
+            .expect("preset has a selection indicator");
+        assert_eq!(
+            after_selection.split_whitespace().next(),
+            Some(count),
+            "got: {row}"
+        );
     }
 
     #[test]
@@ -623,6 +627,9 @@ command = "{command}"
         fs::write(&native, valid).unwrap();
         app.cancel_modal();
 
+        app.save_pending();
+        app.confirm_modal();
+
         app.selected_idx = app
             .filtered_items
             .iter()
@@ -674,7 +681,7 @@ command = "{command}"
     }
 
     #[test]
-    fn settings_stages_gitignore_management_and_preserves_user_rules() {
+    fn settings_applies_gitignore_management_and_preserves_user_rules() {
         let project = TempDir::new().unwrap();
         let root = project.path();
         let gitignore = root.join(".gitignore");
@@ -690,25 +697,11 @@ command = "{command}"
         handle_key_event(&mut app, key(KeyCode::Char('i')));
         assert!(!app.has_pending_changes());
         handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        assert!(app.has_pending_changes());
-        assert!(!app.manifest.gitignore);
-        assert!(!Manifest::path_in(root).exists());
-        assert_eq!(fs::read_to_string(&gitignore).unwrap(), initial);
-
-        handle_key_event(&mut app, key(KeyCode::Char('d')));
-        assert!(app.has_pending_changes());
-        assert!(!app.manifest.gitignore);
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        assert!(app.manifest.gitignore);
-        assert_eq!(fs::read_to_string(&gitignore).unwrap(), initial);
-
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        handle_key_event(&mut app, key(KeyCode::Char('s')));
+        assert!(!app.has_pending_changes());
         assert!(!Manifest::load(root).unwrap().gitignore);
         assert_eq!(fs::read_to_string(&gitignore).unwrap(), "target/\n");
 
         handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        handle_key_event(&mut app, key(KeyCode::Char('s')));
         assert!(Manifest::load(root).unwrap().gitignore);
         let saved = fs::read_to_string(&gitignore).unwrap();
         assert!(saved.starts_with("target/\n"));
@@ -990,29 +983,17 @@ command = "{command}"
         assert_eq!(app.view_mode, ViewMode::List);
         assert_eq!(app.preview_scroll, 0);
 
-        // Enable skill-000, modify it, trigger UpdateSkills -> Confirm modal -> disk edit -> revised modal!
-        app.begin_mutation(MutationIntent::EnableSkills(vec!["skill-000".into()]));
-        handle_key_event(&mut app, key(KeyCode::Char('s')));
+        app.apply_item(crate::library::Kind::Skill, "skill-000".into(), Some(true));
         assert!(app.state.effective_enabled.contains("skill-000"));
-
         let local_md = proj.join(".agents/skills/skill-000/SKILL.md");
         fs::write(&local_md, "# Modified v1\n").unwrap();
         app.refresh_local().unwrap();
-
-        app.begin_mutation(MutationIntent::UpdateSkills(vec!["skill-000".into()]));
-        assert!(matches!(app.modal, ModalState::None));
-        assert_eq!(fs::read_to_string(&local_md).unwrap(), "# Modified v1\n");
-        handle_key_event(&mut app, key(KeyCode::Char('q')));
-        handle_key_event(&mut app, key(KeyCode::Char('s')));
+        app.apply_item(crate::library::Kind::Skill, "skill-000".into(), None);
         assert!(matches!(
             app.modal,
-            ModalState::Confirm {
-                revised: false,
-                after_save: AfterSave::Quit,
-                ..
-            }
+            ModalState::Confirm { revised: false, .. }
         ));
-        assert!(!app.should_quit);
+        assert_eq!(fs::read_to_string(&local_md).unwrap(), "# Modified v1\n");
 
         let local_md_clone = local_md.clone();
         let mut hook = FaultHook::BeforeLockRePreflight(Some(Box::new(move || {
@@ -1024,26 +1005,22 @@ command = "{command}"
             app.modal,
             ModalState::Confirm {
                 revised: true,
-                after_save: AfterSave::Quit,
+                after_save: AfterSave::Immediate,
                 ..
             }
         ));
         assert!(!app.should_quit);
 
-        // Cancel leaves local edit intact
         handle_key_event(&mut app, key(KeyCode::Esc));
         assert!(matches!(app.modal, ModalState::None));
-        assert!(app.has_pending_changes());
-        assert!(!app.should_quit);
+        assert!(!app.has_pending_changes());
         assert_eq!(
             fs::read_to_string(&local_md).unwrap(),
             "# Modified v2 during dialog\n"
         );
 
-        handle_key_event(&mut app, key(KeyCode::Char('q')));
-        handle_key_event(&mut app, key(KeyCode::Char('s')));
+        app.apply_item(crate::library::Kind::Skill, "skill-000".into(), None);
         handle_key_event(&mut app, key(KeyCode::Char('y')));
-        assert!(app.should_quit);
         assert!(!app.has_pending_changes());
         assert_eq!(
             fs::read(&local_md).unwrap(),
@@ -1052,209 +1029,53 @@ command = "{command}"
     }
 
     #[test]
-    fn tui_saves_the_final_draft_only_on_explicit_save() {
+    fn tui_applies_item_and_agent_toggles_before_quitting() {
         let tmp = TempDir::new().unwrap();
         let proj = tmp.path().join("proj");
-        fs::create_dir_all(&proj).unwrap();
+        fs::create_dir(&proj).unwrap();
         let catalog = build_large_catalog(&tmp.path().join("lib"), 2, 12);
         let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
 
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        assert!(app.has_pending_changes());
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        assert!(!app.has_pending_changes());
-
         handle_key_event(&mut app, key(KeyCode::Char(' '))); // enable Core
+        assert_eq!(Manifest::load(&proj).unwrap().presets.enabled, ["Core"]);
         handle_key_event(&mut app, key(KeyCode::Char('j')));
         handle_key_event(&mut app, key(KeyCode::Char(' '))); // exclude skill-000
+        assert_eq!(
+            Manifest::load(&proj).unwrap().skills.disabled,
+            ["skill-000"]
+        );
         handle_key_event(&mut app, key(KeyCode::Tab));
         handle_key_event(&mut app, key(KeyCode::Down));
         handle_key_event(&mut app, key(KeyCode::Char(' '))); // disable agent_0
-        handle_key_event(&mut app, key(KeyCode::Char('S')));
-        handle_key_event(&mut app, key(KeyCode::Char('R')));
-        assert!(app.manifest.presets.enabled.iter().any(|p| p == "Core"));
-        assert!(!app.state.effective_enabled.contains("skill-000"));
-        assert!(app.state.agents[0].project_disabled);
-        assert_eq!(fs::read_dir(&proj).unwrap().count(), 0);
-
-        handle_key_event(&mut app, key(KeyCode::Char('q')));
-        assert!(matches!(app.modal, ModalState::QuitUnsaved { .. }));
-        assert!(!app.should_quit);
-        handle_key_event(&mut app, key(KeyCode::Esc));
-        assert!(app.has_pending_changes());
-        handle_key_event(&mut app, key(KeyCode::Enter)); // save also works in preview
-        assert_eq!(app.view_mode, ViewMode::Preview);
-        handle_key_event(
-            &mut app,
-            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
-        );
-
-        assert!(!app.has_pending_changes(), "{:?}", app.toast);
-        let saved = Manifest::load(&proj).unwrap();
-        assert_eq!(saved.presets.enabled, ["Core"]);
-        assert_eq!(saved.skills.disabled, ["skill-000"]);
-        assert_eq!(saved.agents.disabled, ["agent_0"]);
+        assert_eq!(Manifest::load(&proj).unwrap().agents.disabled, ["agent_0"]);
         assert!(proj.join(".agent1/skills/skill-001").is_symlink());
         assert!(!proj.join(".agent0/skills/skill-001").is_symlink());
         assert!(!proj.join(".agents/skills/skill-000").exists());
-
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        assert!(app.has_pending_changes());
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
         assert!(!app.has_pending_changes());
-        assert!(app.state.agents[0].project_disabled);
-        assert_eq!(Manifest::load(&proj).unwrap(), saved);
-
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
         handle_key_event(&mut app, key(KeyCode::Char('q')));
-        handle_key_event(&mut app, key(KeyCode::Enter));
         assert!(app.should_quit);
-        assert!(!app.has_pending_changes());
-        assert!(Manifest::load(&proj).unwrap().agents.disabled.is_empty());
-        assert!(proj.join(".agent0/skills/skill-001").is_symlink());
     }
 
     #[test]
-    fn quit_dialog_fits_its_content_and_wraps_on_a_small_terminal() {
-        let tmp = TempDir::new().unwrap();
-        let catalog = build_large_catalog(&tmp.path().join("lib"), 2, 12);
-        let mut app = AppState::new_with_protected(tmp.path(), catalog, None, vec![]).unwrap();
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        handle_key_event(&mut app, key(KeyCode::Char('q')));
-        assert!(matches!(
-            app.modal,
-            ModalState::QuitUnsaved {
-                selected: QuitChoice::Save
-            }
-        ));
-
-        let wide = render_to_test_buffer(&app, 100, 30);
-        let top = (0..wide.area.height)
-            .find(|&y| wide[(25, y)].symbol() == "┌")
-            .expect("compact dialog frame should be centered");
-        assert!(top.abs_diff(11) <= 1);
-        assert_eq!(wide[(25, top + 6)].symbol(), "└");
-        let button_y = top + 4;
-        let buttons: String = (26..74).map(|x| wide[(x, button_y)].symbol()).collect();
-        assert_eq!(
-            buttons.split_whitespace().collect::<Vec<_>>().join(" "),
-            "Save & quit Discard & quit"
-        );
-        let save_key_x = 26 + buttons.find('S').unwrap() as u16;
-        let discard_key_x = 26 + buttons.find('D').unwrap() as u16;
-        for x in [save_key_x, discard_key_x] {
-            assert!(
-                wide[(x, button_y)]
-                    .modifier
-                    .contains(ratatui::style::Modifier::UNDERLINED)
-            );
-            assert!(
-                !wide[(x + 1, button_y)]
-                    .modifier
-                    .contains(ratatui::style::Modifier::UNDERLINED)
-            );
-        }
-
-        for (width, height) in [(24, 6), (24, 5), (20, 8)] {
-            let small = render_to_test_buffer(&app, width, height);
-            let mut visible = String::new();
-            for row in small.content().chunks(usize::from(width)) {
-                visible.extend(
-                    row.iter()
-                        .map(|cell| cell.symbol())
-                        .filter(|symbol| !matches!(*symbol, "┌" | "┐" | "└" | "┘" | "─" | "│")),
-                );
-                visible.push('\n');
-            }
-            let text = visible.split_whitespace().collect::<Vec<_>>().join(" ");
-            assert!(text.contains("Quit with unsaved changes?"), "{text}");
-            assert!(text.contains("Save Discard"), "{text}");
-            assert!(!text.contains("Keep editing"), "{text}");
-        }
-
-        handle_key_event(&mut app, key(KeyCode::Right));
-        assert!(matches!(
-            app.modal,
-            ModalState::QuitUnsaved {
-                selected: QuitChoice::Discard
-            }
-        ));
-        let highlighted = render_to_test_buffer(&app, 100, 30);
-        let has_highlight = |x| {
-            highlighted[(x, button_y)]
-                .modifier
-                .contains(ratatui::style::Modifier::REVERSED)
-        };
-        assert!(!has_highlight(save_key_x));
-        assert!(has_highlight(discard_key_x));
-        handle_key_event(&mut app, key(KeyCode::Esc));
-        assert!(matches!(app.modal, ModalState::None));
-        assert!(app.has_pending_changes() && !app.should_quit);
-
-        handle_key_event(&mut app, key(KeyCode::Char('q')));
-        handle_key_event(&mut app, key(KeyCode::Char('q')));
-        assert!(!app.should_quit);
-        handle_key_event(&mut app, key(KeyCode::Char('D')));
-        assert!(app.should_quit);
-        assert!(!Manifest::path_in(tmp.path()).exists());
-    }
-
-    #[test]
-    fn staged_skill_changes_show_pending_until_they_are_saved() {
+    fn sync_key_repairs_only_the_selected_skill() {
         let tmp = TempDir::new().unwrap();
         let proj = tmp.path().join("proj");
-        fs::create_dir_all(&proj).unwrap();
+        fs::create_dir(&proj).unwrap();
         let catalog = build_large_catalog(&tmp.path().join("lib"), 2, 12);
         let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
-        let rendered = |app: &AppState| -> String {
-            render_to_test_buffer(app, 120, 30)
-                .content()
-                .iter()
-                .map(|cell| cell.symbol())
-                .collect()
-        };
 
-        handle_key_event(&mut app, key(KeyCode::Char('j'))); // skill-000
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        handle_key_event(&mut app, key(KeyCode::Char('s')));
-        assert!(rendered(&app).contains("Enabled (In Sync)"));
-
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        assert!(rendered(&app).contains("Pending disable"));
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        assert!(rendered(&app).contains("Enabled (In Sync)"));
-        assert!(!app.has_pending_changes());
-
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        handle_key_event(&mut app, key(KeyCode::Char('s')));
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        let list = rendered(&app);
-        assert!(list.contains("Pending enable"));
-        assert!(!list.contains("NeedRepair"));
-        assert!(!app.skill_is_drifted("skill-000"));
-        assert!(!proj.join(".agents/skills/skill-000").exists());
-
-        handle_key_event(&mut app, key(KeyCode::Enter));
-        assert!(rendered(&app).contains("Status: Pending enable"));
-        handle_key_event(&mut app, key(KeyCode::Char('s')));
-        assert!(rendered(&app).contains("Status: Enabled (In Sync)"));
-
-        handle_key_event(&mut app, key(KeyCode::Esc));
-        handle_key_event(&mut app, key(KeyCode::Tab));
-        handle_key_event(&mut app, key(KeyCode::Down));
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        handle_key_event(&mut app, key(KeyCode::Tab));
-        assert!(rendered(&app).contains("Pending link changes"));
-        assert!(!app.skill_is_drifted("skill-000"));
-        handle_key_event(&mut app, key(KeyCode::Tab));
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        handle_key_event(&mut app, key(KeyCode::Tab));
-        assert!(!app.has_pending_changes());
-
-        fs::remove_file(proj.join(".agent1/skills/skill-000")).unwrap();
+        handle_key_event(&mut app, key(KeyCode::Char(' '))); // enable Core
+        let first = proj.join(".agent1/skills/skill-000");
+        let second = proj.join(".agent1/skills/skill-001");
+        fs::remove_file(&first).unwrap();
+        fs::remove_file(&second).unwrap();
         app.refresh_local().unwrap();
-        assert!(rendered(&app).contains("missing link: .agent1/skills/skill-000"));
-        assert!(app.skill_is_drifted("skill-000"));
+        assert!(app.skill_is_drifted("skill-000") && app.skill_is_drifted("skill-001"));
+        handle_key_event(&mut app, key(KeyCode::Char('j')));
+        handle_key_event(&mut app, key(KeyCode::Char('S')));
+        assert!(first.is_symlink());
+        assert!(!second.exists());
+        assert!(app.skill_is_drifted("skill-001"));
     }
 
     #[test]
@@ -1452,7 +1273,7 @@ command = "{command}"
 
         // 4. Enable Core preset -> Preset status shows Enabled, skill-000 shows Enabled (In Sync) + preset + global
         app.begin_mutation(MutationIntent::EnablePresets(vec!["Core".into()]));
-        handle_key_event(&mut app, key(KeyCode::Char('s')));
+        app.save_pending();
         app.selected_idx = 0;
         let row = status_row(&app);
         assert!(row.contains("Preset Core"), "got: {row}");
@@ -1468,6 +1289,30 @@ command = "{command}"
         assert!(row.contains("matches central library"), "got: {row}");
         assert!(row.contains("via preset Core"), "got: {row}");
         assert!(row.contains("also global (agent_0)"), "got: {row}");
+
+        let buffer = render_to_test_buffer(&app, 120, 30);
+        let mut rows = buffer
+            .content()
+            .chunks(usize::from(buffer.area.width))
+            .map(|cells| cells.iter().map(|cell| cell.symbol()).collect::<String>());
+        let header = rows
+            .find(|row| row.contains("Description"))
+            .expect("catalog header should be visible");
+        assert_eq!(
+            header
+                .trim_matches('│')
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+            ["Name", "On", "Status", "Description"],
+        );
+        let skill = rows
+            .find(|row| row.contains("|- skill-000"))
+            .expect("in-sync skill should be visible");
+        let (_, after_selection) = skill.split_once('●').expect("skill should be enabled");
+        assert_eq!(
+            after_selection.trim_end_matches('│').trim(),
+            "Description for skill 0"
+        );
 
         // 5. Modify skill-000 locally -> Enabled (Modified)
         fs::write(proj.join(".agents/skills/skill-000/SKILL.md"), "# Edited\n").unwrap();
@@ -1489,7 +1334,7 @@ command = "{command}"
 
         // 7. Disable skill-002 (override off) -> Disabled (Override) and Preset shows Partial
         app.begin_mutation(MutationIntent::DisableSkills(vec!["skill-002".into()]));
-        handle_key_event(&mut app, key(KeyCode::Char('s')));
+        app.save_pending();
         app.selected_idx = 3; // skill-002
         let row = status_row(&app);
         assert!(row.contains("Disabled (Override)"), "got: {row}");
@@ -1536,7 +1381,7 @@ command = "{command}"
         assert!(status.contains("shared with agent_0_peer"), "got: {status}");
         assert!(status.ends_with("always deployed"), "got: {status}");
         assert_eq!(narrow[(0, bottom)].symbol(), "└");
-        assert_eq!(narrow[(0, bottom + 1)].symbol(), "s");
+        assert_eq!(narrow[(0, bottom + 1)].symbol(), "↑");
 
         let short = render_to_test_buffer(&app, 48, 14);
         let bottom = short.area.height - 3;
@@ -1545,10 +1390,9 @@ command = "{command}"
             .collect();
         assert!(border.contains('…'), "got: {border}");
         assert_eq!(short[(0, bottom - 2)].symbol(), "┌");
-        assert_eq!(short[(0, bottom + 1)].symbol(), "s");
+        assert_eq!(short[(0, bottom + 1)].symbol(), "↑");
 
-        app.begin_mutation(MutationIntent::DisableAgents(vec!["agent_0".into()]));
-        handle_key_event(&mut app, key(KeyCode::Char('s')));
+        app.apply_change(MutationIntent::DisableAgents(vec!["agent_0".into()]));
         let row = status_row(&app);
         assert!(row.contains("Disabled"), "got: {row}");
         assert!(

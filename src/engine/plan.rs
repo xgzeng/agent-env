@@ -16,6 +16,7 @@ use crate::fs_ops::{
 use crate::git::has_managed_gitignore_block;
 use crate::hash::hash_skill_dir;
 use crate::ledger::StateLedger;
+use crate::library::Kind;
 use crate::mcp::{commands, registry};
 use crate::skills_manager::Catalog;
 
@@ -64,6 +65,13 @@ pub enum MutationIntent {
         update: bool,
     },
     UpdateSkills(Vec<String>),
+    /// Reconciles one Library item (or a preset's members), optionally changing its selection.
+    ReconcileItem {
+        kind: Kind,
+        id: String,
+        enabled: Option<bool>,
+        registry_path: Option<PathBuf>,
+    },
     DisableAgents(Vec<String>),
     EnableAgents(Vec<String>),
     ResetAgents,
@@ -91,6 +99,26 @@ pub enum MutationIntent {
         change: crate::mcp::commands::SelectionChange,
         registry_path: PathBuf,
     },
+}
+
+impl MutationIntent {
+    /// Creates an item operation whose native registry is required only for MCP.
+    pub fn library_item(
+        kind: Kind,
+        id: String,
+        enabled: Option<bool>,
+        registry: Option<&Path>,
+    ) -> Self {
+        Self::ReconcileItem {
+            kind,
+            id,
+            enabled,
+            registry_path: match kind {
+                Kind::McpServer | Kind::McpPreset => registry.map(Path::to_owned),
+                _ => None,
+            },
+        }
+    }
 }
 
 /// Concrete per-skill operation to execute in Phase 3c.
@@ -162,7 +190,9 @@ impl PlannedMutation {
             || edits.iter().any(|intent| {
                 matches!(
                     intent,
-                    MutationIntent::Sync { .. } | MutationIntent::UpdateSkills(_)
+                    MutationIntent::Sync { .. }
+                        | MutationIntent::UpdateSkills(_)
+                        | MutationIntent::ReconcileItem { .. }
                 )
             })
     }
@@ -199,7 +229,11 @@ pub fn plan_mutation_with_protected(
     intent: &MutationIntent,
     protected: &[PathBuf],
 ) -> Result<PlannedMutation, AppError> {
-    let snapshot = DraftSnapshot::load(project_root, catalog, None, protected)?;
+    let registry = match intent {
+        MutationIntent::ReconcileItem { registry_path, .. } => registry_path.as_deref(),
+        _ => None,
+    };
+    let snapshot = DraftSnapshot::load(project_root, catalog, registry, protected)?;
     plan_intent(&snapshot, catalog, intent, protected, false)
 }
 
@@ -250,6 +284,12 @@ impl DraftSnapshot {
         edits: &[MutationIntent],
         protected: &[PathBuf],
     ) -> Result<PlannedMutation, AppError> {
+        if let [
+            intent @ (MutationIntent::ReconcileItem { .. } | MutationIntent::SetGitignore { .. }),
+        ] = edits
+        {
+            return plan_intent(self, catalog, intent, protected, true);
+        }
         let batch = MutationIntent::Batch(edits.to_vec());
         let intent = match &self.native {
             Some((registry_path, _)) => MutationIntent::Combined {
@@ -360,6 +400,37 @@ fn plan_intent(
         ));
     }
 
+    let (skill_scope, mcp_scope) = match intent {
+        MutationIntent::ReconcileItem {
+            kind, id, enabled, ..
+        } => {
+            let ids = match kind {
+                Kind::Skill | Kind::McpServer => BTreeSet::from([id.clone()]),
+                Kind::SkillPreset => initial_state
+                    .preset_members
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_default(),
+                Kind::McpPreset => snapshot
+                    .registry()
+                    .and_then(registry::RegistryLoad::registry)
+                    .and_then(|registry| registry.presets.get(id))
+                    .map(|preset| preset.members.iter().cloned().collect())
+                    .unwrap_or_default(),
+            };
+            match kind {
+                Kind::Skill | Kind::SkillPreset => {
+                    if enabled.is_none() {
+                        options.update_skills.extend(ids.iter().cloned());
+                    }
+                    (Some(ids), None)
+                }
+                Kind::McpServer | Kind::McpPreset => (Some(BTreeSet::new()), Some(ids)),
+            }
+        }
+        MutationIntent::SetGitignore { .. } => (Some(BTreeSet::new()), None),
+        _ => (None, None),
+    };
     let mut skill_ops = Vec::new();
     let all_eligible_dirs: BTreeSet<String> = target_state
         .agents
@@ -368,6 +439,9 @@ fn plan_intent(
         .collect();
 
     for (name, skill) in &target_state.skills {
+        if skill_scope.as_ref().is_some_and(|ids| !ids.contains(name)) {
+            continue;
+        }
         if let Err(hb) = validate_skill_name(name) {
             hard_blockers.push(hb);
             continue;
@@ -609,18 +683,32 @@ fn plan_intent(
         }
     }
 
-    let mcp = if let MutationIntent::Combined { registry_path, .. } = intent {
-        let plan = if let Some((path, native)) = &snapshot.native {
-            native.plan(path, &target_manifest, catalog)
-        } else {
-            crate::mcp::plan::plan(
-                project_root,
-                registry_path,
-                &target_manifest,
-                catalog,
-                protected,
-            )
-        };
+    let mcp = match intent {
+        MutationIntent::Combined { registry_path, .. } => {
+            Some(if let Some((path, native)) = &snapshot.native {
+                native.plan(path, &target_manifest, catalog)
+            } else {
+                crate::mcp::plan::plan(
+                    project_root,
+                    registry_path,
+                    &target_manifest,
+                    catalog,
+                    protected,
+                )
+            })
+        }
+        MutationIntent::ReconcileItem {
+            kind: Kind::McpServer | Kind::McpPreset,
+            ..
+        } => {
+            let (path, native) = snapshot.native.as_ref().ok_or_else(|| AppError::McpApply {
+                reason: "MCP registry is unavailable".into(),
+            })?;
+            Some(native.plan_scoped(path, &target_manifest, catalog, mcp_scope.as_ref()))
+        }
+        _ => None,
+    };
+    if let Some(plan) = &mcp {
         hard_blockers.extend(
             plan.blockers
                 .iter()
@@ -629,10 +717,7 @@ fn plan_intent(
         );
         confirmable_blockers.extend(plan.confirmable_blockers());
         warnings.extend(plan.warnings.iter().cloned());
-        Some(plan)
-    } else {
-        None
-    };
+    }
     let has_managed_block = has_managed_gitignore_block(project_root, protected);
     let has_managed_state = !target_state.effective_enabled.is_empty()
         || !ledger.deployed.is_empty()
@@ -816,6 +901,31 @@ fn apply_intent(
                     .skills
                     .disabled
                     .retain(|s| remaining_covered.contains(s));
+            }
+        }
+        MutationIntent::ReconcileItem {
+            kind,
+            id,
+            enabled,
+            registry_path,
+        } => {
+            if let Some(enabled) = enabled {
+                let action = match (kind.member_kind().is_some(), enabled) {
+                    (false, true) => SelectionAction::Enable,
+                    (false, false) => SelectionAction::Disable,
+                    (true, true) => SelectionAction::EnablePreset,
+                    (true, false) => SelectionAction::DisablePreset,
+                };
+                let edit = match kind {
+                    Kind::Skill | Kind::SkillPreset => action.skill_intent(vec![id.clone()]),
+                    Kind::McpServer | Kind::McpPreset => MutationIntent::McpSelection {
+                        change: action.mcp_change(id.clone()),
+                        registry_path: registry_path.clone().ok_or_else(|| AppError::McpApply {
+                            reason: "MCP registry is unavailable".into(),
+                        })?,
+                    },
+                };
+                apply_intent(&edit, target_manifest, context, options)?;
             }
         }
         MutationIntent::Sync { update } => options.update_all |= update,

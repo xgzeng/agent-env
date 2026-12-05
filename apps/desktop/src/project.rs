@@ -1,4 +1,4 @@
-//! Project edits staged against the shared Rust planner.
+//! Project snapshots and mutations through the shared Rust planner.
 
 use agent_env::library::{self, Rows, Snapshot};
 use std::path::{Path, PathBuf};
@@ -73,8 +73,13 @@ impl Project {
         self.plan.clone_from(&self.saved_plan);
     }
 
-    pub fn update_queued(&self, id: &str) -> bool {
-        self.edits.iter().any(|edit| matches!(edit, MutationIntent::UpdateSkills(names) if names.iter().any(|name|name==id)))
+    pub fn item_intent(
+        &self,
+        kind: library::Kind,
+        id: String,
+        enabled: Option<bool>,
+    ) -> MutationIntent {
+        MutationIntent::library_item(kind, id, enabled, Some(&self.registry_path))
     }
 
     pub fn dirty(&self) -> bool {
@@ -99,6 +104,7 @@ impl Project {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn select_item(
         &mut self,
         kind: library::Kind,
@@ -121,6 +127,7 @@ impl Project {
         self.stage(intent)
     }
 
+    #[cfg(test)]
     pub fn mcp_edit(&self, change: commands::SelectionChange) -> MutationIntent {
         MutationIntent::McpSelection {
             change,
@@ -132,6 +139,10 @@ impl Project {
         self.snapshot
             .registry()
             .and_then(registry::RegistryLoad::registry)
+    }
+
+    pub fn refresh_local(&mut self) -> Result<(), String> {
+        self.refresh_with_catalog(self.catalog.clone())
     }
 
     pub fn refresh(&mut self) -> Result<(), String> {
@@ -193,7 +204,7 @@ impl Project {
         reload: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<SaveOutcome, String> {
         if self.reload_required {
-            return Err("Reload the project before saving again.".into());
+            return Err("Reload the project before trying again.".into());
         }
         if !self.dirty() {
             return Ok(SaveOutcome::Saved);
@@ -215,7 +226,7 @@ impl Project {
             Ok(CommitOutcome::Applied(_)) => {
                 self.edits.clear();
                 self.reload_required = true;
-                reload(self).map_err(|e| format!("Saved. Reload failed: {e}"))?;
+                reload(self).map_err(|e| format!("Change applied. Reload failed: {e}"))?;
                 return Ok(SaveOutcome::Saved);
             }
             Ok(CommitOutcome::HardBlocked(items)) => {
@@ -231,14 +242,14 @@ impl Project {
                     return Err(reason);
                 }
                 format!(
-                    "{reason}. Project changed on disk. Check the refreshed state and save again."
+                    "{reason}. Project changed on disk. Check the refreshed state and retry the action."
                 )
             }
             Ok(CommitOutcome::NeedsConfirmation { plan, blockers, .. }) if !blockers.is_empty() => {
                 return Ok(SaveOutcome::Confirm(Confirmation { plan, blockers }));
             }
             Ok(CommitOutcome::NeedsConfirmation { .. }) => {
-                "Native configuration changed on disk. Check the refreshed state and save again."
+                "Native configuration changed on disk. Check the refreshed state and retry the action."
                     .into()
             }
             Ok(CommitOutcome::Partial {
@@ -246,14 +257,18 @@ impl Project {
                 pending,
                 error,
             }) => {
-                summary.retain_pending(&mut self.edits);
+                if matches!(plan.intent, MutationIntent::ReconcileItem { .. }) {
+                    self.edits.clear();
+                } else {
+                    summary.retain_pending(&mut self.edits);
+                }
                 format!(
-                    "Save interrupted: {error}\nCompleted: {}\nPending: {}",
+                    "Apply interrupted: {error}\nCompleted: {}\nPending: {}",
                     agent_env::cli::render::format_summary(&summary, None),
                     pending.join(", ")
                 )
             }
-            Err(e) => format!("Save failed: {e}"),
+            Err(e) => format!("Apply failed: {e}"),
         };
         self.reload_required = true;
         match reload(self) {
@@ -463,7 +478,12 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(deployed("first")).unwrap(), "one");
         assert_eq!(fs::read_to_string(deployed("last")).unwrap(), "one");
-        assert!(p.update_queued("last") && !p.plan.manifest_changed);
+        assert!(
+            p.edits
+                .iter()
+                .any(|edit| matches!(edit, MutationIntent::UpdateSkills(ids) if ids == &["last"]))
+        );
+        assert!(!p.plan.manifest_changed);
         p.save_with_reload(reload_fixture).unwrap();
         assert_eq!(fs::read_to_string(deployed("last")).unwrap(), "two");
         p.stage(MutationIntent::Sync { update: false }).unwrap();
@@ -655,7 +675,7 @@ mod tests {
         let message = project
             .commit(Some(confirmation), &mut FaultHook::None, reload_fixture)
             .unwrap_err();
-        assert!(message.contains("save again"), "{message}");
+        assert!(message.contains("retry the action"), "{message}");
         assert!(project.dirty());
         assert_eq!(fs::read(&native).unwrap(), original);
         assert!(matches!(
