@@ -6,5 +6,25 @@
 /.agent-env.lock.recovery
 /.agent-env.lock.tmp.*
 /.agents/.agent-env-mcp-stage.*
+/.agents/skills/agent-mail/
+/.agents/skills/beads-bv/
+/.agents/skills/beads-workflow/
+/.agents/skills/de-slopify/
+/.agents/skills/idea-wizard/
+/.agents/skills/nsh-design-guides/
+/.agents/skills/nsh/
+/.agents/skills/planning-workflow/
+/.agents/skills/rust-best-practices/
+/.agents/skills/rust-review/
 /.codex/.agent-env-mcp-stage.*
+/.codex/skills/agent-mail
+/.codex/skills/beads-bv
+/.codex/skills/beads-workflow
+/.codex/skills/de-slopify
+/.codex/skills/idea-wizard
+/.codex/skills/nsh
+/.codex/skills/nsh-design-guides
+/.codex/skills/planning-workflow
+/.codex/skills/rust-best-practices
+/.codex/skills/rust-review
 # <<< agent-env managed <<<
