@@ -100,6 +100,7 @@ pub struct Row {
     pub saved: Selection,
     pub draft: Selection,
     pub defined: bool,
+    pub registry_unavailable: bool,
     pub editable: bool,
     pub global: bool,
     pub repair: bool,
@@ -117,6 +118,9 @@ impl Row {
         }
         if !self.editable {
             return "Unmanaged".into();
+        }
+        if self.registry_unavailable {
+            return "Registry unavailable".into();
         }
         if !self.defined {
             return "Missing".into();
@@ -267,6 +271,8 @@ pub fn rows(
                 saved: old,
                 draft: new,
                 defined,
+                registry_unavailable: !readable
+                    && matches!(kind, Kind::McpPreset | Kind::McpServer),
                 editable: skill.is_none_or(|s| s.status != SkillStatus::Unmanaged),
                 global: skill.is_some_and(|s| s.is_global),
                 repair,

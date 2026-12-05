@@ -8,11 +8,10 @@ use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
 use crate::config::Manifest;
 use crate::engine::exec::{CommitOutcome, FaultHook, commit_mutation_with_hook};
-use crate::engine::plan::{MutationIntent, PlannedMutation, plan_project_draft};
-use crate::engine::{AgentState, ProjectState, evaluate_project};
+use crate::engine::plan::{DraftSnapshot, MutationIntent, PlannedMutation};
+use crate::engine::{AgentState, ProjectState};
 use crate::error::{AppError, ConfirmableBlocker, HardBlocker};
 use crate::hash::{SkillDoc, parse_skill_md};
-use crate::ledger::StateLedger;
 pub use crate::library::StatusFilter;
 use crate::library::{self, Kind, Rows, Snapshot};
 use crate::skills_manager::{Catalog, load_catalog};
@@ -187,11 +186,15 @@ pub struct AppState {
     pub toast: Option<String>,
     pub should_quit: bool,
     pending: Vec<MutationIntent>,
+    snapshot: DraftSnapshot,
+    staged_plan: Option<PlannedMutation>,
+    reload_required: bool,
+    uses_skills_manager: bool,
     pub library: Rows,
     registry_readable: bool,
     saved_manifest: Manifest,
     saved_mcp: Option<crate::mcp::plan::Plan>,
-    saved_state: Option<ProjectState>,
+    saved_state: ProjectState,
     pub(super) registry_path: Option<PathBuf>,
     pub(super) mcp_registry: crate::mcp::registry::Registry,
     pub(super) mcp_plan: Option<crate::mcp::plan::Plan>,
@@ -209,9 +212,13 @@ impl AppState {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
         let protected = catalog.protected_paths(home.as_deref());
-        let mut app = Self::new_with_protected(project_root, catalog, cli_override, protected)?;
-        app.set_mcp_registry_path(crate::mcp::commands::registry_path()?);
-        Ok(app)
+        Self::with_inputs(
+            project_root,
+            catalog,
+            cli_override,
+            protected,
+            Some(crate::mcp::commands::registry_path()?),
+        )
     }
 
     /// Initializes TUI state with explicit `protected_paths` (for deterministic tests).
@@ -221,9 +228,30 @@ impl AppState {
         cli_override: Option<PathBuf>,
         protected_paths: Vec<PathBuf>,
     ) -> Result<Self, AppError> {
-        let manifest = Manifest::load(project_root)?;
-        let ledger = StateLedger::load(project_root)?;
-        let state = evaluate_project(project_root, &catalog, &manifest, &ledger)?;
+        Self::with_inputs(project_root, catalog, cli_override, protected_paths, None)
+    }
+
+    fn with_inputs(
+        project_root: &Path,
+        catalog: Catalog,
+        cli_override: Option<PathBuf>,
+        protected_paths: Vec<PathBuf>,
+        registry_path: Option<PathBuf>,
+    ) -> Result<Self, AppError> {
+        let snapshot = DraftSnapshot::load(
+            project_root,
+            &catalog,
+            registry_path.as_deref(),
+            &protected_paths,
+        )?;
+        let plan = snapshot.draft(&catalog, &[], &protected_paths)?;
+        let registry = snapshot
+            .registry()
+            .and_then(crate::mcp::registry::RegistryLoad::registry);
+        let registry_readable = snapshot.registry().is_none() || registry.is_some();
+        let mcp_registry = registry.cloned().unwrap_or_default();
+        let manifest = plan.initial_manifest;
+        let state = plan.initial_state;
 
         let mut app = Self {
             project_root: project_root.to_path_buf(),
@@ -231,10 +259,11 @@ impl AppState {
             protected_paths,
             catalog,
             saved_manifest: manifest.clone(),
-            registry_readable: true,
-            saved_mcp: None,
+            registry_readable,
+            saved_mcp: plan.mcp.clone(),
             library: Rows::new(),
             manifest,
+            saved_state: state.clone(),
             state,
             tab: MainTab::Catalog,
             view_mode: ViewMode::List,
@@ -249,13 +278,20 @@ impl AppState {
             preview_scroll: 0,
             cached_skill_doc: None,
             modal: ModalState::None,
-            toast: None,
+            toast: plan
+                .hard_blockers
+                .first()
+                .map(ToString::to_string)
+                .or_else(|| plan.warnings.first().cloned()),
             should_quit: false,
+            snapshot,
+            staged_plan: None,
+            reload_required: false,
+            uses_skills_manager: registry_path.is_some(),
             pending: Vec::new(),
-            saved_state: None,
-            registry_path: None,
-            mcp_registry: Default::default(),
-            mcp_plan: None,
+            registry_path,
+            mcp_registry,
+            mcp_plan: plan.mcp,
             matcher: Matcher::new(MatcherConfig::DEFAULT),
         };
         app.rebuild_library();
@@ -264,77 +300,72 @@ impl AppState {
 
     /// Re-evaluates manifest, ledger, and filesystem state without spawning Skills Manager CLI.
     pub fn refresh_local(&mut self) -> Result<(), AppError> {
-        self.refresh_mcp_catalog();
-        if self.has_pending_changes() {
-            let plan = self.plan_draft(MutationIntent::Batch(self.pending.clone()))?;
-            self.saved_manifest = plan.initial_manifest;
-            self.saved_state = Some(plan.initial_state);
-            self.update_view(plan.target_manifest, plan.target_state);
-            return Ok(());
-        }
-        self.load_saved_view()
+        self.reload(
+            self.catalog.clone(),
+            self.protected_paths.clone(),
+            self.registry_path.clone(),
+        )
     }
 
-    fn load_saved_view(&mut self) -> Result<(), AppError> {
-        let manifest = Manifest::load(&self.project_root)?;
-        let ledger = StateLedger::load(&self.project_root)?;
-        let state = evaluate_project(&self.project_root, &self.catalog, &manifest, &ledger)?;
-        self.saved_state = None;
-        self.saved_manifest = manifest.clone();
-        self.update_view(manifest, state);
+    fn reload(
+        &mut self,
+        catalog: Catalog,
+        protected: Vec<PathBuf>,
+        path: Option<PathBuf>,
+    ) -> Result<(), AppError> {
+        let snapshot =
+            DraftSnapshot::load(&self.project_root, &catalog, path.as_deref(), &protected)?;
+        let base = snapshot.draft(&catalog, &[], &protected)?;
+        let plan = if self.pending.is_empty() {
+            base.clone()
+        } else {
+            snapshot.draft(&catalog, &self.pending, &protected)?
+        };
+        self.mcp_registry = snapshot
+            .registry()
+            .and_then(crate::mcp::registry::RegistryLoad::registry)
+            .cloned()
+            .unwrap_or_default();
+        self.registry_readable = snapshot.registry().is_none_or(|r| r.registry().is_some());
+        self.catalog = catalog;
+        self.protected_paths = protected;
+        self.registry_path = path;
+        self.snapshot = snapshot;
+        self.saved_manifest = base.initial_manifest;
+        self.saved_state = base.initial_state;
+        self.saved_mcp = base.mcp;
+        self.reload_required = false;
+        self.publish(plan, self.pending.clone());
         Ok(())
     }
 
-    fn update_view(&mut self, manifest: Manifest, state: ProjectState) {
-        self.manifest = manifest;
-        self.state = state;
+    fn publish(&mut self, plan: PlannedMutation, mut edits: Vec<MutationIntent>) {
+        if !plan.retains_edits(&edits) {
+            edits.clear();
+        }
+        self.staged_plan = (!edits.is_empty()).then(|| plan.clone());
+        self.pending = edits;
+        self.toast = plan
+            .hard_blockers
+            .first()
+            .map(ToString::to_string)
+            .or_else(|| plan.warnings.first().cloned());
+        self.manifest = plan.target_manifest;
+        self.state = plan.target_state;
+        self.mcp_plan = plan.mcp;
         self.settings_cursor = self.settings_cursor.min(self.state.agents.len());
         self.cached_skill_doc = None;
-        self.refresh_mcp_plan();
         self.rebuild_library();
     }
 
     pub fn set_mcp_registry_path(&mut self, path: PathBuf) {
-        self.registry_path = Some(path);
-        self.refresh_mcp_catalog();
-        self.refresh_mcp_plan();
-        self.rebuild_library();
-    }
-
-    fn refresh_mcp_catalog(&mut self) {
-        if let Some(path) = &self.registry_path {
-            match crate::mcp::registry::load(path) {
-                Ok(registry) => {
-                    self.registry_readable = true;
-                    self.mcp_registry = registry.unwrap_or_default();
-                }
-                Err(error) => {
-                    self.registry_readable = false;
-                    self.mcp_registry = Default::default();
-                    self.toast = Some(error.to_string());
-                }
-            }
+        if let Err(error) = self.reload(
+            self.catalog.clone(),
+            self.protected_paths.clone(),
+            Some(path),
+        ) {
+            self.toast = Some(error.to_string());
         }
-    }
-
-    fn refresh_mcp_plan(&mut self) {
-        let plan = |manifest: &Manifest| {
-            self.registry_path.as_deref().map(|path| {
-                crate::mcp::plan::plan(
-                    &self.project_root,
-                    path,
-                    manifest,
-                    &self.catalog,
-                    &self.protected_paths,
-                )
-            })
-        };
-        self.mcp_plan = plan(&self.manifest);
-        self.saved_mcp = if self.saved_state.is_some() {
-            plan(&self.saved_manifest)
-        } else {
-            None
-        };
     }
 
     pub(super) fn mcp_selection(&self) -> crate::mcp::McpSelection {
@@ -347,10 +378,8 @@ impl AppState {
         let home = std::env::var_os("HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
-        self.protected_paths = catalog.protected_paths(home.as_deref());
-        self.catalog = catalog;
-        self.toast = Some("Refreshed catalog and project state".to_string());
-        self.refresh_local()
+        let protected = catalog.protected_paths(home.as_deref());
+        self.reload(catalog, protected, self.registry_path.clone())
     }
 
     fn rebuild_library(&mut self) {
@@ -359,13 +388,13 @@ impl AppState {
             self.registry_readable.then_some(&self.mcp_registry),
             Snapshot {
                 manifest: &self.saved_manifest,
-                state: self.saved_state.as_ref().unwrap_or(&self.state),
+                state: &self.saved_state,
             },
             Snapshot {
                 manifest: &self.manifest,
                 state: &self.state,
             },
-            self.saved_mcp.as_ref().or(self.mcp_plan.as_ref()),
+            self.saved_mcp.as_ref(),
             &self.pending,
         );
         self.rebuild_filtered_items();
@@ -773,13 +802,15 @@ impl AppState {
     }
 
     pub(super) fn displayed_skill(&self, name: &str) -> &crate::engine::EvaluatedSkill {
-        self.state.skills.get(name).unwrap_or_else(|| {
-            &self
-                .saved_state
-                .as_ref()
-                .expect("saved-only Library row")
-                .skills[name]
-        })
+        if self.pending_skill_change(name).is_none()
+            && let Some(skill) = self.saved_state.skills.get(name)
+        {
+            return skill;
+        }
+        self.state
+            .skills
+            .get(name)
+            .unwrap_or_else(|| &self.saved_state.skills[name])
     }
 
     pub(super) fn skill_is_drifted(&self, name: &str) -> bool {
@@ -789,40 +820,19 @@ impl AppState {
             .is_some_and(|r| r.repair)
     }
 
-    fn plan_draft(&self, intent: MutationIntent) -> Result<PlannedMutation, AppError> {
-        plan_project_draft(
-            &self.project_root,
-            &self.catalog,
-            intent,
-            self.registry_path.as_deref(),
-            &self.protected_paths,
-        )
-    }
-
     /// Previews an action in memory until the user saves the draft.
     pub fn begin_mutation(&mut self, intent: MutationIntent) {
+        if self.reload_required {
+            self.toast = Some("Reload the project before editing.".into());
+            return;
+        }
         let mut pending = self.pending.clone();
         pending.push(intent);
-        match self.plan_draft(MutationIntent::Batch(pending.clone())) {
-            Ok(plan) => {
-                let maintenance_requested = pending.iter().any(|intent| {
-                    matches!(
-                        intent,
-                        MutationIntent::Sync { .. } | MutationIntent::UpdateSkills(_)
-                    )
-                });
-                self.saved_manifest = plan.initial_manifest;
-                if plan.manifest_changed || maintenance_requested || !plan.hard_blockers.is_empty()
-                {
-                    self.pending = pending;
-                    self.saved_state = Some(plan.initial_state);
-                } else {
-                    self.pending.clear();
-                    self.saved_state = None;
-                }
-                self.update_view(plan.target_manifest, plan.target_state);
-                self.toast = None;
-            }
+        match self
+            .snapshot
+            .draft(&self.catalog, &pending, &self.protected_paths)
+        {
+            Ok(plan) => self.publish(plan, pending),
             Err(e) => self.toast = Some(format!("Could not stage change: {e}")),
         }
     }
@@ -853,7 +863,17 @@ impl AppState {
             self.toast = Some("No unsaved changes".to_string());
             return;
         }
-        let plan = match self.plan_draft(MutationIntent::Batch(self.pending.clone())) {
+        if self.reload_required {
+            self.toast = Some("Reload the saved project before saving again.".into());
+            return;
+        }
+        let plan = match self.staged_plan.clone().map_or_else(
+            || {
+                self.snapshot
+                    .draft(&self.catalog, &[], &self.protected_paths)
+            },
+            Ok,
+        ) {
             Ok(p) => p,
             Err(e) => {
                 self.toast = Some(format!("Error: {e}"));
@@ -944,12 +964,19 @@ impl AppState {
         ) {
             Ok(CommitOutcome::Applied(summary)) => {
                 self.pending.clear();
+                self.staged_plan = None;
+                self.reload_required = true;
                 if after_save == AfterSave::Quit {
                     self.should_quit = true;
                     return;
                 }
-                if let Err(e) = self.refresh_local() {
-                    self.toast = Some(format!("Applied, but refresh failed: {e}"));
+                let reload = if self.uses_skills_manager {
+                    self.refresh_from_skills_manager()
+                } else {
+                    self.refresh_local()
+                };
+                if let Err(e) = reload {
+                    self.toast = Some(format!("Applied. Refresh the project to continue: {e}"));
                     return;
                 }
                 let count = summary.copied_or_updated.len()
@@ -974,7 +1001,10 @@ impl AppState {
                 } else {
                     "Already in sync".to_string()
                 };
-                self.toast = Some(msg);
+                self.toast = Some(match self.toast.take() {
+                    Some(warning) => format!("{msg}. {warning}"),
+                    None => msg,
+                });
             }
             Ok(CommitOutcome::HardBlocked(blockers)) => {
                 let stale = blockers
@@ -993,6 +1023,20 @@ impl AppState {
                 blockers: new_blockers,
                 revised,
             }) => {
+                if revised {
+                    if let Err(e) = self.refresh_local() {
+                        self.toast = Some(format!("Could not reload changed project: {e}"));
+                        return;
+                    }
+                    if new_blockers.is_empty() && self.has_pending_changes() {
+                        self.modal = ModalState::None;
+                        self.toast = Some(
+                            "Project changed on disk. Check the refreshed state and save again."
+                                .into(),
+                        );
+                        return;
+                    }
+                }
                 self.preview_scroll = 0;
                 self.modal = ModalState::Confirm {
                     plan: new_plan,

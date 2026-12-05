@@ -249,8 +249,24 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                     );
                 }
                 let indent = if parent.is_some() { 38. } else { 0. };
+                let inspect = ui.clone();
+                let item_id = id.clone();
                 list = list.child(
-                    line.child(text(label).pl(px(indent)).flex_1()).child(
+                    line.child(
+                        button()
+                            .flex_1()
+                            .pl(px(indent))
+                            .items_start()
+                            .test_id(&format!("{prefix}/details"))
+                            .accessibility_label(format!("Details for {label}"))
+                            .on_press(move || {
+                                inspect.edit(|w| {
+                                    w.detail = Some(super::Detail::Item(kind, item_id.clone()))
+                                })
+                            })
+                            .child(text(label)),
+                    )
+                    .child(
                         text(row.status(kind, &rows))
                             .test_id(&format!("{prefix}/status"))
                             .w(px(130.))

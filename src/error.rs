@@ -65,6 +65,9 @@ pub enum HardBlocker {
     #[error("invalid pending_cleanup record: {reason}")]
     InvalidCleanupRecord { reason: String },
 
+    #[error("{reason}")]
+    UnavailableSelection { reason: String },
+
     /// An MCP preflight condition prevents apply.
     #[error("{reason}")]
     Mcp { reason: String },

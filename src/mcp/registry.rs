@@ -133,6 +133,31 @@ pub enum RegistryError {
     },
 }
 
+/// Registry observation shared by interactive planning and display.
+#[derive(Clone)]
+pub enum RegistryLoad {
+    Loaded(Registry),
+    Absent,
+    Failed(String),
+}
+
+impl RegistryLoad {
+    pub fn read(path: &Path) -> Self {
+        match load(path) {
+            Ok(Some(registry)) => Self::Loaded(registry),
+            Ok(None) => Self::Absent,
+            Err(error) => Self::Failed(error.to_string()),
+        }
+    }
+
+    pub fn registry(&self) -> Option<&Registry> {
+        match self {
+            Self::Loaded(registry) => Some(registry),
+            _ => None,
+        }
+    }
+}
+
 /// Locates the private registry for the current home and absolute XDG config directory.
 #[must_use]
 pub fn registry_path(home: &Path, xdg_config_home: Option<&Path>) -> PathBuf {

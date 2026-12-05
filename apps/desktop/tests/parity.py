@@ -139,8 +139,14 @@ def run():
                 assert snapshot(gui,phase,source) == snapshot(tui,phase,source)
             gui_phase(tui,5)
             terminal(gui,env,binary,"")
-        assert source_hashes(source,registry) == before
-    print("Library parity passed for four saves and cross-frontend reopen.")
+            assert source_hashes(source,registry) == before
+            (source / "keep/SKILL.md").write_text("# Updated keep\n")
+            before = source_hashes(source, registry)
+            gui_phase(gui, 6)
+            for name in ("keep", "lookup"):
+                assert (gui / ".cursor/skills" / name / "SKILL.md").read_bytes() == (source / name / "SKILL.md").read_bytes()
+            assert source_hashes(source,registry) == before
+    print("Library parity passed for four paired saves, cross-frontend reopen, and a targeted GUI update.")
 
 
 if __name__ == "__main__":

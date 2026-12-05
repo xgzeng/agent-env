@@ -3,7 +3,7 @@
 use agent_env::library::{self, Rows, Snapshot};
 use std::path::{Path, PathBuf};
 
-use agent_env::engine::plan::plan_project_draft;
+use agent_env::engine::plan::DraftSnapshot;
 use agent_env::engine::{CommitOutcome, MutationIntent, PlannedMutation, commit_mutation};
 use agent_env::mcp::{commands, registry};
 use agent_env::skills_manager::{Catalog, load_catalog};
@@ -12,7 +12,8 @@ pub struct Project {
     pub root: PathBuf,
     pub plan: PlannedMutation,
     pub catalog: Catalog,
-    pub registry: registry::Registry,
+    snapshot: DraftSnapshot,
+    pub reload_required: bool,
     registry_path: PathBuf,
     protected: Vec<PathBuf>,
     saved_plan: PlannedMutation,
@@ -33,25 +34,19 @@ impl Project {
         let root = path.canonicalize().map_err(|e| e.to_string())?;
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let protected = catalog.protected_paths(home.as_deref());
-        let registry = registry::load(&registry_path)
-            .map_err(|e| e.to_string())?
-            .unwrap_or_default();
-        let edits = Vec::new();
-        let plan = plan_project_draft(
-            &root,
-            &catalog,
-            MutationIntent::Batch(vec![]),
-            Some(&registry_path),
-            &protected,
-        )
-        .map_err(|e| e.to_string())?;
+        let snapshot = DraftSnapshot::load(&root, &catalog, Some(&registry_path), &protected)
+            .map_err(|e| e.to_string())?;
+        let plan = snapshot
+            .draft(&catalog, &[], &protected)
+            .map_err(|e| e.to_string())?;
         Ok(Self {
             root,
             catalog,
             protected,
             registry_path,
-            registry,
-            edits,
+            snapshot,
+            reload_required: false,
+            edits: Vec::new(),
             saved_plan: plan.clone(),
             plan,
         })
@@ -62,35 +57,25 @@ impl Project {
         self.plan.clone_from(&self.saved_plan);
     }
 
+    pub fn update_queued(&self, id: &str) -> bool {
+        self.edits.iter().any(|edit| matches!(edit, MutationIntent::UpdateSkills(names) if names.iter().any(|name|name==id)))
+    }
+
     pub fn dirty(&self) -> bool {
         !self.edits.is_empty()
     }
 
     pub fn stage(&mut self, intent: MutationIntent) -> Result<(), String> {
+        if self.reload_required {
+            return Err("Reload the saved project before editing.".into());
+        }
         let mut edits = self.edits.clone();
         edits.push(intent);
-        let plan = plan_project_draft(
-            &self.root,
-            &self.catalog,
-            MutationIntent::Batch(edits.clone()),
-            Some(&self.registry_path),
-            &self.protected,
-        )
-        .map_err(|e| e.to_string())?;
-        if self.plan.toml_snapshot != plan.toml_snapshot
-            || self.plan.ledger_snapshot != plan.ledger_snapshot
-        {
-            return Err("Project changed on disk. Reopen it to reload selections.".into());
-        }
-        if !plan.manifest_changed
-            && plan.hard_blockers.is_empty()
-            && !edits.iter().any(|e| {
-                matches!(
-                    e,
-                    MutationIntent::Sync { .. } | MutationIntent::UpdateSkills(_)
-                )
-            })
-        {
+        let plan = self
+            .snapshot
+            .draft(&self.catalog, &edits, &self.protected)
+            .map_err(|e| e.to_string())?;
+        if !plan.retains_edits(&edits) {
             edits.clear();
         }
         self.edits = edits;
@@ -127,13 +112,42 @@ impl Project {
         }
     }
 
+    pub fn registry(&self) -> Option<&registry::Registry> {
+        self.snapshot
+            .registry()
+            .and_then(registry::RegistryLoad::registry)
+    }
+
+    pub fn refresh(&mut self) -> Result<(), String> {
+        self.refresh_with_catalog(load_catalog(None).map_err(|e| e.to_string())?)
+    }
+
+    fn refresh_with_catalog(&mut self, catalog: Catalog) -> Result<(), String> {
+        let mut fresh = Self::with_catalog(&self.root, catalog, self.registry_path.clone())?;
+        if !self.edits.is_empty() {
+            fresh.plan = fresh
+                .snapshot
+                .draft(&fresh.catalog, &self.edits, &fresh.protected)
+                .map_err(|e| e.to_string())?;
+            if fresh.plan.retains_edits(&self.edits) {
+                fresh.edits.clone_from(&self.edits);
+            }
+        }
+        *self = fresh;
+        Ok(())
+    }
+
+    pub fn saved_mcp(&self) -> Option<&agent_env::mcp::plan::Plan> {
+        self.saved_plan.mcp.as_ref()
+    }
+
     pub fn library(&self) -> Rows {
         library::rows(
             &self.catalog,
-            Some(&self.registry),
+            self.registry(),
             Snapshot {
-                manifest: &self.plan.initial_manifest,
-                state: &self.plan.initial_state,
+                manifest: &self.saved_plan.initial_manifest,
+                state: &self.saved_plan.initial_state,
             },
             Snapshot {
                 manifest: &self.plan.target_manifest,
@@ -145,6 +159,16 @@ impl Project {
     }
 
     pub fn save(&mut self) -> Result<(), String> {
+        self.save_with_reload(Self::refresh)
+    }
+
+    fn save_with_reload(
+        &mut self,
+        reload: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.reload_required {
+            return Err("Reload the saved project before saving again.".into());
+        }
         if !self.dirty() {
             return Ok(());
         }
@@ -153,13 +177,25 @@ impl Project {
         match result {
             CommitOutcome::Applied(_) => {
                 self.edits.clear();
-                *self = Self::with_catalog(
-                    &self.root,
-                    self.catalog.clone(),
-                    self.registry_path.clone(),
-                )
-                .map_err(|e| format!("Saved. Reload failed: {e}"))?;
+                self.reload_required = true;
+                reload(self).map_err(|e| format!("Saved. Reload failed: {e}"))?;
                 Ok(())
+            }
+            CommitOutcome::HardBlocked(ref items)
+                if items
+                    .iter()
+                    .any(|b| matches!(b, agent_env::error::HardBlocker::StaleSnapshot { .. })) =>
+            {
+                reload(self)?;
+                Err("Project changed on disk. Check the refreshed state and save again.".into())
+            }
+            CommitOutcome::NeedsConfirmation {
+                revised: true,
+                blockers,
+                ..
+            } if blockers.is_empty() => {
+                reload(self)?;
+                Err("Native configuration changed on disk. Check the refreshed state and save again.".into())
             }
             CommitOutcome::HardBlocked(items) => Err(items
                 .iter()
@@ -195,6 +231,211 @@ mod tests {
     use agent_env::config::Manifest;
     use commands::SelectionChange::{DisableServer, EnablePreset, EnableServer};
 
+    fn reload_fixture(project: &mut Project) -> Result<(), String> {
+        project.refresh_with_catalog(project.catalog.clone())
+    }
+
+    #[test]
+    fn refresh_preserves_edits_through_registry_and_agent_changes() {
+        use agent_env::library::Kind;
+        use agent_env::tui::app::AppState;
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let source = temp.path().join("source");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("SKILL.md"), "initial").unwrap();
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "agents":[{"key":"cursor","display_name":"Cursor","enabled":true,"installed":true,"project_relative_skills_dir":".cursor/skills"}],
+            "skills":[{"name":"sample","path":source}],"presets":[]
+        })).unwrap();
+        let registry = temp.path().join("registry.toml");
+        let definition =
+            "version=1\n[servers.lookup.connection]\ntransport='stdio'\ncommand='noop'";
+        fs::write(&registry, definition).unwrap();
+        let mut desktop = Project::with_catalog(&root, catalog.clone(), registry.clone()).unwrap();
+        let mut terminal =
+            AppState::new_with_protected(&root, catalog.clone(), None, vec![]).unwrap();
+        terminal.set_mcp_registry_path(registry.clone());
+        for edit in [
+            desktop.mcp_edit(EnableServer("lookup".into())),
+            MutationIntent::EnableSkills(vec!["sample".into()]),
+        ] {
+            desktop.stage(edit.clone()).unwrap();
+            terminal.begin_mutation(edit);
+        }
+        for contents in ["credential=PRIVATE_TEST_VALUE", "version=1"] {
+            fs::write(&registry, contents).unwrap();
+            reload_fixture(&mut desktop).unwrap();
+            terminal.refresh_local().unwrap();
+            assert!(desktop.dirty() && terminal.has_pending_changes());
+            assert!(desktop.library()[&Kind::Skill]["sample"].pending);
+            assert_eq!(desktop.library(), terminal.library);
+            assert!(!desktop.plan.hard_blockers.is_empty());
+            assert!(terminal.toast.is_some());
+            let error = desktop.save_with_reload(reload_fixture).unwrap_err();
+            assert!(!error.contains("PRIVATE_TEST_VALUE"));
+            assert!(!Manifest::path_in(&root).exists());
+        }
+        fs::write(&registry, definition).unwrap();
+        reload_fixture(&mut desktop).unwrap();
+        terminal.refresh_local().unwrap();
+        assert!(desktop.plan.hard_blockers.is_empty());
+        assert_eq!(desktop.library(), terminal.library);
+        desktop
+            .stage(MutationIntent::DisableAgents(vec!["cursor".into()]))
+            .unwrap();
+        let mut changed = catalog.clone();
+        changed.agents[0].enabled = false;
+        desktop.refresh_with_catalog(changed).unwrap();
+        assert!(
+            desktop
+                .plan
+                .hard_blockers
+                .iter()
+                .any(|b| b.to_string().contains("cursor"))
+        );
+        desktop.refresh_with_catalog(catalog.clone()).unwrap();
+        desktop.save_with_reload(reload_fixture).unwrap();
+        let deployed = root.join(".agents/skills/sample/SKILL.md");
+        assert_eq!(fs::read_to_string(&deployed).unwrap(), "initial");
+        fs::write(source.join("SKILL.md"), "updated").unwrap();
+        reload_fixture(&mut desktop).unwrap();
+        desktop
+            .stage(MutationIntent::UpdateSkills(vec!["sample".into()]))
+            .unwrap();
+        assert!(!desktop.plan.manifest_changed);
+        desktop
+            .stage(MutationIntent::EnableAgents(vec!["cursor".into()]))
+            .unwrap();
+        reload_fixture(&mut desktop).unwrap();
+        assert!(desktop.library()[&Kind::Skill]["sample"].pending);
+        fs::write(Manifest::path_in(&root), "malformed = [").unwrap();
+        let rows = desktop.library();
+        assert!(reload_fixture(&mut desktop).is_err());
+        assert_eq!(desktop.library(), rows);
+        desktop
+            .saved_plan
+            .initial_manifest
+            .save(&root, &[])
+            .unwrap();
+        reload_fixture(&mut desktop).unwrap();
+        desktop
+            .save_with_reload(|_| Err("fixture reload failed".into()))
+            .unwrap_err();
+        assert_eq!(fs::read_to_string(&deployed).unwrap(), "updated");
+        assert!(desktop.reload_required && !desktop.dirty());
+        assert!(desktop.save_with_reload(reload_fixture).is_err());
+        assert!(
+            desktop
+                .stage(MutationIntent::Sync { update: false })
+                .is_err()
+        );
+        reload_fixture(&mut desktop).unwrap();
+        assert!(!desktop.reload_required);
+        fs::write(&deployed, "personal edits").unwrap();
+        reload_fixture(&mut desktop).unwrap();
+        desktop
+            .stage(MutationIntent::UpdateSkills(vec!["sample".into()]))
+            .unwrap();
+        assert!(!desktop.plan.confirmable_blockers.is_empty());
+        assert!(desktop.save_with_reload(reload_fixture).is_err());
+        assert_eq!(fs::read_to_string(&deployed).unwrap(), "personal edits");
+    }
+
+    #[test]
+    fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
+        use agent_env::{
+            fs_ops::ProjectLock,
+            library::Kind,
+            mcp::{
+                journal::{Fingerprint, State},
+                paths::Target,
+            },
+            tui::app::AppState,
+        };
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let source = tmp.path().join("source");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("SKILL.md"), "fixture").unwrap();
+        let catalog: Catalog=serde_json::from_value(serde_json::json!({
+            "agents":[{"key":"cursor","display_name":"Cursor","installed":true,"enabled":true,"project_relative_skills_dir":".cursor/skills"},
+                      {"key":"codex","display_name":"Codex","installed":true,"enabled":true}],
+            "skills":[{"name":"sample","path":source},{"name":"new","path":source}], "presets":[]
+        })).unwrap();
+        let registry = tmp.path().join("registry.toml");
+        fs::write(&registry, "invalid = [").unwrap();
+        let mut desktop = Project::with_catalog(&root, catalog.clone(), registry.clone()).unwrap();
+        assert!(!desktop.plan.warnings.is_empty());
+        desktop.select_item(Kind::Skill, "sample", true).unwrap();
+        desktop.save_with_reload(reload_fixture).unwrap();
+        let mut manifest = Manifest::load(&root).unwrap();
+        manifest.mcp.servers.enabled.push("retired".into());
+        manifest.save(&root, &[]).unwrap();
+        let mut journal = State::default();
+        journal
+            .owned
+            .entry(Target::Codex)
+            .or_default()
+            .insert("retired".into(), Fingerprint::from_bytes(b"seed"));
+        journal
+            .save(&ProjectLock::try_acquire(&root, &[]).unwrap(), &[])
+            .unwrap();
+        fs::create_dir(root.join(".codex")).unwrap();
+        let native = root.join(Target::Codex.relative_path());
+        fs::write(&native, "[mcp_servers.retired]\ncommand='old'").unwrap();
+        let mut desktop = Project::with_catalog(&root, catalog.clone(), registry.clone()).unwrap();
+        desktop.select_item(Kind::Skill, "new", true).unwrap();
+        assert!(desktop.save_with_reload(reload_fixture).is_err());
+        desktop.select_item(Kind::Skill, "new", false).unwrap();
+        assert!(!desktop.dirty());
+        fs::write(&registry, "version=1").unwrap();
+        reload_fixture(&mut desktop).unwrap();
+        let mut terminal = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
+        terminal.set_mcp_registry_path(registry);
+        let snapshot = desktop.plan.mcp.as_ref().unwrap().files[0]
+            .snapshot
+            .unwrap();
+        let saved = fs::read(Manifest::path_in(&root)).unwrap();
+        let ledger = fs::read(root.join(ProjectLock::REL_PATH)).unwrap();
+        let link = root.join(".cursor/skills/sample");
+        fs::remove_file(&link).unwrap();
+        fs::write(&native, "[mcp_servers.retired]\ncommand='changed'").unwrap();
+        let edit = MutationIntent::EnableSkills(vec!["new".into()]);
+        desktop.stage(edit.clone()).unwrap();
+        terminal.begin_mutation(edit.clone());
+        assert_eq!(desktop.library(), terminal.library);
+        assert!(!desktop.library()[&Kind::Skill]["sample"].repair);
+        desktop.discard();
+        assert!(!desktop.library()[&Kind::Skill]["sample"].repair);
+        desktop.stage(edit).unwrap();
+        assert_eq!(
+            desktop.plan.mcp.as_ref().unwrap().files[0].snapshot,
+            Some(snapshot)
+        );
+        let err = desktop.save_with_reload(reload_fixture).unwrap_err();
+        assert!(err.contains("changed on disk"), "{err}");
+        terminal.refresh_local().unwrap();
+        assert_eq!(desktop.library(), terminal.library);
+        assert!(desktop.library()[&Kind::Skill]["sample"].repair);
+        assert!(desktop.library()[&Kind::Skill]["new"].pending);
+        assert_ne!(
+            desktop.plan.mcp.as_ref().unwrap().files[0].snapshot,
+            Some(snapshot)
+        );
+        assert_eq!(fs::read(Manifest::path_in(&root)).unwrap(), saved);
+        assert_eq!(fs::read(root.join(ProjectLock::REL_PATH)).unwrap(), ledger);
+        assert!(!link.exists() && !root.join(".agents/skills/new").exists());
+        assert_eq!(
+            fs::read_to_string(native).unwrap(),
+            "[mcp_servers.retired]\ncommand='changed'"
+        );
+    }
+
     #[test]
     fn project_edits_are_staged_and_saved_through_the_shared_engine() {
         let dir = tempfile::tempdir().unwrap();
@@ -224,7 +465,7 @@ members = ["lookup"]
         );
         p.stage(p.mcp_edit(DisableServer("lookup".into()))).unwrap();
         assert!(!Manifest::path_in(dir.path()).exists());
-        p.save().unwrap();
+        p.save_with_reload(reload_fixture).unwrap();
         let saved = Manifest::load(dir.path()).unwrap();
         assert_eq!(saved.mcp.presets.enabled, ["research"]);
         assert_eq!(saved.mcp.servers.disabled, ["lookup"]);
@@ -243,14 +484,14 @@ members = ["lookup"]
         );
         assert!(!Manifest::path_in(second.path()).exists());
         p.stage(p.mcp_edit(EnableServer("lookup".into()))).unwrap();
-        p.save().unwrap();
+        p.save_with_reload(reload_fixture).unwrap();
         assert_eq!(
             Manifest::load(dir.path()).unwrap().mcp.servers.enabled,
             ["lookup"]
         );
         p.stage(MutationIntent::Sync { update: false }).unwrap();
         assert!(p.dirty());
-        p.save().unwrap();
+        p.save_with_reload(reload_fixture).unwrap();
         assert!(!p.dirty());
     }
     #[test]
@@ -405,7 +646,7 @@ members = ["lookup-service", "inherited"]
         };
         let mut check = |plan: &Plan, label: &str, repair: bool, selected: bool| {
             if !selected {
-                p.plan.initial_manifest.mcp.servers.enabled.clear();
+                p.saved_plan.initial_manifest.mcp.servers.enabled.clear();
                 p.plan.target_manifest.mcp.servers.enabled.clear();
             }
             p.saved_plan.mcp = Some(plan.clone());

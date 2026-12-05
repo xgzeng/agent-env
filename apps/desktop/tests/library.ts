@@ -38,6 +38,17 @@ export async function checkProject(repo: string, phase: number) {
     await app.press("id:" + preset + "/expand");
     await use(preset);
     status(keep, "Pending");
+    await app.press("id:" + keep + "/details");
+    await app.waitFor("text:Back to project");
+    await app.press("text:Back to project");
+    await app.press("label:Details for Cursor");
+    await app.waitFor("text:Agent ID · cursor");
+    await app.press("text:Back to project");
+    await app.press("text:Git tracking");
+    await app.waitFor("text:Back to project");
+    await app.press("text:Back to project");
+    await app.press("text:Refresh");
+    status(keep, "Pending");
     await app.type("id:library-search", "shared");
     await use("Skill/kit/shared");
     await app.clear("id:library-search");
@@ -68,6 +79,20 @@ export async function checkProject(repo: string, phase: number) {
     await app.press("label:Manage .gitignore");
     expect(app.accessibility("label:Cursor")?.name).toBe("Cursor");
     expect(checked(keep)).toBe(true);
+  } else if (phase === 6) {
+    await app.press("id:" + keep + "/details");
+    await app.press("text:Queue skill update");
+    await app.waitFor("text:Skill update pending");
+    await app.press("text:Back to project");
+    status(keep, "Pending");
+    await use(skill);
+    await app.press("text:Refresh");
+    status(keep, "Pending");
+    status(skill, "Pending");
+    await app.press("text:Save");
+    status(keep, "Deployed");
+    status(skill, "Deployed");
+    return;
   } else {
     expect(checked(keep)).toBe(true);
     expect(checked(server)).toBe(true);

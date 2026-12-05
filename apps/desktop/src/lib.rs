@@ -1,6 +1,8 @@
 //! Native macOS project workspace.
 
+mod inspector;
 mod library;
+use inspector::Detail;
 mod project;
 
 use std::cell::RefCell;
@@ -33,6 +35,7 @@ struct Workspace {
     project: Option<Project>,
     switching_to: Option<Destination>,
     message: String,
+    detail: Option<Detail>,
 }
 
 impl Workspace {
@@ -51,6 +54,7 @@ impl Workspace {
                 self.recent.retain(|p| p != &project.root && p != &path);
                 self.recent.insert(0, project.root.clone());
                 self.project = Some(project);
+                self.detail = None;
                 self.message = serde_json::to_string(&self.recent)
                     .map_err(|e| e.to_string())
                     .and_then(|json| {
@@ -206,6 +210,30 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
                 .font_weight(FontWeight::SEMIBOLD),
         )
         .child(text(p.root.display().to_string()).text_color(move || theme().muted_foreground));
+    let refresh = ui.clone();
+    body = body.child(action(
+        if p.reload_required {
+            "Reload"
+        } else {
+            "Refresh"
+        },
+        move || {
+            refresh.edit(|w| {
+                if let Some(p) = &mut w.project {
+                    w.message = p.refresh().err().unwrap_or_default();
+                }
+            })
+        },
+    ));
+    for warning in &p.plan.warnings {
+        body = body.child(text(warning.clone()));
+    }
+    for blocker in &p.plan.hard_blockers {
+        body = body.child(text(blocker.to_string()));
+    }
+    if p.reload_required {
+        return view().flex_1().child(body);
+    }
     if !plan.target_state.agents.is_empty() {
         body = body.child(text("Target agents"));
     }
@@ -216,24 +244,49 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
         } else {
             MutationIntent::DisableAgents(vec![key.clone()])
         };
-        body = body.child(choice(
-            ui,
-            &a.info.display_name,
-            !a.project_disabled,
-            saved.agents.disabled.contains(key) != a.project_disabled,
-            change,
-        ));
+        let info = ui.clone();
+        let agent_key = key.clone();
+        body = body.child(
+            view()
+                .flex_row()
+                .items_center()
+                .child(choice(
+                    ui,
+                    &a.info.display_name,
+                    !a.project_disabled,
+                    saved.agents.disabled.contains(key) != a.project_disabled,
+                    change,
+                ))
+                .child(
+                    nsh_base::button()
+                        .accessibility_label(format!("Details for {}", a.info.display_name))
+                        .px_2()
+                        .on_press(move || {
+                            info.edit(|w| w.detail = Some(Detail::Agent(agent_key.clone())))
+                        })
+                        .child(text("Details")),
+                ),
+        );
     }
+    let git = ui.clone();
     body = body
-        .child(choice(
-            ui,
-            "Manage .gitignore",
-            manifest.gitignore,
-            saved.gitignore != manifest.gitignore,
-            MutationIntent::SetGitignore {
-                enabled: !manifest.gitignore,
-            },
-        ))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .child(choice(
+                    ui,
+                    "Manage .gitignore",
+                    manifest.gitignore,
+                    saved.gitignore != manifest.gitignore,
+                    MutationIntent::SetGitignore {
+                        enabled: !manifest.gitignore,
+                    },
+                ))
+                .child(action("Git tracking", move || {
+                    git.edit(|w| w.detail = Some(Detail::Git))
+                })),
+        )
         .child(text("Library").text_size(px(20.)));
     body = body.child(library::panel(ui, p));
     let mut footer = view().flex_row().items_center().justify_end().gap_2().p_3();
@@ -306,7 +359,11 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
         }
         right = right.child(prompt);
     } else if let Some(project) = &state.project {
-        right = right.child(project_page(ui, project));
+        if let Some(detail) = &state.detail {
+            right = right.child(inspector::page(ui, project, detail));
+        } else {
+            right = right.child(project_page(ui, project));
+        }
     } else {
         right = right
             .items_center()

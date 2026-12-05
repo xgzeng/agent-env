@@ -192,6 +192,84 @@ pub fn plan(
     catalog: &Catalog,
     protected: &[PathBuf],
 ) -> Plan {
+    let state = State::read_snapshot(root, protected);
+    let registry = registry::RegistryLoad::read(registry_path);
+    plan_from(
+        registry_path,
+        &registry,
+        state,
+        manifest,
+        catalog,
+        |target| read_native(root, target, protected),
+    )
+}
+
+/// Native inputs frozen for the lifetime of an interactive draft.
+pub(crate) struct Snapshot {
+    pub registry: registry::RegistryLoad,
+    state: (State, Option<Fingerprint>),
+    files: BTreeMap<Target, Result<Option<Vec<u8>>, String>>,
+}
+
+impl Snapshot {
+    pub fn load(
+        root: &Path,
+        registry_path: &Path,
+        catalog: &Catalog,
+        protected: &[PathBuf],
+    ) -> Result<Self, AppError> {
+        let state = State::read_snapshot(root, protected)?;
+        let files = Target::ALL
+            .into_iter()
+            .filter(|target| {
+                state.0.owned.contains_key(target)
+                    || state.0.pending.contains_key(target)
+                    || catalog
+                        .find_agent(target.agent_key())
+                        .is_some_and(|agent| agent.enabled && super::agent_installed_for_mcp(agent))
+            })
+            .map(|target| {
+                (
+                    target,
+                    read_native(root, target, protected).map_err(|error| error.to_string()),
+                )
+            })
+            .collect();
+        Ok(Self {
+            registry: registry::RegistryLoad::read(registry_path),
+            state,
+            files,
+        })
+    }
+
+    pub fn plan(&self, path: &Path, manifest: &Manifest, catalog: &Catalog) -> Plan {
+        plan_from(
+            path,
+            &self.registry,
+            Ok(self.state.clone()),
+            manifest,
+            catalog,
+            |target| {
+                self.files
+                    .get(&target)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        Err("Target eligibility changed. Refresh the project.".into())
+                    })
+                    .map_err(|reason| AppError::McpApply { reason })
+            },
+        )
+    }
+}
+
+fn plan_from(
+    registry_path: &Path,
+    load: &registry::RegistryLoad,
+    state: Result<(State, Option<Fingerprint>), AppError>,
+    manifest: &Manifest,
+    catalog: &Catalog,
+    read: impl Fn(Target) -> Result<Option<Vec<u8>>, AppError>,
+) -> Plan {
     let supported = Target::ALL
         .iter()
         .map(|target| target.agent_key().to_owned())
@@ -204,7 +282,7 @@ pub fn plan(
             .collect(),
         ..Plan::default()
     };
-    let (state, snapshot) = match State::read_snapshot(root, protected) {
+    let (state, snapshot) = match state {
         Ok(state) => state,
         Err(error) => {
             plan.blockers.push(error.to_string());
@@ -221,21 +299,22 @@ pub fn plan(
             .any(|id| !manifest.mcp.servers.disabled.contains(id))
         || state.owned.values().any(|owned| !owned.is_empty())
         || !state.pending.is_empty();
-    let registry = match registry::load(registry_path) {
-        Ok(Some(registry)) => registry,
-        Ok(None) if !needs_registry => Registry::default(),
-        Ok(None) => {
+    let empty = Registry::default();
+    let registry = match load {
+        registry::RegistryLoad::Loaded(registry) => registry,
+        registry::RegistryLoad::Absent if !needs_registry => &empty,
+        registry::RegistryLoad::Absent => {
             plan.blockers.push(format!(
                 "required MCP registry is missing at '{}'",
                 registry_path.display()
             ));
             return plan;
         }
-        Err(error) if !needs_registry => {
+        registry::RegistryLoad::Failed(error) if !needs_registry => {
             plan.warnings.push(error.to_string());
-            Registry::default()
+            &empty
         }
-        Err(error) => {
+        registry::RegistryLoad::Failed(error) => {
             plan.blockers.push(error.to_string());
             return plan;
         }
@@ -272,19 +351,19 @@ pub fn plan(
             continue;
         }
         let inputs = FileInputs {
-            root,
-            protected,
             target,
             wants,
             owned,
             pending,
-            registry: &registry,
+            registry,
             selected: &selection.enabled_servers,
             known_selected: &known_selected,
             unresolved_preset: !selection.missing_presets.is_empty(),
             disabled: &manifest.mcp.servers.disabled,
         };
-        match plan_file(inputs, &mut plan.blockers) {
+        match read(target)
+            .and_then(|source| plan_file(inputs, source.as_deref(), &mut plan.blockers))
+        {
             Ok(file) => plan.files.push(file),
             Err(error) => plan.blockers.push(error.to_string()),
         }
@@ -293,8 +372,6 @@ pub fn plan(
 }
 
 struct FileInputs<'a> {
-    root: &'a Path,
-    protected: &'a [PathBuf],
     target: Target,
     wants: bool,
     owned: BTreeMap<String, Fingerprint>,
@@ -306,14 +383,17 @@ struct FileInputs<'a> {
     disabled: &'a [String],
 }
 
-fn plan_file(inputs: FileInputs<'_>, blockers: &mut Vec<String>) -> Result<FilePlan, AppError> {
+fn plan_file(
+    inputs: FileInputs<'_>,
+    source: Option<&[u8]>,
+    blockers: &mut Vec<String>,
+) -> Result<FilePlan, AppError> {
     let target = inputs.target;
-    let source = read_native(inputs.root, target, inputs.protected)?;
-    let mut document = NativeConfig::parse(target, source.as_deref())?;
+    let mut document = NativeConfig::parse(target, source)?;
     let entries = document.entries()?;
     let mut file = FilePlan {
         target,
-        snapshot: source.as_deref().map(Fingerprint::from_bytes),
+        snapshot: source.map(Fingerprint::from_bytes),
         pending: inputs.pending.is_some(),
         actions: Vec::new(),
         statuses: BTreeMap::new(),

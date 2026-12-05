@@ -294,6 +294,9 @@ Let:
 
 The shared Rust Library row model keys entries by kind and stable skill name or MCP ID. It compares saved and draft selection (including direct pins and exclusions), desired links, and queued targeted updates for Pending. Deployment repair uses saved state. Both interactive views consume these facts. For each selected MCP server the model accounts for all eligible clients, including uninspectable targets, and retains outstanding ownership work for other targets. Recovery takes precedence over an in-sync entry on the same target. The desktop shows Mixed when target outcomes differ and No eligible target for an enabled server with no deployment destination or outstanding work.
 
+Both frontends keep a Rust `DraftSnapshot` for the open project. It holds the saved manifest and ledger fingerprints, evaluated skills, registry read outcome, and native file observations for eligible or previously managed targets. Staging uses the captured MCP inputs. The executor compares the resulting file plans with its locked preflight before applying changes. Refresh builds a replacement snapshot and replays pending intents before publishing it. A manifest or ledger read failure leaves the previous project view available. A malformed registry yields a diagnostic, with a blocker when requested selections or existing ownership require it. After a committed save, a reload failure clears submitted intents and restricts further writes until reload succeeds.
+
+
 ---
 
 ## 5. Safety Invariants, Concurrency & Crash-Recovery Protocol

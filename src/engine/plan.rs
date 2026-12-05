@@ -144,6 +144,7 @@ pub struct PlannedMutation {
     pub initial_state: ProjectState,
     pub target_manifest: Manifest,
     pub manifest_changed: bool,
+    pub unresolved_intent: bool,
     pub target_state: ProjectState,
     pub skill_ops: Vec<PlannedSkillOp>,
     pub pending_cleanup_count: usize,
@@ -155,6 +156,17 @@ pub struct PlannedMutation {
 }
 
 impl PlannedMutation {
+    pub fn retains_edits(&self, edits: &[MutationIntent]) -> bool {
+        self.manifest_changed
+            || self.unresolved_intent
+            || edits.iter().any(|intent| {
+                matches!(
+                    intent,
+                    MutationIntent::Sync { .. } | MutationIntent::UpdateSkills(_)
+                )
+            })
+    }
+
     /// Returns `true` if any operation in the plan mutates disk state.
     pub fn has_changes(&self) -> bool {
         self.manifest_changed
@@ -180,24 +192,6 @@ pub fn plan_mutation(
     plan_mutation_with_protected(project_root, catalog, intent, &protected)
 }
 
-/// Plans interactive edits with the same project scope and path protections for both frontends.
-pub fn plan_project_draft(
-    root: &Path,
-    catalog: &Catalog,
-    edits: MutationIntent,
-    registry: Option<&Path>,
-    protected: &[PathBuf],
-) -> Result<PlannedMutation, AppError> {
-    let intent = match registry {
-        Some(path) => MutationIntent::Combined {
-            skills: Box::new(edits),
-            registry_path: path.to_owned(),
-        },
-        None => edits,
-    };
-    plan_mutation_with_protected(root, catalog, &intent, protected)
-}
-
 /// Pure testable variant of [`plan_mutation`] with explicit protected paths.
 pub fn plan_mutation_with_protected(
     project_root: &Path,
@@ -205,15 +199,84 @@ pub fn plan_mutation_with_protected(
     intent: &MutationIntent,
     protected: &[PathBuf],
 ) -> Result<PlannedMutation, AppError> {
+    let snapshot = DraftSnapshot::load(project_root, catalog, None, protected)?;
+    plan_intent(&snapshot, catalog, intent, protected, false)
+}
+
+/// Observations shared by both interactive frontends until an explicit reload.
+pub struct DraftSnapshot {
+    manifest: Manifest,
+    state: ProjectState,
+    ledger: StateLedger,
+    toml_snapshot: Option<[u8; 32]>,
+    ledger_snapshot: Option<[u8; 32]>,
+    native: Option<(PathBuf, crate::mcp::plan::Snapshot)>,
+}
+
+impl DraftSnapshot {
+    pub fn load(
+        root: &Path,
+        catalog: &Catalog,
+        registry: Option<&Path>,
+        protected: &[PathBuf],
+    ) -> Result<Self, AppError> {
+        let toml_snapshot = config::snapshot_hash(&Manifest::path_in(root))?;
+        let manifest = Manifest::load(root)?;
+        let (ledger, ledger_snapshot) = StateLedger::read_snapshot(root, protected)?;
+        let state = evaluate_project(root, catalog, &manifest, &ledger)?;
+        let native = registry
+            .map(|path| {
+                crate::mcp::plan::Snapshot::load(root, path, catalog, protected)
+                    .map(|snapshot| (path.to_owned(), snapshot))
+            })
+            .transpose()?;
+        Ok(Self {
+            manifest,
+            state,
+            ledger,
+            toml_snapshot,
+            ledger_snapshot,
+            native,
+        })
+    }
+
+    pub fn registry(&self) -> Option<&registry::RegistryLoad> {
+        self.native.as_ref().map(|(_, n)| &n.registry)
+    }
+
+    pub fn draft(
+        &self,
+        catalog: &Catalog,
+        edits: &[MutationIntent],
+        protected: &[PathBuf],
+    ) -> Result<PlannedMutation, AppError> {
+        let batch = MutationIntent::Batch(edits.to_vec());
+        let intent = match &self.native {
+            Some((registry_path, _)) => MutationIntent::Combined {
+                skills: Box::new(batch),
+                registry_path: registry_path.clone(),
+            },
+            None => batch,
+        };
+        plan_intent(self, catalog, &intent, protected, true)
+    }
+}
+
+fn plan_intent(
+    snapshot: &DraftSnapshot,
+    catalog: &Catalog,
+    intent: &MutationIntent,
+    protected: &[PathBuf],
+    interactive: bool,
+) -> Result<PlannedMutation, AppError> {
+    let project_root = &snapshot.state.project_root;
     let canonical_root = canonicalize_project_root(project_root)?;
     let toml_path = Manifest::path_in(project_root);
     let ledger_path = StateLedger::path_in(project_root);
-
-    let toml_snapshot = config::snapshot_hash(&toml_path)?;
-
-    let initial_manifest = Manifest::load(project_root)?;
-    let (ledger, ledger_snapshot) = StateLedger::read_snapshot(project_root, protected)?;
-
+    let ledger = &snapshot.ledger;
+    let initial_manifest = &snapshot.manifest;
+    let initial_state = &snapshot.state;
+    let toml_snapshot = snapshot.toml_snapshot;
     let mut hard_blockers = Vec::new();
     let mut confirmable_blockers = Vec::new();
     let mut warnings = Vec::new();
@@ -236,8 +299,6 @@ pub fn plan_mutation_with_protected(
         }
     }
 
-    let initial_state = evaluate_project(project_root, catalog, &initial_manifest, &ledger)?;
-
     let mut target_manifest = initial_manifest.clone();
     let manifest_exists = toml_snapshot.is_some();
     let mut options = MutationOptions::default();
@@ -246,12 +307,15 @@ pub fn plan_mutation_with_protected(
         &mut target_manifest,
         &IntentContext {
             catalog,
-            ledger: &ledger,
-            initial_state: &initial_state,
+            ledger,
+            initial_state,
+            interactive,
+            registry: snapshot.registry(),
             manifest_exists,
         },
         &mut options,
     )?;
+    let unresolved_intent = !options.hard_blockers.is_empty();
     hard_blockers.append(&mut options.hard_blockers);
 
     let mut normalized_initial = initial_manifest.clone();
@@ -260,7 +324,11 @@ pub fn plan_mutation_with_protected(
     let manifest_changed =
         normalized_initial != target_manifest || (options.init && !manifest_exists);
 
-    let target_state = evaluate_project(project_root, catalog, &target_manifest, &ledger)?;
+    let target_state = if target_manifest == *initial_manifest {
+        initial_state.clone()
+    } else {
+        evaluate_project(project_root, catalog, &target_manifest, ledger)?
+    };
 
     // Validate all active target directories and recorded ledger links before planning ops.
     for dir in &target_state.active_target_dirs {
@@ -472,10 +540,8 @@ pub fn plan_mutation_with_protected(
                     if *on_disk {
                         let live = skill.live_hash.as_deref().unwrap_or("");
                         let dep = skill.deployed_hash.as_deref().unwrap_or("");
-                        let matches_central = skill
-                            .central_hash
-                            .as_deref()
-                            .is_some_and(|c| c == live);
+                        let matches_central =
+                            skill.central_hash.as_deref().is_some_and(|c| c == live);
                         if live != dep && !matches_central {
                             confirmable_blockers.push(ConfirmableBlocker::LocalEditLoss {
                                 skill: name.clone(),
@@ -544,13 +610,17 @@ pub fn plan_mutation_with_protected(
     }
 
     let mcp = if let MutationIntent::Combined { registry_path, .. } = intent {
-        let plan = crate::mcp::plan::plan(
-            project_root,
-            registry_path,
-            &target_manifest,
-            catalog,
-            protected,
-        );
+        let plan = if let Some((path, native)) = &snapshot.native {
+            native.plan(path, &target_manifest, catalog)
+        } else {
+            crate::mcp::plan::plan(
+                project_root,
+                registry_path,
+                &target_manifest,
+                catalog,
+                protected,
+            )
+        };
         hard_blockers.extend(
             plan.blockers
                 .iter()
@@ -597,9 +667,10 @@ pub fn plan_mutation_with_protected(
     Ok(PlannedMutation {
         intent: intent.clone(),
         toml_snapshot,
-        ledger_snapshot,
-        initial_manifest,
-        initial_state,
+        ledger_snapshot: snapshot.ledger_snapshot,
+        initial_manifest: initial_manifest.clone(),
+        initial_state: initial_state.clone(),
+        unresolved_intent,
         target_manifest,
         manifest_changed,
         target_state,
@@ -624,6 +695,8 @@ struct MutationOptions {
 }
 
 struct IntentContext<'a> {
+    interactive: bool,
+    registry: Option<&'a registry::RegistryLoad>,
     catalog: &'a Catalog,
     ledger: &'a StateLedger,
     initial_state: &'a ProjectState,
@@ -757,7 +830,17 @@ fn apply_intent(
         }
         MutationIntent::DisableAgents(keys) => {
             for key in keys {
-                ensure_agent_eligible(context.catalog, key)?;
+                if let Err(error) = ensure_agent_eligible(context.catalog, key) {
+                    if !context.interactive {
+                        return Err(error);
+                    }
+                    options
+                        .hard_blockers
+                        .push(HardBlocker::UnavailableSelection {
+                            reason: error.to_string(),
+                        });
+                    continue;
+                }
                 if !target_manifest.agents.disabled.contains(key) {
                     target_manifest.agents.disabled.push(key.clone());
                 }
@@ -765,7 +848,17 @@ fn apply_intent(
         }
         MutationIntent::EnableAgents(keys) => {
             for key in keys {
-                ensure_agent_eligible(context.catalog, key)?;
+                if let Err(error) = ensure_agent_eligible(context.catalog, key) {
+                    if !context.interactive {
+                        return Err(error);
+                    }
+                    options
+                        .hard_blockers
+                        .push(HardBlocker::UnavailableSelection {
+                            reason: error.to_string(),
+                        });
+                    continue;
+                }
                 target_manifest.agents.disabled.retain(|k| k != key);
             }
         }
@@ -814,7 +907,22 @@ fn apply_intent(
             change,
             registry_path,
         } => {
-            crate::mcp::commands::change_selection(target_manifest, change, registry_path)?;
+            if let Some(load) = context.registry {
+                if let Err(error) = commands::change_selections_from_registry(
+                    target_manifest,
+                    std::slice::from_ref(change),
+                    load.registry(),
+                    registry_path,
+                ) {
+                    let reason = match load {
+                        registry::RegistryLoad::Failed(reason) => reason.clone(),
+                        _ => error.to_string(),
+                    };
+                    options.hard_blockers.push(HardBlocker::Mcp { reason });
+                }
+            } else {
+                commands::change_selection(target_manifest, change, registry_path)?;
+            }
         }
     }
     Ok(())
@@ -928,7 +1036,8 @@ fn ensure_agent_eligible(catalog: &Catalog, key: &str) -> Result<(), AppError> {
         }),
         Some(".agents/skills") => Err(AppError::AgentNotEligible {
             agent: key.to_string(),
-            reason: "canonical '.agents/skills' agent cannot be disabled for symlinking".to_string(),
+            reason: "canonical '.agents/skills' agent cannot be disabled for symlinking"
+                .to_string(),
         }),
         Some(_) => Ok(()),
     }
@@ -975,8 +1084,9 @@ pub fn fingerprint_foreign_entry(path: &Path) -> Result<String, AppError> {
     let meta = fs::symlink_metadata(path)
         .map_err(|e| AppError::io(format!("inspecting foreign entry '{}'", path.display()), e))?;
     if meta.file_type().is_symlink() {
-        let target = fs::read_link(path)
-            .map_err(|e| AppError::io(format!("reading foreign symlink '{}'", path.display()), e))?;
+        let target = fs::read_link(path).map_err(|e| {
+            AppError::io(format!("reading foreign symlink '{}'", path.display()), e)
+        })?;
         Ok(format!("symlink:{}", target.to_string_lossy()))
     } else if meta.is_dir() {
         let h = hash_skill_dir(path)?;
@@ -1097,7 +1207,10 @@ mod tests {
         )
         .unwrap();
         assert!(plan_dis.manifest_changed);
-        assert_eq!(plan_dis.target_manifest.skills.disabled, vec!["rust-review"]);
+        assert_eq!(
+            plan_dis.target_manifest.skills.disabled,
+            vec!["rust-review"]
+        );
 
         // Disable Branch B: manifest already removed skill, but ledger + dangling symlink remain
         let m2 = Manifest::default();
@@ -1134,10 +1247,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             branch_b.skill_ops[0].kind,
-            SkillOpKind::GuardedRemove {
-                on_disk: false,
-                ..
-            }
+            SkillOpKind::GuardedRemove { on_disk: false, .. }
         ));
     }
 
@@ -1264,7 +1374,10 @@ mod tests {
         .unwrap();
         assert_eq!(upd.skill_ops.len(), 1);
         assert_eq!(upd.skill_ops[0].skill, "standalone");
-        assert!(matches!(upd.skill_ops[0].kind, SkillOpKind::CopyAndRecord { .. }));
+        assert!(matches!(
+            upd.skill_ops[0].kind,
+            SkillOpKind::CopyAndRecord { .. }
+        ));
 
         // Canonical agent cannot be disabled
         let err = plan_mutation_with_protected(

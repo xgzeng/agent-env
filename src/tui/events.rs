@@ -274,6 +274,9 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
         KeyCode::Char('r') => {
             if let Err(e) = app.refresh_from_skills_manager() {
                 app.toast = Some(format!("Refresh failed: {e}"));
+            } else {
+                app.toast
+                    .get_or_insert_with(|| "Refreshed catalog and project state".into());
             }
         }
         _ => handle_navigation(app, key),

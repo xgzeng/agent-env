@@ -351,6 +351,9 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                             .count(),
                         preset.members.len()
                     ),
+                    None if app.library[&Kind::McpPreset][id].registry_unavailable => {
+                        "Registry unavailable".into()
+                    }
                     None => "Missing".into(),
                 };
                 Row::new(vec![
@@ -377,6 +380,8 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                 let row = &app.library[&Kind::McpServer][id];
                 let status = if row.pending {
                     "Pending"
+                } else if row.registry_unavailable {
+                    "Registry unavailable"
                 } else if server.is_none() {
                     "Missing"
                 } else if app.manifest.mcp.servers.disabled.contains(id) {
