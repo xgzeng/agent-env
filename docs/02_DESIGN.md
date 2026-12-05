@@ -638,6 +638,10 @@ shows the registry format and manual bootstrap. Enable additional mappings
 only after live verification. Validate the milestone against the
 [release scenarios](proposals/archive/mcp-support.md#acceptance-scenarios).
 
+The [v0.3 implementation plan](plans/v0.3_implementation_plan.md#storage-and-project-integration)
+specifies desktop registry writes, including validation, concurrent edit handling,
+and the boundary between editing shared definitions and reconciling a project.
+
 Observations from Linux x86-64 during the 2026-12-03 compatibility run:
 
 | Surface | Local version | Observation |
