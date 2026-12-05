@@ -3,7 +3,7 @@
 > **Status:** Active Product Specification (Integrated Skills & Project MCP Management)\
 > **Companion Documents:** [02_DESIGN.md](02_DESIGN.md) (Technical Design & Specification) · [v0.1_implementation_plan.md](plans/archive/v0.1_implementation_plan.md) (Archived Skills Plan) · [mcp_implementation_plan.md](plans/archive/mcp_implementation_plan.md) (Archived MCP Plan)\
 > **Project:** `agent-env`\
-> **Stack:** Rust + `ratatui`  
+> **Stack:** Rust, Native Shell (macOS desktop), and `ratatui` (terminal)\
 > **Platforms:** Linux & macOS (Unix symlinks on Linux & macOS; project MCP verified for Codex and Claude Code on Linux and macOS, and for Antigravity CLI on Linux)
 
 ---
@@ -12,7 +12,7 @@
 
 `agent-env` is a fast, keyboard-driven Terminal UI (TUI) and CLI for managing **project-level AI coding agent skills and MCP (Model Context Protocol) servers** inside a repository. It acts as a terminal-native project companion to [Skills Manager](https://skillsmanager.dev/) (`xingkongliang/skills-manager`) while maintaining a lightweight per-user MCP registry for reusable server and preset definitions.
 
-The macOS desktop app has a local Finder-launchable bundle. Its project page shows a searchable Library with type and status filters and expandable presets. Its Use column stages selections, and Status shows deployment state or Pending. Save commits through the Rust engine. Discard restores project settings and selections and clears queued maintenance. Open an item for its selection source, deployment details, and skill documentation or MCP transport. Agent details show target directories and shared peers. Git tracking shows how Git treats managed paths. Refresh rereads the Library and project while retaining pending edits, including individual skill updates. The [v0.2 proposal](proposals/v0.2-requirements.md) describes the remaining desktop acceptance criteria.
+The macOS desktop app has a local Finder-launchable bundle. Its project page shows a searchable Library with type and status filters and expandable presets. Its Use column stages selections, and Status shows deployment state or Pending. Save commits through the Rust engine. Discard restores project settings and selections and clears queued maintenance. Open an item for its selection source, deployment details, and skill documentation or MCP transport. Agent details show target directories and shared peers. Git tracking shows how Git treats managed paths. Refresh rereads the Library and project while retaining pending edits, including individual skill updates. The [archived v0.2 implementation plan](plans/archive/v0.2_implementation_plan.md) records local macOS acceptance.
 
 ### Why It Exists
 
@@ -47,7 +47,7 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
 ### Explicit Non-Goals (Current Baseline)
 - **Never mutating external global state**: `agent-env` never writes to `~/.skills-manager/`, `~/.config/agent-env/mcp.toml` (populated manually in this iteration), or global agent config/skill directories (`~/.codex/`, `~/.claude/`, `~/.gemini/`, etc.).
 - **Never storing or resolving secret values**: `agent-env` never reads secret values from the environment into generated files, logs, previews, or state journals, nor does it launch MCP servers, perform OAuth flows, or bypass client workspace trust/approval prompts.
-- **No skill marketplace or MCP registry editor UI yet**: installing skills from Git/`skills.sh`/`.zip` remains Skills Manager's responsibility; interactive TUI/CLI editing of `mcp.toml` definitions is deferred to a later iteration.
+- **Library authoring**. Skills Manager handles skill installation. Library management and interactive editing of `mcp.toml` definitions are scheduled for v0.3.
 - **No scripting/CI JSON contract**: human-readable CLI output only (no `--json` output contract).
 - **No per-item × per-agent matrix**: enabled project skills and enabled MCP servers apply uniformly across all eligible active project agents (`[agents] disabled` operates at the agent level).
 - **Platform boundaries**: Windows support is deferred; Antigravity IDE workspace MCP support and Antigravity CLI verification on macOS are planned for follow-up releases.

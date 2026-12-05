@@ -1,8 +1,8 @@
 # agent-env
 
-Manage project-level AI coding agent skills and MCP servers from a terminal UI
-or CLI. Skills come from Skills Manager, and project selections live in
-`.agent-env.toml`.
+Manage project-level AI coding agent skills and MCP servers from the macOS
+desktop app, terminal UI, or CLI. Skills come from Skills Manager, and project
+selections live in `.agent-env.toml`.
 
 ## Install
 
