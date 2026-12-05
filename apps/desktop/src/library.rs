@@ -2,12 +2,12 @@
 use std::collections::BTreeSet;
 
 use agent_env::library::{Kind, Row, Rows, StatusFilter};
-use nsh_base::{SelectEntry, SelectItem, button, checkbox, input, select, theme};
+use nsh_base::{SelectEntry, SelectItem, button, input, select, theme};
 use nsh_core::prelude::*;
 
 use super::ui::{
     LIBRARY_SURFACE, PENDING_FOREGROUND, PENDING_SURFACE, PRESET_SURFACE, PRESSABLE,
-    WORKSPACE_BORDER, WORKSPACE_SURFACE, library_mark, selection_mark,
+    WORKSPACE_BORDER, WORKSPACE_SURFACE, enable_switch, library_mark,
 };
 use super::{Project, Ui};
 
@@ -197,9 +197,15 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                 .px_2()
                 .py_1()
                 .text_color(|| theme().muted_foreground)
-                .child(text("Use").text_sm().w(px(36.)).text_center())
                 .child(text("Item").text_sm().pl_8().flex_1())
-                .child(text("Status").text_sm().w(px(188.))),
+                .child(text("Status").text_sm().w_32().flex_shrink_0())
+                .child(
+                    text("Enabled")
+                        .text_sm()
+                        .w_14()
+                        .flex_shrink_0()
+                        .text_center(),
+                ),
         )
         .child(dynamic(move || {
             let state = browse.get();
@@ -229,31 +235,6 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                     } else {
                         AdaptiveColor::TRANSPARENT
                     });
-                if row.editable {
-                    let ui = ui.clone();
-                    let id = id.clone();
-                    let checked = row.draft.enabled;
-                    let control_label = parent
-                        .map_or_else(|| format!("Use {label}"), |p| format!("Use {label} in {p}"));
-                    line = line.child(
-                        checkbox()
-                            .app_class(PRESSABLE)
-                            .w(px(36.))
-                            .h_7()
-                            .items_center()
-                            .justify_center()
-                            .rounded_sm()
-                            .test_id(&format!("{prefix}/use"))
-                            .checked(checked)
-                            .accessibility_label(control_label)
-                            .on_change(move |value: &bool| {
-                                ui.apply_item(kind, id.clone(), Some(*value));
-                            })
-                            .child(selection_mark(checked)),
-                    );
-                } else {
-                    line = line.child(text("—").w(px(36.)).text_center());
-                }
                 if kind.member_kind().is_some() && !row.members.is_empty() {
                     let key = (kind, id.clone());
                     let folded = state.collapsed(kind, id);
@@ -286,22 +267,26 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                 let conflict = status == "Conflict";
                 let inspect = ui.clone();
                 let item_id = id.clone();
-                let sync_ui = ui.clone();
-                let sync_id = id.clone();
-                let mut sync = view().w(px(58.)).items_center();
-                if row.can_sync() {
-                    sync = sync.child(
-                        button()
-                            .app_class(PRESSABLE)
-                            .rounded_sm()
-                            .px_2()
-                            .py_1()
-                            .test_id(&format!("{prefix}/sync"))
-                            .accessibility_label(format!("Sync {label}"))
-                            .on_press(move || sync_ui.apply_item(kind, sync_id.clone(), None))
-                            .child(text("Sync").text_sm()),
-                    );
-                }
+                let control = if row.editable {
+                    let workspace = ui.clone();
+                    let id = id.clone();
+                    let control_label = parent
+                        .as_ref()
+                        .map_or_else(|| label.clone(), |preset| format!("{label} in {preset}"));
+                    enable_switch(
+                        &format!("{prefix}/enabled"),
+                        control_label,
+                        row.draft.enabled,
+                        move |value| workspace.set_item_enabled(kind, id.clone(), *value),
+                    )
+                    .into_element()
+                } else {
+                    text("—")
+                        .w_14()
+                        .flex_shrink_0()
+                        .text_center()
+                        .into_element()
+                };
                 list = list.child(
                     line.child(
                         button()
@@ -336,7 +321,8 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                     .child(
                         text(status)
                             .test_id(&format!("{prefix}/status"))
-                            .w(px(130.))
+                            .w_32()
+                            .flex_shrink_0()
                             .text_sm()
                             .font_weight(if attention {
                                 FontWeight::SEMIBOLD
@@ -355,7 +341,7 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                                 }
                             }),
                     )
-                    .child(sync),
+                    .child(control),
                 );
             }
             list

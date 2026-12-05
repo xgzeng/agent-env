@@ -17,14 +17,14 @@ repository keeps its position. The desktop package uses the same
 Skills Manager installation, project manifest, MCP registry, and transaction
 engine as the terminal application.
 
-Search the Library by name or ID and filter by type or status. Expand a preset to change individual members. Toggling Use applies the selection immediately. Status shows the resulting deployment state.
-Open an item name to inspect its selection and deployment details. Click a named agent toggle to include or exclude that agent. Known agents show bundled vendor marks, and custom or unrecognized agents show their initial. Git tracking reports the status of managed paths. Refresh reloads the Library and project from disk.
+Search the Library by name or ID and filter by type or status. Expand a preset to change individual members. The Enabled switch at the right of each editable row applies the selection immediately. Status shows the resulting deployment state.
+Open an item name to inspect its selection and deployment details. Click an agent icon to include or exclude that agent. Enabled icons have an outline. Hover over an icon for the agent name and action. Known agents show bundled vendor marks, and custom or unrecognized agents show their initial. Git tracking reports the status of managed paths. Refresh reloads the Library and project from disk.
 
 Agent marks come from the light PNG variants in Lobe Icons
 `@lobehub/icons-static-png` 1.97.0 and are resized for the desktop controls.
 [Icon source](https://github.com/lobehub/lobe-icons) · [MIT license](assets/agents/LICENSE)
 
-Sync beside an eligible row reconciles that skill or MCP server. Sync on a preset covers its members. The app asks for confirmation before overwriting local edits. If an action stops partway, the app lists completed and pending operations. Closing the main window quits the app. Native macOS MCP deployment supports Codex and Claude Code.
+The app asks for confirmation before removing or overwriting local edits. If an action stops partway, the app lists completed and pending operations. Closing the main window quits the app. Native macOS MCP deployment supports Codex and Claude Code.
 
 Use `cargo test --workspace --locked` for Rust checks and `nsh test` from
 this directory for the Native Shell window smoke test (CLI 0.8.1).

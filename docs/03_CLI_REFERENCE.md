@@ -97,8 +97,8 @@ selection and clears its disable override. Disabling removes the direct
 selection and records an exclusion that also applies to preset members. Run
 `sync` or `sync --mcp` to apply the staged selections to native files. A
 preflight blocker prevents both kinds of selection from being saved.
-The interactive TUI and desktop app apply selections immediately and offer
-Sync for individual Library items.
+The interactive TUI and desktop app apply selections immediately. The TUI
+also offers Sync for individual items.
 
 Use `--skill` to work independently of the MCP registry or `--mcp` to work
 independently of the skill catalog and deployment state.

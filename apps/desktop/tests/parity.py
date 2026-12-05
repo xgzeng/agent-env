@@ -168,7 +168,7 @@ def run(release):
             other_link.unlink()
             manifests = {repo: (repo / ".agent-env.toml").read_bytes() for repo in (gui, tui)}
             gui_phase(gui, 11, tui)
-            assert (link / "SKILL.md").read_bytes() == (source / "keep/SKILL.md").read_bytes()
+            assert not link.exists()
             assert not other_link.exists()
             tui_link = tui / ".cursor/skills/keep"
             tui_link.unlink()

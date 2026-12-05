@@ -21,9 +21,9 @@ use nsh_core::prelude::*;
 use nsh_core::storage::Storage;
 use project::{Confirmation, Project, SaveOutcome};
 use ui::{
-    LIBRARY_SURFACE, PENDING_FOREGROUND, PRESSABLE, SELECTED_PROJECT, SIDEBAR_FOREGROUND,
-    SIDEBAR_HOVER, SIDEBAR_INDICATOR, SIDEBAR_SECONDARY, SIDEBAR_SURFACE, WORKSPACE_BORDER,
-    WORKSPACE_SURFACE, agent_mark, project_mark, selection_mark,
+    PENDING_FOREGROUND, PRESSABLE, SELECTED_PROJECT, SIDEBAR_FOREGROUND, SIDEBAR_HOVER,
+    SIDEBAR_INDICATOR, SIDEBAR_SECONDARY, SIDEBAR_SURFACE, WORKSPACE_BORDER, WORKSPACE_SURFACE,
+    agent_toggle, project_mark, selection_mark,
 };
 
 #[native_module("agent-env/native")]
@@ -69,12 +69,6 @@ impl Workspace {
         let Some(project) = &mut self.project else {
             return;
         };
-        if matches!(intent, MutationIntent::ReconcileItem { enabled: None, .. })
-            && let Err(error) = project.refresh_local()
-        {
-            self.message = error;
-            return;
-        }
         if let Err(error) = project.stage(intent) {
             self.message = error;
             return;
@@ -152,7 +146,7 @@ impl Ui {
         self.edit(|workspace| workspace.apply(intent));
     }
 
-    fn apply_item(&self, kind: agent_env::library::Kind, id: String, enabled: Option<bool>) {
+    fn set_item_enabled(&self, kind: agent_env::library::Kind, id: String, enabled: bool) {
         self.edit(|workspace| {
             if let Some(project) = &workspace.project {
                 workspace.apply(project.item_intent(kind, id, enabled));
@@ -378,33 +372,15 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
     for agent in &plan.target_state.agents {
         let key = &agent.info.key;
         let enabled = !agent.project_disabled;
-        let pending = saved.agents.disabled.contains(key) != agent.project_disabled;
         let change = if enabled {
             MutationIntent::DisableAgents(vec![key.clone()])
         } else {
             MutationIntent::EnableAgents(vec![key.clone()])
         };
         let workspace = ui.clone();
-        let mut control = checkbox()
-            .app_class(PRESSABLE)
-            .test_id(&format!("target-agent-{key}"))
-            .accessibility_label(agent.info.display_name.clone())
-            .checked(enabled)
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .rounded_md()
-            .bg(LIBRARY_SURFACE)
-            .px_2()
-            .py_1()
-            .on_change(move |_: &bool| workspace.apply(change.clone()))
-            .child(agent_mark(&agent.info))
-            .child(text(agent.info.display_name.clone()).text_sm())
-            .child(selection_mark(enabled));
-        if pending {
-            control = control.child(text("Pending").text_sm().text_color(PENDING_FOREGROUND));
-        }
-        agents = agents.child(control);
+        agents = agents.child(agent_toggle(&agent.info, enabled, move |_| {
+            workspace.apply(change.clone())
+        }));
     }
     if !plan.target_state.agents.is_empty() {
         settings = settings.child(agents);

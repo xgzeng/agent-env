@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use agent_env::skills_manager::AgentInfo;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use nsh_base::theme;
+use nsh_base::{checkbox, switch, theme, tooltip};
 use nsh_core::prelude::*;
 
 pub(super) const PRESSABLE: &str =
@@ -79,7 +79,44 @@ macro_rules! vendor_logo {
     }};
 }
 
-pub(super) fn agent_mark(agent: &AgentInfo) -> impl IntoElement + use<> {
+pub(super) fn agent_toggle<F: Fn(&bool) + 'static>(
+    agent: &AgentInfo,
+    enabled: bool,
+    on_change: F,
+) -> impl IntoElement + use<F> {
+    let action = if enabled { "Disable" } else { "Enable" };
+    checkbox()
+        .test_id(&format!("target-agent-{}", agent.key))
+        .accessibility_label(agent.display_name.clone())
+        .checked(enabled)
+        .on_change(on_change)
+        .app_class(PRESSABLE)
+        .w_9()
+        .h_9()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .border_1()
+        .border_color(if enabled {
+            SAVE_SURFACE
+        } else {
+            AdaptiveColor::TRANSPARENT
+        })
+        .tooltip(
+            tooltip()
+                .rounded_md()
+                .bg(LIBRARY_SURFACE)
+                .border_1()
+                .border_color(WORKSPACE_BORDER)
+                .px_2()
+                .py_1()
+                .child(text(format!("{action} {}", agent.display_name)).text_sm()),
+        )
+        .child(agent_mark(agent, enabled))
+}
+
+fn agent_mark(agent: &AgentInfo, enabled: bool) -> impl IntoElement + use<> {
     let logo = if agent.is_custom {
         None
     } else {
@@ -107,7 +144,8 @@ pub(super) fn agent_mark(agent: &AgentInfo) -> impl IntoElement + use<> {
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded_sm();
+        .rounded_sm()
+        .opacity(if enabled { 1.0 } else { 0.65 });
     if let Some(logo) = logo {
         tile.bg(VENDOR_ICON_SURFACE).child(image(logo).w_4().h_4())
     } else {
@@ -156,4 +194,30 @@ pub(super) fn selection_mark(checked: bool) -> impl IntoElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(SAVE_FOREGROUND),
         )
+}
+
+pub(super) fn enable_switch<F: Fn(&bool) + 'static>(
+    id: &str,
+    label: String,
+    enabled: bool,
+    on_change: F,
+) -> impl IntoElement + use<F> {
+    switch()
+        .test_id(id)
+        .accessibility_label(label)
+        .checked(enabled)
+        .on_change(on_change)
+        .app_class(PRESSABLE)
+        .w_14()
+        .h_7()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .track_class("w-9 rounded-full p-0.5 transition-colors")
+        .track_style(|s| {
+            s.bg(|| theme().muted_foreground)
+                .checked(|s| s.bg(SAVE_SURFACE))
+        })
+        .thumb_class("size-4 rounded-full bg-background transition-transform checked:translate-x-4")
 }

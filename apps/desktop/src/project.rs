@@ -73,13 +73,8 @@ impl Project {
         self.plan.clone_from(&self.saved_plan);
     }
 
-    pub fn item_intent(
-        &self,
-        kind: library::Kind,
-        id: String,
-        enabled: Option<bool>,
-    ) -> MutationIntent {
-        MutationIntent::library_item(kind, id, enabled, Some(&self.registry_path))
+    pub fn item_intent(&self, kind: library::Kind, id: String, enabled: bool) -> MutationIntent {
+        MutationIntent::library_item(kind, id, Some(enabled), Some(&self.registry_path))
     }
 
     pub fn dirty(&self) -> bool {
@@ -139,10 +134,6 @@ impl Project {
         self.snapshot
             .registry()
             .and_then(registry::RegistryLoad::registry)
-    }
-
-    pub fn refresh_local(&mut self) -> Result<(), String> {
-        self.refresh_with_catalog(self.catalog.clone())
     }
 
     pub fn refresh(&mut self) -> Result<(), String> {
