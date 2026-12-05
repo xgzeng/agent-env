@@ -1,4 +1,5 @@
 """Run the disposable GUI/TUI Save and recovery walkthrough (Python 3.11+, macOS)."""
+import argparse
 import fcntl
 import hashlib
 import json
@@ -109,9 +110,10 @@ def snapshot(repo, phase, source):
     return manifest, ignore.read_bytes() if ignore.exists() else None
 
 
-def run():
-    subprocess.run(["cargo","build","--locked","-p","agent-env"],cwd=ROOT,check=True)
-    binary = ROOT / "target/debug/agent-env"
+def run(release):
+    profile_flags = ["--release"] if release else []
+    subprocess.run(["cargo", "build", "--locked", "-p", "agent-env", *profile_flags], cwd=ROOT, check=True)
+    binary = ROOT / "target" / ("release" if release else "debug") / "agent-env"
     nsh = os.environ.get("NSH_BIN") or shutil.which("nsh")
     if not nsh:
         raise SystemExit("Set NSH_BIN to the installed Native Shell 0.8.1 binary.")
@@ -129,7 +131,7 @@ def run():
                 entry.write('import {test} from "nsh/test";\nimport {checkProject} from "./tests/library";\n'
                             f'test("Library phase {phase}", async () => checkProject({json.dumps(str(repo))},{phase},{json.dumps(str(other)) if other else "undefined"}));')
                 entry.flush()
-                subprocess.run([nsh,"test",Path(entry.name).name],cwd=DESKTOP,env=env,check=True)
+                subprocess.run([nsh, "test", *profile_flags, Path(entry.name).name], cwd=DESKTOP, env=env, check=True)
             for phase, indexes in enumerate(operations, 1):
                 gui_phase(gui,phase)
                 keys = "".join(toggle(i) for i in indexes)
@@ -165,4 +167,6 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", action="store_true", help="verify optimized CLI and desktop builds")
+    run(parser.parse_args().release)

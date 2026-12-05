@@ -31,9 +31,9 @@ impl Target {
     /// Indicates whether this build has verified rendering mappings for the target.
     #[must_use]
     pub const fn has_verified_mappings(self) -> bool {
-        match self {
-            Self::Codex | Self::ClaudeCode | Self::Antigravity => cfg!(target_os = "linux"),
-        }
+        !super::capabilities::Capabilities::for_target(self)
+            .mappings
+            .is_empty()
     }
 
     /// Returns the Skills Manager agent key for this target.

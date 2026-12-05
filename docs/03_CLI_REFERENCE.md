@@ -164,6 +164,11 @@ MCP on the next MCP-inclusive sync. A shared skills directory keeps its links
 while another active agent uses it. Canonical copies in `.agents/skills/` stay
 available when a supported MCP agent using that directory is excluded.
 
+On macOS, native MCP deployment, removal, and recovery are enabled for Codex
+and Claude Code. Linux also supports Antigravity CLI. Unsupported mappings
+block Sync before it writes the manifest, ownership ledger, or native config.
+[Client compatibility](02_DESIGN.md#94-target-verification-and-open-design-work)
+
 ### relinquish
 
 ```text

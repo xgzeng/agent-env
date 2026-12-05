@@ -286,6 +286,7 @@ pub fn review_relinquishment(
             reason: "invalid MCP server ID".into(),
         });
     }
+    super::capabilities::Capabilities::for_target(target).require_recovery(target)?;
     let root = crate::fs_ops::canonicalize_project_root(root)?;
     let (initial, state_snapshot) = State::read_snapshot(&root, protected)?;
     let live = live_entry(&root, protected, target, id)?;
@@ -334,6 +335,7 @@ pub fn apply_relinquishment(
         });
     }
     let lock = ProjectLock::try_acquire(&root, protected)?;
+    super::capabilities::Capabilities::for_target(target).require_recovery(target)?;
     let (mut state, actual_snapshot) = State::read_snapshot(&root, protected)?;
     if actual_snapshot != state_snapshot || live_entry(&root, protected, target, &id)? != live {
         return Err(AppError::McpApply {

@@ -4,6 +4,7 @@
 import argparse
 import errno
 import fcntl
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -19,13 +20,14 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import termios
+import tomllib
 from threading import Thread
 from time import monotonic
 
 
 TOKEN = "local-compatibility-fixture"
 TOOL = "fixture_tool"
-IDS = ("fixture_stdio", "fixture_http_bearer", "fixture_http_header")
+MAPPINGS = ("stdio", "identity", "rename", "http", "bearer", "header", "combined")
 
 
 def response(request):
@@ -43,14 +45,16 @@ def response(request):
     return {"jsonrpc": "2.0", "id": request["id"], "result": result}
 
 
-def stdio_fixture(marker):
+def stdio_fixture(marker, mapping):
     marker = Path(marker)
     marker.with_suffix(".started").touch()
     for line in sys.stdin:
         request = json.loads(line)
         if "id" not in request:
             continue
-        if request["method"] == "initialize" and os.environ.get("FIXTURE_CHILD_TOKEN") == TOKEN:
+        if request["method"] == "initialize" and (
+            mapping == "stdio" or os.environ.get("FIXTURE_CHILD_TOKEN") == TOKEN
+        ):
             marker.touch()
         print(json.dumps(response(request)), flush=True)
 
@@ -65,7 +69,10 @@ class HttpFixture(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.server.contact_count += 1
-        if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+        if self.path in {"/bearer", "/header", "/combined"} and self.headers.get("Authorization") != f"Bearer {TOKEN}":
+            self.send_error(401)
+            return
+        if self.path == "/combined" and self.headers.get("X-Fixture") != f"Bearer {TOKEN}":
             self.send_error(401)
             return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -83,57 +90,71 @@ class HttpFixture(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def check_config(project, target, env, url, marker, agent_env):
-    argv = [str(Path(__file__).resolve()), "--fixture-child", str(marker)]
-    if target == "codex":
-        command = json.dumps(sys.executable)
-        config = project / ".codex" / "config.toml"
-        native = f"""
-[mcp_servers.fixture_stdio]
-command = {command}
-args = {json.dumps(argv)}
-env_vars = ["FIXTURE_CHILD_TOKEN"]
-[mcp_servers.fixture_http_bearer]
-url = "{url}/bearer"
-bearer_token_env_var = "FIXTURE_HTTP_TOKEN"
-[mcp_servers.fixture_http_header]
-url = "{url}/header"
-env_http_headers = {{ Authorization = "FIXTURE_HTTP_HEADER" }}
-"""
-    else:
-        config = project / ".mcp.json"
-        native = json.dumps({"mcpServers": {
-            IDS[0]: {"command": sys.executable, "args": argv, "env": {"FIXTURE_CHILD_TOKEN": "${FIXTURE_SOURCE_TOKEN}"}},
-            IDS[1]: {"type": "http", "url": f"{url}/bearer", "headers": {"Authorization": "Bearer ${FIXTURE_HTTP_TOKEN}"}},
-            IDS[2]: {"type": "http", "url": f"{url}/header", "headers": {"Authorization": "${FIXTURE_HTTP_HEADER}"}},
-        }})
+def check_config(project, target, env, url, marker, agent_env, mappings, lifecycle):
+    config = project / (".codex/config.toml" if target == "codex" else ".mcp.json")
+    native_entries = {}
+    registry_entries = []
+    for mapping in mappings:
+        server_id = f"fixture_{mapping}"
+        native = {}
+        registry_entries.append(f"[servers.{server_id}.connection]")
+        if mapping in {"stdio", "identity", "rename"}:
+            argv = [str(Path(__file__).resolve()), "--fixture-child", str(marker) + "_" + mapping,
+                    "--child-mapping", mapping]
+            native.update(command=sys.executable, args=argv)
+            registry_entries.extend(('transport = "stdio"', f"command = {json.dumps(sys.executable)}",
+                                     f"args = {json.dumps(argv)}"))
+            if mapping != "stdio":
+                source = "FIXTURE_SOURCE_TOKEN" if mapping == "rename" else "FIXTURE_CHILD_TOKEN"
+                if target == "codex":
+                    if mapping == "rename":
+                        raise RuntimeError("Codex stdio renderer has no environment rename mapping")
+                    native["env_vars"] = [source]
+                else:
+                    native["env"] = {"FIXTURE_CHILD_TOKEN": "${" + source + "}"}
+                registry_entries.append(f'env = {{ FIXTURE_CHILD_TOKEN = "{source}" }}')
+        else:
+            endpoint = f"{url}/{mapping}"
+            native["url"] = endpoint
+            registry_entries.extend(('transport = "http"', f"url = {json.dumps(endpoint)}"))
+            if target != "codex":
+                native["type"] = "http"
+            if mapping in {"bearer", "combined"}:
+                registry_entries.append('bearer_token_env_var = "FIXTURE_HTTP_TOKEN"')
+                if target == "codex":
+                    native["bearer_token_env_var"] = "FIXTURE_HTTP_TOKEN"
+                else:
+                    native["headers"] = {"Authorization": "Bearer ${FIXTURE_HTTP_TOKEN}"}
+            if mapping in {"header", "combined"}:
+                header = "Authorization" if mapping == "header" else "X-Fixture"
+                registry_entries.append(f'header_env = {{ {header} = "FIXTURE_HTTP_HEADER" }}')
+                if target == "codex":
+                    native["env_http_headers"] = {header: "FIXTURE_HTTP_HEADER"}
+                else:
+                    native.setdefault("headers", {})[header] = "${FIXTURE_HTTP_HEADER}"
+        native_entries[server_id] = native
 
     if agent_env is None:
         config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text(native)
+        if target == "codex":
+            lines = []
+            for server_id, entry in native_entries.items():
+                lines.append(f"[mcp_servers.{server_id}]")
+                for key, value in entry.items():
+                    encoded = json.dumps(value)
+                    if isinstance(value, dict):
+                        encoded = "{ " + ", ".join(f"{k} = {json.dumps(v)}" for k, v in value.items()) + " }"
+                    lines.append(f"{key} = {encoded}")
+            config.write_text("\n".join(lines))
+        else:
+            config.write_text(json.dumps({"mcpServers": native_entries}))
         return
 
     home = Path(env["HOME"])
     registry = Path(env["XDG_CONFIG_HOME"]) / "agent-env" / "mcp.toml"
     registry.parent.mkdir(parents=True)
-    source = "FIXTURE_CHILD_TOKEN" if target == "codex" else "FIXTURE_SOURCE_TOKEN"
-    registry.write_text(f"""version = 1
-[presets.fixture]
-members = {json.dumps(IDS)}
-[servers.fixture_stdio.connection]
-transport = "stdio"
-command = {json.dumps(sys.executable)}
-args = {json.dumps(argv)}
-env = {{ FIXTURE_CHILD_TOKEN = "{source}" }}
-[servers.fixture_http_bearer.connection]
-transport = "http"
-url = "{url}/bearer"
-bearer_token_env_var = "FIXTURE_HTTP_TOKEN"
-[servers.fixture_http_header.connection]
-transport = "http"
-url = "{url}/header"
-header_env = {{ Authorization = "FIXTURE_HTTP_HEADER" }}
-""")
+    registry.write_text("\n".join(["version = 1", "[presets.fixture]",
+                                  f"members = {json.dumps(list(native_entries))}", *registry_entries]))
     manager = home / ".skills-manager"
     manager.mkdir()
     (manager / "skills-manager.db").write_text("fixture")
@@ -142,19 +163,89 @@ header_env = {{ Authorization = "FIXTURE_HTTP_HEADER" }}
     cli.write_text(f"#!/bin/sh\n[ \"$*\" = '--json agents list' ] || exit 1\ncat <<'CATALOG'\n{catalog}\nCATALOG\n")
     cli.chmod(0o700)
     base = [agent_env, "--project", str(project), "--skills-manager-cli", str(cli)]
-    for args in (["preset", "enable", "--mcp", "fixture"], ["sync", "--mcp", "--dry-run"], ["sync", "--mcp"]):
-        result = subprocess.run(base + args, env=env, text=True, capture_output=True, timeout=15)
+
+    def run(*args):
+        result = subprocess.run(base + list(args), env=env, text=True, capture_output=True, timeout=15)
         if TOKEN in result.stdout + result.stderr:
             raise RuntimeError("agent-env disclosed the fixture credential")
         if result.returncode != 0:
             raise RuntimeError(f"agent-env {' '.join(args)} failed: {result.stderr.strip()}")
+        return result.stdout
+
+    if lifecycle:
+        sibling = {"command": sys.executable, "args": [
+            str(Path(__file__).resolve()), "--fixture-child", str(marker) + "_sibling",
+            "--child-mapping", "stdio",
+        ]}
+        config.parent.mkdir(parents=True, exist_ok=True)
+        if target == "codex":
+            config.write_text(
+                'model = "fixture-model"\n[mcp_servers.fixture_sibling]\n'
+                f'command = {json.dumps(sibling["command"])}\nargs = {json.dumps(sibling["args"])}\n'
+            )
+        else:
+            config.write_text(json.dumps({
+                "fixtureSetting": True, "mcpServers": {"fixture_sibling": sibling},
+            }))
+    for args in (("preset", "enable", "--mcp", "fixture"), ("sync", "--mcp", "--dry-run"), ("sync", "--mcp")):
+        run(*args)
     if not config.is_file() or TOKEN in config.read_text():
         raise RuntimeError("generated native configuration must contain references only")
+    return config, run
+
+
+def verify_lifecycle(project, target, binary, env, url, marker, config, run):
+    probe = probe_codex if target == "codex" else probe_claude
+    sibling_marker = Path(f"{marker}_sibling")
+    ledger = project / ".agent-env.lock"
+    state = tomllib.loads(ledger.read_text())
+    fingerprint = state["mcp"]["owned"][target]["fixture_stdio"]
+
+    run("preset", "disable", "--mcp", "fixture")
+    run("sync", "--mcp")
+    native = config.read_bytes()
+    parsed = tomllib.loads(native.decode()) if target == "codex" else json.loads(native)
+    setting = ("model", "fixture-model") if target == "codex" else ("fixtureSetting", True)
+    servers_key = "mcp_servers" if target == "codex" else "mcpServers"
+    if parsed.get(setting[0]) != setting[1] or set(parsed[servers_key]) != {"fixture_sibling"}:
+        raise RuntimeError("removal failed to preserve unrelated config")
+    sibling_marker.unlink()
+    probe(binary, project, env, url, ["fixture_sibling"])
+    if not sibling_marker.exists():
+        raise RuntimeError("client did not initialize the unmanaged sibling after removal")
+
+    # Recreate the journal left if the recorded deletion landed before ownership finalized.
+    checksum, payload = ledger.read_bytes().split(b"\n", 1)
+    payload += f"""
+[mcp.owned.{target}]
+fixture_stdio = {fingerprint}
+
+[mcp.pending.{target}.entries.fixture_stdio]
+before = {{ present = {fingerprint} }}
+after = "absent"
+ownership = "removed"
+approved = false
+""".encode()
+    prefix, _, _ = checksum.rpartition(b" ")
+    ledger.write_bytes(prefix + b" " + sha256(payload).hexdigest().encode() + b"\n" + payload)
+    preview = run("sync", "--mcp", "--dry-run")
+    if "Recover ownership for MCP server 'fixture_stdio'" not in preview:
+        raise RuntimeError("interrupted deletion was not classified as completed")
+    run("sync", "--mcp")
+    if config.read_bytes() != native:
+        raise RuntimeError("ownership recovery changed the native config")
+    if "already in sync" not in run("sync", "--mcp").lower():
+        raise RuntimeError("second sync still has recovery work")
+    sibling_marker.unlink()
+    probe(binary, project, env, url, ["fixture_sibling"])
+    if not sibling_marker.exists():
+        raise RuntimeError("client did not initialize the unmanaged sibling after recovery")
+    print(f"{target}: live removal and interrupted deletion recovery passed", flush=True)
 
 
 def configure_codex(env, url, trusted_project=None):
     home = Path(env["HOME"]) / ".codex"
-    home.mkdir()
+    home.mkdir(exist_ok=True)
     env["CODEX_HOME"] = str(home)
     config = f"""model_provider = "fixture"
 cli_auth_credentials_store = "file"
@@ -169,7 +260,7 @@ trust_level = "trusted"
     (home / "config.toml").write_text(config)
 
 
-def probe_codex(binary, project, env, url):
+def probe_codex(binary, project, env, url, ids):
     configure_codex(env, url, trusted_project=project)
     proc = subprocess.Popen([binary, "app-server", "--stdio"], cwd=project, env=env,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -205,7 +296,7 @@ def probe_codex(binary, project, env, url):
         rpc("initialize", {"clientInfo": {"name": "agent-env-live-compat", "version": "1"}}, 1)
         rpc("initialized", {})
         thread = rpc("thread/start", {"cwd": str(project), "ephemeral": True}, 2)["thread"]["id"]
-        for number, server in enumerate(IDS, start=3):
+        for number, server in enumerate(ids, start=3):
             status = rpc("mcpServerStatus/list", {"threadId": thread, "serverName": server}, number)
             if TOOL not in json.dumps(status):
                 raise RuntimeError(f"Codex did not discover {server}")
@@ -220,7 +311,7 @@ def configure_claude(env, url):
                 "DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "MCP_TIMEOUT": "5000"})
 
 
-def probe_claude(binary, project, env, url):
+def probe_claude(binary, project, env, url, ids):
     configure_claude(env, url)
     env["CLAUDE_CONFIG_DIR"] = str(Path(env["HOME"]) / ".claude")
 
@@ -229,15 +320,15 @@ def probe_claude(binary, project, env, url):
                                 capture_output=True, timeout=12, check=True)
         return result.stdout
 
-    if status().count("Pending approval") != len(IDS):
+    if status().count("Pending approval") != len(ids):
         raise RuntimeError("Claude Code did not detect every project server before approval")
-    result = status("--settings", json.dumps({"enabledMcpjsonServers": IDS}))
-    for server in IDS:
+    result = status("--settings", json.dumps({"enabledMcpjsonServers": ids}))
+    for server in ids:
         if not any(line.startswith(f"{server}:") and "Connected" in line for line in result.splitlines()):
             raise RuntimeError(f"Claude Code did not connect to {server} after approval")
 
 
-def probe_interactive(target, binary, project, env, url, marker, server):
+def probe_interactive(target, binary, project, env, url, markers, server, ids, endpoints):
     env.update({"TERM": "xterm-256color", "BROWSER": "false"})
     if target == "codex":
         configure_codex(env, url)
@@ -252,10 +343,12 @@ def probe_interactive(target, binary, project, env, url, marker, server):
             "theme": "dark",
             "customApiKeyResponses": {"approved": [token], "rejected": []},
         }))
-        choices = [
-            (("Yes, I trust this folder",), b"\x1b[B\r"),
-            (("Enable selected", *IDS), b"\x1b[B" * len(IDS) + b"\r"),
-        ]
+        approval = (
+            (("Use this MCP server", *ids), b"\x1b[A\x1b[A\r")
+            if len(ids) == 1
+            else (("Enable selected", *ids), b"\x1b[B" * len(ids) + b"\r")
+        )
+        choices = [(("Yes, I trust this folder",), b"\x1b[B\r"), approval]
 
     master, slave = pty.openpty()
     proc = None
@@ -296,12 +389,12 @@ def probe_interactive(target, binary, project, env, url, marker, server):
             ready = monotonic() + 0.5
             while monotonic() < ready:
                 read_terminal()
-            if marker.with_suffix(".started").exists() or server.contact_count:
+            if any(marker.with_suffix(".started").exists() for marker in markers) or server.contact_count:
                 raise RuntimeError(f"MCP connected before interactive approval: {prompts[0]}")
             os.write(master, keys)
 
         deadline = monotonic() + 15
-        while not marker.exists() or server.initialized != {"/bearer", "/header"}:
+        while not all(marker.exists() for marker in markers) or server.initialized != endpoints:
             if monotonic() >= deadline:
                 raise RuntimeError("MCP fixtures did not connect after interactive approval")
             read_terminal()
@@ -317,16 +410,18 @@ def probe_interactive(target, binary, project, env, url, marker, server):
         os.close(master)
 
 
-def run_probe(target, binary, agent_env, interactive):
+def run_probe(target, binary, agent_env, interactive, mappings, lifecycle):
     with TemporaryDirectory(prefix=f"agent-env-{target}-") as directory:
         root = Path(directory).resolve()
         project, home = root / "project", root / "home"
         project.mkdir()
-        home.mkdir()
+        home.mkdir(exist_ok=True)
         env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(home),
                "XDG_CONFIG_HOME": str(home / ".config"), "FIXTURE_HTTP_TOKEN": TOKEN,
                "FIXTURE_HTTP_HEADER": f"Bearer {TOKEN}"}
-        env["FIXTURE_CHILD_TOKEN" if target == "codex" else "FIXTURE_SOURCE_TOKEN"] = TOKEN
+        env["FIXTURE_SOURCE_TOKEN"] = TOKEN
+        if "identity" in mappings:
+            env["FIXTURE_CHILD_TOKEN"] = TOKEN
         subprocess.run(["git", "init", "-q", str(project)], env=env, check=True)
         version = subprocess.run([binary, "--version"], env=env, capture_output=True, text=True,
                                  timeout=10, check=True).stdout.strip()
@@ -337,20 +432,30 @@ def run_probe(target, binary, agent_env, interactive):
             try:
                 url = f"http://127.0.0.1:{server.server_port}"
                 marker = root / "stdio-passed"
-                check_config(project, target, env, url, marker, agent_env)
-                if marker.with_suffix(".started").exists() or server.contact_count:
+                ids = [f"fixture_{mapping}" for mapping in mappings]
+                markers = [Path(f"{marker}_{mapping}") for mapping in mappings
+                           if mapping in {"stdio", "identity", "rename"}]
+                endpoints = {f"/{mapping}" for mapping in mappings
+                             if mapping in {"http", "bearer", "header", "combined"}}
+                config_run = check_config(project, target, env, url, marker, agent_env, mappings, lifecycle)
+                if lifecycle:
+                    ids.append("fixture_sibling")
+                    markers.append(Path(f"{marker}_sibling"))
+                if any(marker.with_suffix(".started").exists() for marker in markers) or server.contact_count:
                     raise RuntimeError("config generation launched a server or contacted the fixture endpoint")
                 if interactive:
-                    probe_interactive(target, binary, project, env, url, marker, server)
+                    probe_interactive(target, binary, project, env, url, markers, server, ids, endpoints)
                 else:
                     probe = probe_codex if target == "codex" else probe_claude
-                    probe(binary, project, env, url)
-                if not marker.is_file() or server.initialized != {"/bearer", "/header"}:
+                    probe(binary, project, env, url, ids)
+                if not all(marker.is_file() for marker in markers) or server.initialized != endpoints:
                     raise RuntimeError("fixture did not see all requested credential mappings")
+                if lifecycle:
+                    verify_lifecycle(project, target, binary, env, url, marker, *config_run)
             finally:
                 server.shutdown()
         approval = " after interactive approval" if interactive else ""
-        print(f"{target} ({version}): stdio, authenticated bearer and authenticated headers passed{approval}", flush=True)
+        print(f"{target} ({version}): {', '.join(mappings)} passed{approval}", flush=True)
 
 
 def main():
@@ -359,10 +464,13 @@ def main():
     parser.add_argument("--claude", metavar="EXECUTABLE")
     parser.add_argument("--agent-env", metavar="EXECUTABLE", help="exercise configuration generated by agent-env")
     parser.add_argument("--interactive", action="store_true", help="exercise native trust and MCP approval prompts")
+    parser.add_argument("--lifecycle", action="store_true", help="verify generated stdio removal and recovery")
+    parser.add_argument("--mapping", choices=MAPPINGS, action="append", help="probe a specific mapping")
+    parser.add_argument("--child-mapping", default="identity", help=argparse.SUPPRESS)
     parser.add_argument("--fixture-child", metavar="MARKER", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.fixture_child:
-        stdio_fixture(args.fixture_child)
+        stdio_fixture(args.fixture_child, args.child_mapping)
         return
     targets = [(name, binary) for name, binary in [("codex", args.codex), ("claude_code", args.claude)] if binary]
     if not targets:
@@ -376,7 +484,13 @@ def main():
 
     agent_env = executable(args.agent_env) if args.agent_env else None
     for target, binary in targets:
-        run_probe(target, executable(binary), agent_env, args.interactive)
+        default = "identity" if target == "codex" else "rename"
+        mappings = args.mapping or [default, "bearer", "header"]
+        if "identity" in mappings and "rename" in mappings:
+            parser.error("probe identity and rename in separate runs to verify independent environment handoff")
+        if args.lifecycle and (not agent_env or mappings != ["stdio"] or args.interactive):
+            parser.error("--lifecycle requires --agent-env and --mapping stdio in CLI mode")
+        run_probe(target, executable(binary), agent_env, args.interactive, mappings, args.lifecycle)
 
 
 if __name__ == "__main__":

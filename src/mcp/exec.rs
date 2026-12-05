@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::error::{AppError, HardBlocker};
 use crate::fs_ops::{ProjectLock, canonicalize_project_root, generate_nonce_hex16};
 
+use super::capabilities::Capabilities;
 use super::journal::{
     FileIdentity, Fingerprint, Ownership, PendingFile, STAGING_PREFIX, STATE_PATH, Staging, State,
 };
@@ -152,6 +153,25 @@ fn apply_files(
             changed_file: STATE_PATH.into(),
         }
         .into());
+    }
+    for file in &plan.files {
+        let capabilities = Capabilities::for_target(file.target);
+        if state.pending.contains_key(&file.target) {
+            capabilities.require_recovery(file.target)?;
+        }
+        if !capabilities.removal
+            && file
+                .actions
+                .iter()
+                .any(|action| matches!(action.kind, ActionKind::Remove | ActionKind::Forget))
+        {
+            return Err(AppError::McpApply {
+                reason: format!(
+                    "MCP removal for {} is unverified on this platform",
+                    file.target.agent_key()
+                ),
+            });
+        }
     }
     crate::project_state::recover(lock, protected)?;
     for file in &plan.files {

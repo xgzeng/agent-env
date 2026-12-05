@@ -55,8 +55,8 @@ agent-env enable local-search
 agent-env sync --mcp
 ```
 
-MCP deployment is verified on Linux for Codex, Claude Code, and Google
-Antigravity CLI. [Compatibility matrix](docs/02_DESIGN.md#94-target-verification-and-open-design-work)
+MCP deployment supports Codex and Claude Code on Linux and macOS, and
+Google Antigravity CLI on Linux. [Compatibility matrix](docs/02_DESIGN.md#94-target-verification-and-open-design-work)
 
 ## Documentation
 

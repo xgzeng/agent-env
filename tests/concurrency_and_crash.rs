@@ -415,7 +415,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     assert!(!ws.project.join(".codex/skills/s2").exists());
     assert!(!StateLedger::load(&ws.project).unwrap().deployed.contains_key("s2"));
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
     use std::os::unix::fs::PermissionsExt;
@@ -550,7 +550,7 @@ command = "fixture-command"
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
     use agent_env::config::Manifest;
@@ -685,7 +685,7 @@ command = "second-command"
     assert!(state.pending.is_empty());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
     use agent_env::config::Manifest;
@@ -745,7 +745,7 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
     assert!(!plan(&ws.project, &registry, &manifest, &catalog, &[]).has_changes());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_retries_approved_removal_without_persisting_native_credentials() {
     use agent_env::config::Manifest;
@@ -828,7 +828,7 @@ fn mcp_retries_approved_removal_without_persisting_native_credentials() {
     assert!(updated.contains("external-edit"));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
     use agent_env::mcp::adapters::NativeConfig;
@@ -976,7 +976,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
     assert_eq!(fs::read(&native).unwrap(), edited);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
     use std::process::Command;
@@ -1040,7 +1040,7 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
     assert!(!retry.mcp.unwrap().has_changes());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() {
     let ws = common::TestWorkspace::new();
@@ -1106,7 +1106,7 @@ fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() 
     assert!(matches!(result, CommitOutcome::Applied(summary) if summary.mcp_actions.len() == 2));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrictions() {
     use std::os::unix::fs::PermissionsExt;
@@ -1199,7 +1199,7 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     use std::process::Command;
@@ -1285,5 +1285,92 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     assert_eq!(State::load(&ws.project, &[]).unwrap(), mcp_before);
     for (path, bytes) in preserved {
         assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
+    use std::os::unix::fs::MetadataExt;
+
+    use agent_env::mcp::journal::{
+        EntryState, FileIdentity, Fingerprint, Ownership, PendingFile, Staging, State, Transition,
+    };
+    use agent_env::mcp::paths::Target;
+
+    for scenario in ["owned", "staging", "transition"] {
+        let ws = common::TestWorkspace::new();
+        let target = Target::Antigravity;
+        let native = ws.project.join(target.relative_path());
+        fs::create_dir_all(native.parent().unwrap()).unwrap();
+        let native_bytes = br#"{"mcpServers":{"example":{"command":"unmanaged"}}}"#;
+        fs::write(&native, native_bytes).unwrap();
+        let stage = native.with_file_name(".agent-env-mcp-stage.0123456789abcdef");
+        fs::write(&stage, "staging fixture").unwrap();
+        let meta = fs::metadata(&stage).unwrap();
+        let registry = ws.home.join(".config/agent-env/mcp.toml");
+        fs::create_dir_all(registry.parent().unwrap()).unwrap();
+        fs::write(&registry, "version = 1").unwrap();
+        let catalog = Catalog { agents: ws.default_agents(), ..Catalog::default() };
+        ws.write_catalog_cli(&catalog);
+        let mut pending = PendingFile {
+            staging: Some(Staging {
+                filename: stage.file_name().unwrap().to_str().unwrap().into(),
+                identity: Some(FileIdentity { device: meta.dev(), inode: meta.ino() }),
+            }),
+            ..PendingFile::default()
+        };
+        if scenario == "transition" {
+            pending.entries.insert("example".into(), Transition {
+                before: EntryState::Present(Fingerprint::from_bytes(b"fixture")),
+                after: EntryState::Absent,
+                ownership: Ownership::Removed,
+                approved: false,
+            });
+        }
+        let mut state = State::default();
+        if scenario == "owned" {
+            state.owned.entry(target).or_default()
+                .insert("example".into(), Fingerprint::from_bytes(b"fixture"));
+        } else {
+            state.pending.insert(target, pending);
+        }
+        let ledger = {
+            let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+            state.save(&lock, &[]).unwrap();
+            lock.path().to_owned()
+        };
+        let initial = fs::read(&ledger).unwrap();
+        for args in [
+            &["--force", "sync"][..],
+            &["--force", "relinquish", "antigravity", "example"][..],
+        ] {
+            let output = std::process::Command::new(common::bin())
+                .env("HOME", &ws.home)
+                .env("XDG_CONFIG_HOME", ws.home.join(".config"))
+                .arg("--project")
+                .arg(&ws.project)
+                .arg("--skills-manager-cli")
+                .arg(&ws.cli_script)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{args:?}");
+            let report = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            let expected = if scenario == "owned" && args.contains(&"sync") {
+                "MCP removal is unverified"
+            } else {
+                "MCP recovery for antigravity"
+            };
+            assert!(report.contains(expected), "{report}");
+            assert_eq!(fs::read(&ledger).unwrap(), initial);
+            assert_eq!(fs::read(&native).unwrap(), native_bytes);
+            assert_eq!(fs::read_to_string(&stage).unwrap(), "staging fixture");
+            assert!(!ws.project.join(".agent-env.toml").exists());
+        }
     }
 }

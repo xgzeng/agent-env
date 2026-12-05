@@ -680,13 +680,24 @@ loaded both entries after workspace trust and initialized both fixtures.
 The automated CLI fixture excludes IDE-only installs and checks that
 unsupported environment and HTTP references block apply.
 
-The first MCP release is scoped to Linux. The Rust build and test targets
-cross-check for `aarch64-apple-darwin`. Track native macOS verification and
-enablement in `skills-companion-t1-cargo-scaffold-macos-mcp-compat-vhg`.
-See the
-[Codex MCP configuration reference](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
+Native macOS verification ran on macOS 27.2.1 (26B131), arm64.
 
-Use the [live compatibility probe](../tests/live/mcp_compat.py) with Python 3.10
+| Client | Local version | Eligibility from Skills Manager 1.44.0 | Live result and enabled mappings |
+| --- | --- | --- | --- |
+| Codex CLI | 0.173.0 | Installed and enabled | Generated `.codex/config.toml` loaded after folder trust. Plain stdio, same-name environment forwarding, plain Streamable HTTP, bearer references, header references, and bearer with a custom header each initialized. Renamed environment references remain unsupported by the renderer. |
+| Claude Code | 2.1.332 | Installed and disabled in the local catalog | Generated `.mcp.json` loaded after folder trust and separate server approval in the disposable profile. Plain stdio, same-name and renamed environment references, plain Streamable HTTP, bearer references, header references, and bearer with a custom header each initialized. Deployment also requires global enablement in Skills Manager. |
+| Antigravity CLI | 1.5.24 | Installed and enabled | The login shell resolved `agy`. The GUI launch PATH `/usr/bin:/bin:/usr/sbin:/sbin` did not. Signed-out `agy mcp list` discovered the CLI-created global fixture and did not list the workspace fixture. Signed-in trust, stdio handoff and HTTP initialization remain unverified on macOS. |
+| Antigravity IDE | — | — | Workspace deployment remains deferred. |
+
+Codex and Claude Code initialized the unmanaged sibling after a managed
+stdio server was removed and after a seeded interrupted removal was
+recovered. The unrelated setting survived, recovery preserved native bytes,
+and a second Sync had no recovery work. The macOS capability table enables
+rendering, removal and recovery for these two clients. Antigravity CLI
+deployment on macOS stays gated, including removal, staging cleanup and
+relinquishment. Linux retains its existing client mappings.
+
+Use the [live compatibility probe](../tests/live/mcp_compat.py) with Python 3.11
 or later. It uses disposable projects and homes and a local HTTP fixture. Omit
 `--agent-env` to test candidate native mappings on a new platform before enabling the
 renderer. Use `--agent-env` to check the actual renderers and confirm both clients
@@ -696,7 +707,10 @@ native trust prompts in a disposable terminal. The interactive probe checks
 that the stdio child and HTTP endpoint remain idle through workspace trust
 and, in Claude Code, through the separate MCP approval dialog. The
 interactive probe passed on Linux with generated and candidate native
-configs.
+configs. Pass `--mapping` to test a single transport or credential mapping.
+Use `--agent-env target/debug/agent-env --mapping stdio --lifecycle` to
+verify removal and recovery. The separate [Antigravity CLI probe](../tests/live/antigravity_compat.py)
+checks signed-out discovery and the default GUI launch PATH.
 
 ```sh
 cargo build --locked

@@ -4,7 +4,7 @@
 > **Companion Documents:** [02_DESIGN.md](02_DESIGN.md) (Technical Design & Specification) · [v0.1_implementation_plan.md](plans/archive/v0.1_implementation_plan.md) (Archived Skills Plan) · [mcp_implementation_plan.md](plans/archive/mcp_implementation_plan.md) (Archived MCP Plan)\
 > **Project:** `agent-env`\
 > **Stack:** Rust + `ratatui`  
-> **Platforms:** Linux & macOS (Unix symlinks on Linux & macOS; project MCP rendering verified on Linux, with macOS MCP verification & Windows deferred)
+> **Platforms:** Linux & macOS (Unix symlinks on Linux & macOS; project MCP verified for Codex and Claude Code on Linux and macOS, and for Antigravity CLI on Linux)
 
 ---
 
@@ -50,7 +50,7 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
 - **No skill marketplace or MCP registry editor UI yet**: installing skills from Git/`skills.sh`/`.zip` remains Skills Manager's responsibility; interactive TUI/CLI editing of `mcp.toml` definitions is deferred to a later iteration.
 - **No scripting/CI JSON contract**: human-readable CLI output only (no `--json` output contract).
 - **No per-item × per-agent matrix**: enabled project skills and enabled MCP servers apply uniformly across all eligible active project agents (`[agents] disabled` operates at the agent level).
-- **Platform boundaries**: Windows support is deferred; Antigravity IDE workspace MCP support and native macOS MCP target verification are planned for follow-up releases.
+- **Platform boundaries**: Windows support is deferred; Antigravity IDE workspace MCP support and Antigravity CLI verification on macOS are planned for follow-up releases.
 
 ---
 
@@ -289,12 +289,12 @@ Dry-run previews (`agent-env sync --dry-run`, `agent-env sync --skill --dry-run`
 
 ## 10. Project MCP support
 
-Detailed requirements for project-level MCP selection, native rendering, ownership tracking, and recovery are specified below (`MCP-1` through `MCP-14`). In the current release, project MCP rendering is verified on Linux for Codex, Claude Code, and Google Antigravity CLI (`agy`); Antigravity IDE support and native macOS MCP verification are planned for follow-up releases. Skills Manager remains the source of skill availability and global agent enablement, while `agent-env` owns the per-user MCP registry (`mcp.toml`).
+Detailed requirements for project-level MCP selection, native rendering, ownership tracking, and recovery are specified below (`MCP-1` through `MCP-14`). Project MCP rendering, removal, and recovery are verified for Codex and Claude Code on Linux and macOS, and for Google Antigravity CLI (`agy`) on Linux. Antigravity CLI on macOS and Antigravity IDE support are deferred. Skills Manager remains the source of skill availability and global agent enablement, while `agent-env` owns the per-user MCP registry (`mcp.toml`).
 
 | ID | Requirement |
 | --- | --- |
 | MCP-1 | agent-env maintains a local, per-user MCP registry outside individual projects. Store server definitions and MCP preset membership under stable IDs. Use each server ID verbatim as the native MCP entry key on every target. A display name can change independently of its ID. Reject duplicate registry IDs and IDs a target cannot represent. Evaluate existing entries under the same key using MCP-5. The project manifest records only MCP preset selections and per-server enable or disable selections by ID. Existing skill workflows continue to work with the same manifest. |
-| MCP-2 | Support Codex, Claude Code, and Google Antigravity CLI (`agy`) in the first MCP release on Linux. Resolve enabled server IDs from the registry and write project-scoped entries to the files listed below. List the supported targets and explain why a requested definition cannot be represented by a target. |
+| MCP-2 | Support Codex and Claude Code on Linux and macOS, and Google Antigravity CLI (`agy`) on Linux. Resolve enabled server IDs from the registry and write project-scoped entries to the files listed below. List the supported targets and explain why a requested definition cannot be represented by a target. |
 | MCP-3 | Registry definitions support local stdio servers defined by an executable and argument list, and remote Streamable HTTP servers defined by an endpoint. Document the supported credential reference and authentication combinations by target and transport. Leave credential resolution, OAuth login, server startup, and client trust or approval to the target agent. A requested credential mapping the target cannot use blocks apply and identifies the server, agent, and unsupported mapping without printing any credential value. |
 | MCP-4 | Provide CLI commands to list registry items and their project status, enable or disable servers and presets, and preview and apply changes. CLI enable and disable update project selections in the manifest. Native MCP entries reconcile on the next explicit sync that includes MCP or on TUI save. Show missing registry definitions, deployment drift, and same-name conflicts. A preview shows target files, server actions, and blockers with zero project writes, server launches, or network connections to configured endpoints. |
 | MCP-5 | Preserve unrelated native configuration and unmanaged server entries. Treat a same-name entry that exactly matches the rendered target configuration as already applied. On apply, record it as managed for that server ID and agent without rewriting the native config. A differing same-name unmanaged entry blocks apply and reports the server ID, agent, and file path. A manual edit to a known managed entry requires confirmation before replacing or removing it. Disabling a server removes only entries with verified ownership. |

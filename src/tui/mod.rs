@@ -488,7 +488,7 @@ command = "fixture"
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn tui_mcp_reviews_staged_and_registry_only_actions_and_rechecks_changed_review() {
         let tmp = TempDir::new().unwrap();
@@ -737,7 +737,7 @@ command = "{command}"
         assert_eq!(Manifest::load(&project).unwrap().version, 1);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn tui_partial_result_loads_saved_selection_and_keeps_pending_deployment() {
         let tmp = TempDir::new().unwrap();

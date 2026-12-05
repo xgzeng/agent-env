@@ -593,6 +593,77 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_save() {
+        use agent_env::{library::Kind, mcp::plan::DeploymentStatus};
+        use std::fs;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        let native = root.join(".codex/config.toml");
+        fs::create_dir_all(native.parent().unwrap()).unwrap();
+        let registry = tmp.path().join("mcp.toml");
+        fs::write(
+            &registry,
+            "version=1\n[servers.tool.connection]\ntransport='stdio'\ncommand='fixture'\n",
+        )
+        .unwrap();
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "agents": [{"key":"codex","display_name":"Codex","installed":true,"enabled":true}],
+            "skills": [], "presets": [],
+        }))
+        .unwrap();
+        let write_native = |command: &str| {
+            fs::write(
+                &native,
+                format!("model = 'fixture-model'\n[mcp_servers.tool]\ncommand='{command}'\n"),
+            )
+            .unwrap();
+        };
+        write_native("unmanaged");
+        let mut project = Project::with_catalog(&root, catalog, registry).unwrap();
+        project.select_item(Kind::McpServer, "tool", true).unwrap();
+        let deployment = &project.plan.mcp.as_ref().unwrap().files[0].statuses;
+        assert_eq!(deployment["tool"], DeploymentStatus::UnmanagedConflict);
+        let message = project.save_with_reload(reload_fixture).unwrap_err();
+        assert!(
+            message.contains("unmanaged entry does not match"),
+            "{message}"
+        );
+        assert!(!Manifest::path_in(&root).exists());
+        assert!(!root.join(".agent-env.lock").exists());
+
+        write_native("fixture");
+        reload_fixture(&mut project).unwrap();
+        assert!(matches!(
+            project.save_with_reload(reload_fixture).unwrap(),
+            SaveOutcome::Saved
+        ));
+
+        write_native("local-edit");
+        reload_fixture(&mut project).unwrap();
+        project
+            .stage(MutationIntent::Sync { update: false })
+            .unwrap();
+        let SaveOutcome::Confirm(confirmation) = project.save_with_reload(reload_fixture).unwrap()
+        else {
+            panic!("restoring an edited native command should request approval");
+        };
+        write_native("fixture");
+        let original = fs::read(&native).unwrap();
+        let message = project
+            .commit(Some(confirmation), &mut FaultHook::None, reload_fixture)
+            .unwrap_err();
+        assert!(message.contains("save again"), "{message}");
+        assert!(project.dirty());
+        assert_eq!(fs::read(&native).unwrap(), original);
+        assert!(matches!(
+            project.save_with_reload(reload_fixture).unwrap(),
+            SaveOutcome::Saved
+        ));
+    }
+
     #[test]
     fn project_edits_are_staged_and_saved_through_the_shared_engine() {
         let dir = tempfile::tempdir().unwrap();

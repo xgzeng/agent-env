@@ -9,6 +9,7 @@ use toml_edit::{DocumentMut, Item, Table};
 
 use crate::error::AppError;
 
+use super::capabilities::{Capabilities, Mapping};
 use super::journal::Fingerprint;
 use super::paths::Target;
 use super::registry::{Connection, Server, valid_id};
@@ -17,7 +18,7 @@ use super::registry::{Connection, Server, valid_id};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum UnsupportedMapping {
     /// The target's actual client behavior is still awaiting verification.
-    #[error("project MCP mappings for this target and platform are unverified")]
+    #[error("this transport or credential mapping is unverified for the target and platform")]
     Unverified,
     /// The ID cannot be expressed as a native key by this client.
     #[error("the server ID uses unsupported characters")]
@@ -46,13 +47,48 @@ pub fn render_entry(
     id: &str,
     server: &Server,
 ) -> Result<NativeEntry, UnsupportedMapping> {
+    render_with_capabilities(target, id, server, Capabilities::for_target(target))
+}
+
+pub(crate) fn render_with_capabilities(
+    target: Target,
+    id: &str,
+    server: &Server,
+    capabilities: Capabilities,
+) -> Result<NativeEntry, UnsupportedMapping> {
+    use Mapping::{
+        Http, HttpBearer, HttpBearerAndHeaders, HttpHeaders, Stdio, StdioIdentity, StdioRename,
+    };
+
     if !valid_id(id) {
         return Err(UnsupportedMapping::ServerId);
     }
-    if !target.has_verified_mappings() {
+    let entry = render_candidate(target, &server.connection)?;
+    let supports = |mapping| capabilities.mappings.contains(&mapping);
+    let verified = match &server.connection {
+        Connection::Stdio { env, .. } if env.is_empty() => supports(Stdio),
+        Connection::Stdio { env, .. } => env.iter().all(|(dest, source)| {
+            supports(if dest == source {
+                StdioIdentity
+            } else {
+                StdioRename
+            })
+        }),
+        Connection::Http {
+            bearer_token_env_var,
+            header_env,
+            ..
+        } => match (bearer_token_env_var.is_some(), !header_env.is_empty()) {
+            (false, false) => supports(Http),
+            (true, false) => supports(HttpBearer),
+            (false, true) => supports(HttpHeaders),
+            (true, true) => supports(HttpBearerAndHeaders),
+        },
+    };
+    if !verified {
         return Err(UnsupportedMapping::Unverified);
     }
-    render_candidate(target, &server.connection)
+    Ok(entry)
 }
 
 fn render_candidate(

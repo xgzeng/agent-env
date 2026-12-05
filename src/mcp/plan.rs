@@ -8,7 +8,8 @@ use crate::config::Manifest;
 use crate::error::{AppError, ConfirmableBlocker};
 use crate::skills_manager::Catalog;
 
-use super::adapters::{NativeConfig, NativeEntry, render_entry};
+use super::adapters::{NativeConfig, NativeEntry, render_with_capabilities};
+use super::capabilities::Capabilities;
 use super::journal::{
     EntryState, Fingerprint, Ownership, PendingFile, Recovery, State, Transition,
 };
@@ -200,6 +201,7 @@ pub fn plan(
         state,
         manifest,
         catalog,
+        Capabilities::for_target,
         |target| read_native(root, target, protected),
     )
 }
@@ -249,6 +251,7 @@ impl Snapshot {
             Ok(self.state.clone()),
             manifest,
             catalog,
+            Capabilities::for_target,
             |target| {
                 self.files
                     .get(&target)
@@ -268,6 +271,7 @@ fn plan_from(
     state: Result<(State, Option<Fingerprint>), AppError>,
     manifest: &Manifest,
     catalog: &Catalog,
+    capabilities: impl Fn(Target) -> Capabilities,
     read: impl Fn(Target) -> Result<Option<Vec<u8>>, AppError>,
 ) -> Plan {
     let supported = Target::ALL
@@ -352,6 +356,7 @@ fn plan_from(
         }
         let inputs = FileInputs {
             target,
+            capabilities: capabilities(target),
             wants,
             owned,
             pending,
@@ -373,6 +378,7 @@ fn plan_from(
 
 struct FileInputs<'a> {
     target: Target,
+    capabilities: Capabilities,
     wants: bool,
     owned: BTreeMap<String, Fingerprint>,
     pending: Option<&'a PendingFile>,
@@ -389,6 +395,9 @@ fn plan_file(
     blockers: &mut Vec<String>,
 ) -> Result<FilePlan, AppError> {
     let target = inputs.target;
+    if inputs.pending.is_some() {
+        inputs.capabilities.require_recovery(target)?;
+    }
     let mut document = NativeConfig::parse(target, source)?;
     let entries = document.entries()?;
     let mut file = FilePlan {
@@ -452,7 +461,12 @@ fn plan_file(
         let edited = baseline.is_some() && live_connection != baseline;
         let (kind, after, ownership, confirm, discarded_fields) =
             if inputs.wants && inputs.known_selected.contains(&id) {
-                let desired = match render_entry(target, &id, &inputs.registry.servers[&id]) {
+                let desired = match render_with_capabilities(
+                    target,
+                    &id,
+                    &inputs.registry.servers[&id],
+                    inputs.capabilities,
+                ) {
                     Ok(entry) => entry,
                     Err(error) => {
                         blockers.push(entry_error(target, &id, &error.to_string()));
@@ -505,6 +519,16 @@ fn plan_file(
                         DeploymentStatus::UnresolvedPreset
                     };
                     file.statuses.insert(id, status);
+                    continue;
+                }
+                if !inputs.capabilities.removal {
+                    blockers.push(entry_error(
+                        target,
+                        &id,
+                        "MCP removal is unverified on this platform",
+                    ));
+                    file.statuses
+                        .insert(id, DeploymentStatus::UnsupportedMapping);
                     continue;
                 }
                 let (kind, confirm, discarded_fields) = if let Some(entry) = live {
@@ -568,4 +592,74 @@ fn entry_error(target: Target, id: &str, message: &str) -> String {
         target.agent_key(),
         target.relative_path()
     )
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+    use crate::mcp::capabilities::Mapping;
+    use crate::skills_manager::AgentInfo;
+
+    #[test]
+    fn one_target_can_render_stdio_and_block_unverified_bearer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("mcp.toml");
+        std::fs::write(
+            &path,
+            r#"
+version = 1
+[servers.local.connection]
+transport = "stdio"
+command = "fixture"
+[servers.remote.connection]
+transport = "http"
+url = "http://127.0.0.1:3000"
+bearer_token_env_var = "FIXTURE_TOKEN"
+"#,
+        )
+        .unwrap();
+        let registry = registry::RegistryLoad::read(&path);
+        let catalog = Catalog {
+            agents: vec![AgentInfo {
+                key: "codex".into(),
+                display_name: "Codex".into(),
+                installed: true,
+                enabled: true,
+                skills_dir: None,
+                project_relative_skills_dir: None,
+                is_custom: false,
+                category: None,
+            }],
+            ..Catalog::default()
+        };
+
+        for (selected, creates, blocks) in [
+            (&["local"][..], true, false),
+            (&["remote"][..], false, true),
+            (&["local", "remote"][..], true, true),
+        ] {
+            let mut manifest = Manifest::default();
+            manifest.mcp.servers.enabled = selected.iter().map(|id| (*id).into()).collect();
+            let result = plan_from(
+                &path,
+                &registry,
+                Ok((State::default(), None)),
+                &manifest,
+                &catalog,
+                |_| Capabilities {
+                    mappings: &[Mapping::Stdio],
+                    removal: false,
+                    recovery: false,
+                },
+                |_| Ok(None),
+            );
+            let file = &result.files[0];
+            assert_eq!(file.replacement.is_some(), creates);
+            assert_eq!(!result.blockers.is_empty(), blocks);
+            assert_eq!(
+                file.statuses.get("remote"),
+                blocks.then_some(&DeploymentStatus::UnsupportedMapping)
+            );
+        }
+    }
 }

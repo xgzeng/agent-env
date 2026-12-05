@@ -6,7 +6,7 @@ use std::process::Command;
 use tempfile::TempDir;
 
 use agent_env::config::Manifest;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use agent_env::ledger::StateLedger;
 use agent_env::mcp::journal::State as McpState;
 
@@ -241,7 +241,7 @@ fn skill_command_preserves_v2_mcp_selections() {
     assert_eq!(McpState::load(&project, &[]).unwrap(), McpState::default());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_cli_stages_previews_adopts_and_reconciles_with_independent_scopes() {
     let tmp = TempDir::new().unwrap();
@@ -517,7 +517,7 @@ command = "fixture-extra"
     assert!(load().mcp.servers.enabled.is_empty());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn one_registry_drives_two_repositories_without_cross_project_changes() {
     let tmp = TempDir::new().unwrap();
@@ -654,7 +654,7 @@ command = "local-tool"
     assert_eq!(fs::read(&registry).unwrap(), registry_bytes);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_blocks_mixed_capabilities_and_shares_the_skill_project_lock() {
     use agent_env::fs_ops::ProjectLock;
@@ -695,6 +695,7 @@ env = { CHILD_TOKEN = "SOURCE_TOKEN" }
     manifest.mcp.presets.enabled.push("pair".into());
     manifest.save(&project, &[]).unwrap();
     let files_before = fs::read_dir(&project).unwrap().count();
+    let manifest_before = fs::read(project.join(".agent-env.toml")).unwrap();
     let mixed = run(&["sync", "--mcp", "--dry-run"]);
     assert!(!mixed.status.success());
     let preview = String::from_utf8_lossy(&mixed.stdout);
@@ -707,6 +708,8 @@ env = { CHILD_TOKEN = "SOURCE_TOKEN" }
     assert!(!run(&["--force", "sync"]).status.success());
     let native = project.join(".codex/config.toml");
     assert!(!native.exists());
+    assert!(!project.join(".agent-env.lock").exists());
+    assert_eq!(fs::read(project.join(".agent-env.toml")).unwrap(), manifest_before);
 
     fs::write(&registry, initial.replace("CHILD_TOKEN", "SOURCE_TOKEN")).unwrap();
     let lock = ProjectLock::try_acquire(&project, &[]).unwrap();
@@ -722,7 +725,7 @@ env = { CHILD_TOKEN = "SOURCE_TOKEN" }
     assert!(String::from_utf8_lossy(&run(&["sync", "--mcp"]).stdout).contains("already in sync"));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_connection_edits() {
     let tmp = TempDir::new().unwrap();
@@ -819,7 +822,7 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn canonical_agents_stage_mcp_removal_and_respect_global_eligibility() {
     let tmp = TempDir::new().unwrap();
@@ -932,7 +935,11 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
     fs::write(&registry, definition).unwrap();
     let path = tmp.path().join("bin");
     fs::create_dir(&path).unwrap();
-    std::os::unix::fs::symlink("/usr/bin/cat", path.join("cat")).unwrap();
+    let cat = ["/bin/cat", "/usr/bin/cat"]
+        .into_iter()
+        .find(|candidate| Path::new(candidate).is_file())
+        .expect("fixture requires the system cat executable");
+    std::os::unix::fs::symlink(cat, path.join("cat")).unwrap();
     let fixture_cli = fs::read_to_string(&cli).unwrap().replace(
         r#""project_relative_skills_dir":".trae/skills"}]"#,
         r#""project_relative_skills_dir":".trae/skills"},{"key":"claude_code","display_name":"Claude Code","installed":true,"enabled":true,"project_relative_skills_dir":".claude/skills"},{"key":"antigravity","display_name":"Antigravity","installed":true,"enabled":true,"project_relative_skills_dir":".agents/skills"}]"#,
