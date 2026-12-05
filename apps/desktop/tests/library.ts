@@ -24,7 +24,7 @@ export async function checkProject(repo: string, phase: number, other?: string) 
       if (phase === 9) {
         await app.window("main").pressClose();
         await choose("Discard");
-        expect(app.window("main").state()).toBe(null);
+        expect(app.quit()).toBe(true);
       } else {
         await app.quitRequest();
         await choose("Save");

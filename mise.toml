@@ -1,2 +1,6 @@
 [tools]
 "rust" = "latest"
+
+[tasks.app]
+description = "Build and run the macOS desktop app"
+run = "cargo run --release --locked -p agent-env-desktop"

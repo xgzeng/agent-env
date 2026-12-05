@@ -17,7 +17,8 @@ cargo install --path . --locked
 
 ## macOS desktop
 
-From the checkout, build the local app bundle with
+Run `mise run app` from the checkout to build and launch the desktop app.
+For a Finder-launchable bundle, run
 `sh apps/desktop/package-macos.sh`, then open
 `apps/desktop/.nsh/out/agent-env.app`. For development, use
 `cargo run -p agent-env-desktop --locked`. [Desktop guide](apps/desktop/README.md)

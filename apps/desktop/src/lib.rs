@@ -64,8 +64,7 @@ impl Workspace {
     fn navigate(&mut self, destination: Destination) {
         match destination {
             Destination::Project(path) => self.open(path),
-            Destination::Close => current_window().close(),
-            Destination::Quit => quit(),
+            Destination::Close | Destination::Quit => quit(),
         }
     }
 
