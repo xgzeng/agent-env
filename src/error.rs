@@ -1,4 +1,4 @@
-//! Core error and blocker taxonomy for `agent-companion`.
+//! Core error and blocker taxonomy for `agent-env`.
 //!
 //! Separates operational failures ([`AppError`]) from preflight/commit gates:
 //! - [`HardBlocker`] (Class A): unconditional failures never bypassed by `--force`.
@@ -50,9 +50,9 @@ pub enum HardBlocker {
     )]
     PathOverlapsProtected { path: PathBuf, protected: PathBuf },
 
-    /// Another `agent-companion` process currently holds the project advisory lock.
+    /// Another `agent-env` process currently holds the project advisory lock.
     #[error(
-        "project lock '{}' is held by another agent-companion process",
+        "project lock '{}' is held by another agent-env process",
         lock_path.display()
     )]
     LockHeld { lock_path: PathBuf },
@@ -179,7 +179,7 @@ pub enum AppError {
 
     /// Manifest or state ledger schema version is newer than supported.
     #[error(
-        "unsupported schema version {found} in '{}' (max supported: {max_supported}); please upgrade agent-companion",
+        "unsupported schema version {found} in '{}' (max supported: {max_supported}); please upgrade agent-env",
         path.display()
     )]
     UnsupportedVersion {
@@ -216,7 +216,7 @@ pub enum AppError {
     #[error(transparent)]
     McpRegistry(#[from] crate::mcp::registry::RegistryError),
 
-    /// Parsing `.agent-companion.toml` failed.
+    /// Parsing `.agent-env.toml` failed.
     #[error("failed to parse manifest '{}': {source}", path.display())]
     ConfigParse {
         path: PathBuf,
@@ -224,7 +224,7 @@ pub enum AppError {
         source: toml::de::Error,
     },
 
-    /// Serializing `.agent-companion.toml` failed.
+    /// Serializing `.agent-env.toml` failed.
     #[error("failed to serialize manifest: {0}")]
     ConfigSerialize(#[from] toml::ser::Error),
 
@@ -308,10 +308,10 @@ mod tests {
                 protected: PathBuf::from("/home/user/.skills-manager"),
             },
             HardBlocker::LockHeld {
-                lock_path: PathBuf::from(".agent-companion.lock"),
+                lock_path: PathBuf::from(".agent-env.lock"),
             },
             HardBlocker::StaleSnapshot {
-                changed_file: ".agent-companion.toml".to_string(),
+                changed_file: ".agent-env.toml".to_string(),
             },
             HardBlocker::InvalidCleanupRecord {
                 reason: "bad nonce".to_string(),

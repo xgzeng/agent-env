@@ -17,7 +17,7 @@ use super::registry::valid_id;
 pub const STATE_PATH: &str = ProjectLock::REL_PATH;
 
 /// Prefix reserved for MCP native staging filenames.
-pub const STAGING_PREFIX: &str = ".agent-companion-mcp-stage.";
+pub const STAGING_PREFIX: &str = ".agent-env-mcp-stage.";
 
 const STATE_VERSION: u32 = 1;
 
@@ -316,15 +316,11 @@ mod tests {
         let contents = toml::to_string(&state).unwrap();
         assert!(!contents.contains(secret));
         assert_eq!(
-            State::decode(
-                Path::new(".agent-companion.lock"),
-                contents.parse().unwrap()
-            )
-            .unwrap(),
+            State::decode(Path::new(".agent-env.lock"), contents.parse().unwrap()).unwrap(),
             state
         );
         let invalid = format!(r#"version = "{secret}""#).parse().unwrap();
-        let err = State::decode(Path::new(".agent-companion.lock"), invalid).unwrap_err();
+        let err = State::decode(Path::new(".agent-env.lock"), invalid).unwrap_err();
         assert!(matches!(err, AppError::InvalidMcpState { .. }));
         assert!(!err.to_string().contains(secret));
     }
@@ -338,7 +334,7 @@ mod tests {
 filename = "../config.toml"
 "#;
         assert!(matches!(
-            State::decode(Path::new(".agent-companion.lock"), data.parse().unwrap()),
+            State::decode(Path::new(".agent-env.lock"), data.parse().unwrap()),
             Err(AppError::InvalidMcpState {
                 reason: "invalid staging filename",
                 ..

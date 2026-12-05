@@ -1,13 +1,12 @@
-# Agent Companion CLI Reference
+# agent-env CLI Reference
 
-`agent-companion` manages a project's skills, MCP servers, presets, and agent
-targets. The examples use `agc` as a shell alias or symlink for
-`agent-companion`. Run it without a subcommand to open the interactive TUI.
+`agent-env` manages a project's skills, MCP servers, presets, and agent
+targets. Run it without a subcommand to open the interactive TUI.
 
 ## Usage
 
 ```text
-agc [GLOBAL OPTIONS] [COMMAND] [COMMAND OPTIONS] [ARGUMENTS]
+agent-env [GLOBAL OPTIONS] [COMMAND] [COMMAND OPTIONS] [ARGUMENTS]
 ```
 
 Commands use the current working directory as the project root. Pass
@@ -22,8 +21,8 @@ repository subdirectory. Relative paths are resolved from the working directory.
 | `--skills-manager-cli <PATH>` | Override the Skills Manager executable. The lookup order is this option, `SKILLS_MANAGER_CLI`, then `$HOME/.skills-manager/bin/skills-manager-cli`. |
 | `--force` | Approve changes that require confirmation, such as replacing an edited managed skill or discarding edits to a managed MCP entry. Hard blockers still stop the command. |
 
-Use `agc --help` for the command list, `agc help <command>` or
-`agc <command> --help` for command options, and `agc -V` or `agc --version` for
+Use `agent-env --help` for the command list, `agent-env help <command>` or
+`agent-env <command> --help` for command options, and `agent-env -V` or `agent-env --version` for
 the binary version. `-h` is shorthand for `--help`.
 
 Project commands require an initialized Skills Manager installation under
@@ -32,12 +31,12 @@ servers and presets use registry IDs. Shared commands accept `--skill` or
 `--mcp` to select one catalog. Use at most one scope flag per command.
 
 The registry path is
-`$XDG_CONFIG_HOME/agent-companion/mcp.toml` when `XDG_CONFIG_HOME` is absolute,
-or `$HOME/.config/agent-companion/mcp.toml` otherwise. See the registry format
+`$XDG_CONFIG_HOME/agent-env/mcp.toml` when `XDG_CONFIG_HOME` is absolute,
+or `$HOME/.config/agent-env/mcp.toml` otherwise. See the registry format
 and example in the [README](../README.md#configure-the-per-user-mcp-registry-optional).
 
 The project stores local deployment records and recovery metadata as TOML in
-`.agent-companion.lock` at the project root. The same file holds the advisory
+`.agent-env.lock` at the project root. The same file holds the advisory
 lock for mutations. Managed Git ignore rules cover this file and its temporary
 recovery files.
 
@@ -46,7 +45,7 @@ recovery files.
 ### status
 
 ```text
-agc status
+agent-env status
 ```
 
 Show the resolved project root, Git status summary, managed ignore setting,
@@ -56,8 +55,8 @@ blockers. Use `sync --dry-run` to preview the full reconciliation plan.
 ### list
 
 ```text
-agc list --mcp
-agc list [--skill] [--enabled] [--global] [--drifted] [--preset <NAME>] [--tag <TAG>]
+agent-env list --mcp
+agent-env list [--skill] [--enabled] [--global] [--drifted] [--preset <NAME>] [--tag <TAG>]
 ```
 
 Plain `list` shows skills, skill presets, MCP servers, MCP presets, and MCP
@@ -79,8 +78,8 @@ condition to match. `--mcp` is incompatible with the skill filters.
 ### enable and disable
 
 ```text
-agc enable [--skill | --mcp] <NAME_OR_ID>...
-agc disable [--skill | --mcp] <NAME_OR_ID>...
+agent-env enable [--skill | --mcp] <NAME_OR_ID>...
+agent-env disable [--skill | --mcp] <NAME_OR_ID>...
 ```
 
 Each argument matches across both catalogs by default. A name that matches a
@@ -93,7 +92,7 @@ a direct selection when an active preset does not already include it.
 Disabling records an override when needed to keep a preset member disabled.
 Removing edited managed copies requires `--force`.
 
-MCP changes are staged in `.agent-companion.toml`. Enabling adds a direct
+MCP changes are staged in `.agent-env.toml`. Enabling adds a direct
 selection and clears its disable override. Disabling removes the direct
 selection and records an exclusion that also applies to preset members. Run
 `sync` or `sync --mcp` to apply the staged selections to native files. A
@@ -105,9 +104,9 @@ independently of the skill catalog and deployment state.
 ### preset
 
 ```text
-agc preset list [--skill | --mcp]
-agc preset enable [--skill | --mcp] <PRESET>...
-agc preset disable [--skill | --mcp] <PRESET>...
+agent-env preset list [--skill | --mcp]
+agent-env preset enable [--skill | --mcp] <PRESET>...
+agent-env preset disable [--skill | --mcp] <PRESET>...
 ```
 
 `preset list` shows both kinds of presets and their project member counts.
@@ -122,9 +121,9 @@ server selections and per-server overrides.
 ### sync
 
 ```text
-agc sync [--update] [--dry-run]
-agc sync --skill [--update] [--dry-run]
-agc sync --mcp [--dry-run]
+agent-env sync [--update] [--dry-run]
+agent-env sync --skill [--update] [--dry-run]
+agent-env sync --mcp [--dry-run]
 ```
 
 | Scope | Reconciles |
@@ -146,10 +145,10 @@ run sync again with the affected scope to continue recovery.
 ### agents
 
 ```text
-agc agents list
-agc agents enable <AGENT>...
-agc agents disable <AGENT>...
-agc agents reset
+agent-env agents list
+agent-env agents enable <AGENT>...
+agent-env agents disable <AGENT>...
+agent-env agents reset
 ```
 
 `agents list` shows project targeting, directory mappings, and shared-directory
@@ -168,7 +167,7 @@ available when a supported MCP agent using that directory is excluded.
 ### relinquish
 
 ```text
-agc relinquish <AGENT> <ID> [--force]
+agent-env relinquish <AGENT> <ID> [--force]
 ```
 
 Use this command for a specific MCP recovery conflict. Supply the target
@@ -181,7 +180,7 @@ committing the change.
 ### gitignore
 
 ```text
-agc gitignore [--remove]
+agent-env gitignore [--remove]
 ```
 
 Refresh the managed `.gitignore` block for managed skills, symlinks, and private
@@ -192,10 +191,10 @@ Entries outside the managed block and Git's tracked files are preserved.
 ### init
 
 ```text
-agc init
+agent-env init
 ```
 
-Create a minimal `.agent-companion.toml` if the project does not already have
+Create a minimal `.agent-env.toml` if the project does not already have
 one. The initial manifest has no selections or agent exclusions and enables
 managed `.gitignore` updates.
 

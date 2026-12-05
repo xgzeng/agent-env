@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "agent-companion"
+name = "agent-env"
 version = "0.1.0"
 dependencies = [
  "anyhow",

@@ -1,4 +1,4 @@
-//! Deployment state ledger codec (`.agent-companion.lock`).
+//! Deployment state ledger codec (`.agent-env.lock`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use crate::project_state::{self, Section};
 
 pub const CURRENT_LEDGER_VERSION: u32 = 1;
 
-/// Per-skill deployment metadata recorded in `.agent-companion.lock`.
+/// Per-skill deployment metadata recorded in `.agent-env.lock`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeployedSkill {
     pub content_hash: String,
@@ -22,7 +22,7 @@ pub struct DeployedSkill {
     pub links: Vec<String>,
 }
 
-/// Local deployment state ledger at `<project-root>/.agent-companion.lock`.
+/// Local deployment state ledger at `<project-root>/.agent-env.lock`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StateLedger {
     #[serde(default = "default_version")]
@@ -48,7 +48,7 @@ fn default_version() -> u32 {
 }
 
 impl StateLedger {
-    /// Returns the path to `.agent-companion.lock` under `project_root`.
+    /// Returns the path to `.agent-env.lock` under `project_root`.
     pub fn path_in(project_root: &Path) -> PathBuf {
         project_root.join(ProjectLock::REL_PATH)
     }

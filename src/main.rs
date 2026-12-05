@@ -1,5 +1,5 @@
-//! Binary entrypoint for `agent-companion`.
+//! Binary entrypoint for `agent-env`.
 
 fn main() -> anyhow::Result<()> {
-    agent_companion::cli::run()
+    agent_env::cli::run()
 }

@@ -9,7 +9,7 @@ use crate::error::{ConfirmableBlocker, HardBlocker};
 use crate::git::GitAwareness;
 use crate::skills_manager::Catalog;
 
-/// Formats `agc status` output.
+/// Formats `agent-env status` output.
 pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
     let mut out = String::new();
     out.push_str(&format!("Project: {}\n", state.project_root.display()));
@@ -113,7 +113,7 @@ pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
     out
 }
 
-/// Formats `agc list` output.
+/// Formats `agent-env list` output.
 pub fn format_skill_list(
     state: &ProjectState,
     enabled_only: bool,
@@ -176,7 +176,7 @@ pub fn format_skill_list(
     out
 }
 
-/// Formats `agc preset list` output.
+/// Formats `agent-env preset list` output.
 pub fn format_preset_list(state: &ProjectState, catalog: &Catalog, manifest: &Manifest) -> String {
     let mut out = String::new();
     for preset in &catalog.presets {
@@ -217,7 +217,7 @@ pub fn format_preset_list(state: &ProjectState, catalog: &Catalog, manifest: &Ma
     out
 }
 
-/// Formats `agc agents list` output, including shared-directory notes.
+/// Formats `agent-env agents list` output, including shared-directory notes.
 pub fn format_agents_list(state: &ProjectState) -> String {
     let mut out = String::new();
     out.push_str("Canonical directory: .agents/skills (always deployed)\n");
@@ -244,11 +244,11 @@ pub fn format_agents_list(state: &ProjectState) -> String {
     out
 }
 
-/// Formats planned actions and destructive-action guards for `agc sync --dry-run`.
+/// Formats planned actions and destructive-action guards for `agent-env sync --dry-run`.
 pub(super) fn format_sync_preview(plan: &PlannedMutation) -> String {
     let mut lines = vec!["Sync preview (no project changes applied)".to_string()];
     if plan.manifest_changed {
-        lines.push("  Update .agent-companion.toml".to_string());
+        lines.push("  Update .agent-env.toml".to_string());
     }
     if plan.pending_cleanup_count > 0 {
         lines.push(format!(
@@ -330,7 +330,7 @@ pub(super) fn format_sync_preview(plan: &PlannedMutation) -> String {
 pub fn format_summary(summary: &ExecutionSummary, state_after: Option<&ProjectState>) -> String {
     let mut lines = Vec::new();
     if summary.manifest_written {
-        lines.push("Updated .agent-companion.toml".to_string());
+        lines.push("Updated .agent-env.toml".to_string());
     }
     if !summary.copied_or_updated.is_empty() {
         lines.push(format!(

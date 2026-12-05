@@ -678,7 +678,7 @@ command = "{command}"
         let root = project.path();
         let gitignore = root.join(".gitignore");
         let initial = format!(
-            "target/\n{}\n/.agent-companion.lock\n{}\n",
+            "target/\n{}\n/.agent-env.lock\n{}\n",
             crate::git::GITIGNORE_START_MARKER,
             crate::git::GITIGNORE_END_MARKER,
         );

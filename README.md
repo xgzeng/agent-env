@@ -1,31 +1,30 @@
-# Agent Companion
+# agent-env
 
 Manage project-level AI coding agent skills and MCP servers from a terminal UI
 or CLI. Skills come from Skills Manager, and project selections live in
-`.agent-companion.toml`.
+`.agent-env.toml`.
 
 ## Install
 
 Use Linux or macOS with Git and Rust. Install and initialize Skills Manager
 with `skills-manager-cli` 1.44.0 or newer. [Download Skills Manager](https://skillsmanager.dev/)
 
-Run these commands from the checkout.
+Run this command from the checkout.
 
 ```sh
 cargo install --path . --locked
-alias agc=agent-companion
 ```
 
 ## Quickstart
 
-Run `agc` in your project directory to open the TUI. Press `?` for keybindings.
+Run `agent-env` in your project directory to open the TUI. Press `?` for keybindings.
 Use `-p <PATH>` or `--project <PATH>` to select a different directory.
 
 ```sh
-agc list                 # Browse skills, presets, and MCP servers
-agc enable idea-wizard   # Enable every matching skill or MCP entry
-agc sync --dry-run       # Preview pending changes
-agc sync                 # Reconcile skills and MCP
+agent-env list                 # Browse skills, presets, and MCP servers
+agent-env enable idea-wizard   # Enable every matching skill or MCP entry
+agent-env sync --dry-run       # Preview pending changes
+agent-env sync                 # Reconcile skills and MCP
 ```
 
 Use `--skill` or `--mcp` to limit a selection to one catalog. Skill selections
@@ -33,8 +32,8 @@ deploy immediately. MCP selections take effect on sync.
 
 ## Configure the per-user MCP registry (optional)
 
-Create `~/.config/agent-companion/mcp.toml`. If `XDG_CONFIG_HOME` is absolute,
-use `$XDG_CONFIG_HOME/agent-companion/mcp.toml` instead.
+Create `~/.config/agent-env/mcp.toml`. If `XDG_CONFIG_HOME` is absolute,
+use `$XDG_CONFIG_HOME/agent-env/mcp.toml` instead.
 
 ```toml
 version = 1
@@ -48,8 +47,8 @@ Replace the command path with your MCP server executable, then select the
 server by ID and sync.
 
 ```sh
-agc enable local-search
-agc sync --mcp
+agent-env enable local-search
+agent-env sync --mcp
 ```
 
 MCP deployment is verified on Linux for Codex, Claude Code, and Google

@@ -125,7 +125,7 @@ pub fn registry_path(home: &Path, xdg_config_home: Option<&Path>) -> PathBuf {
     let settings = xdg_config_home
         .filter(|path| path.is_absolute())
         .map_or_else(|| home.join(".config"), Path::to_path_buf);
-    settings.join("agent-companion/mcp.toml")
+    settings.join("agent-env/mcp.toml")
 }
 
 /// Loads the registry, preserving absence separately from unreadable or malformed input.

@@ -1,4 +1,4 @@
-//! Reusable library surface for `agent-companion`.
+//! Reusable library surface for `agent-env`.
 
 pub mod cli;
 pub mod config;

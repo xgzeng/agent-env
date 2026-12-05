@@ -10,8 +10,8 @@ use crate::error::{AppError, HardBlocker};
 use crate::fs_ops::{atomic_write_bytes, canonicalize_project_root, check_containment};
 use crate::ledger::StateLedger;
 
-pub const GITIGNORE_START_MARKER: &str = "# >>> agent-companion managed (do not edit) >>>";
-pub const GITIGNORE_END_MARKER: &str = "# <<< agent-companion managed <<<";
+pub const GITIGNORE_START_MARKER: &str = "# >>> agent-env managed (do not edit) >>>";
+pub const GITIGNORE_END_MARKER: &str = "# <<< agent-env managed <<<";
 
 /// Git tracking and ignore classification for project-managed skill paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +100,7 @@ pub fn inspect_git_awareness(project_root: &Path, managed_paths: &[PathBuf]) -> 
 
 /// Computes sorted, deduplicated `.gitignore` entries per `02_DESIGN.md §6.2`.
 ///
-/// Never emits a blanket `/.agents/skills/` rule or `/.agent-companion.toml`.
+/// Never emits a blanket `/.agents/skills/` rule or `/.agent-env.toml`.
 pub fn compute_managed_ignore_entries(
     project_root: &Path,
     effective_enabled: &BTreeSet<String>,
@@ -531,20 +531,20 @@ mod tests {
         assert_eq!(
             entries,
             vec![
-                "/.agent-companion-mcp-stage.*",
-                "/.agent-companion.lock",
-                "/.agent-companion.lock.recovery",
-                "/.agent-companion.lock.tmp.*",
-                "/.agents/.agent-companion-mcp-stage.*",
+                "/.agent-env-mcp-stage.*",
+                "/.agent-env.lock",
+                "/.agent-env.lock.recovery",
+                "/.agent-env.lock.tmp.*",
+                "/.agents/.agent-env-mcp-stage.*",
                 "/.agents/skills/deferred-skill/",
                 "/.agents/skills/rust-review/",
-                "/.codex/.agent-companion-mcp-stage.*",
+                "/.codex/.agent-env-mcp-stage.*",
                 "/.codex/skills/rust-review",
                 "/.cursor/skills/deferred-skill",
             ]
         );
         assert!(!entries.contains(&"/.agents/skills/".to_string()));
-        assert!(!entries.contains(&"/.agent-companion.toml".to_string()));
+        assert!(!entries.contains(&"/.agent-env.toml".to_string()));
 
         // After disabling final skill, lock & state remain ignored if still present on disk.
         let empty = BTreeSet::new();
@@ -596,7 +596,7 @@ mod tests {
         fs::write(proj.join(".gitignore"), "target/\n*.log\n").unwrap();
 
         let entries = vec![
-            "/.agent-companion.lock".to_string(),
+            "/.agent-env.lock".to_string(),
             "/.agents/skills/alpha/".to_string(),
             "/.codex/skills/alpha".to_string(),
         ];
@@ -614,7 +614,7 @@ mod tests {
 
         // Update block in place without duplicating user lines
         let entries2 = vec![
-            "/.agent-companion.lock".to_string(),
+            "/.agent-env.lock".to_string(),
             "/.agents/skills/alpha/".to_string(),
         ];
         sync_gitignore(&proj, &entries2, &[]).unwrap();

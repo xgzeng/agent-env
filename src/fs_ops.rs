@@ -15,7 +15,7 @@ use crate::error::{AppError, HardBlocker};
 
 static NONCE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Advisory exclusive non-blocking project lock backed by `.agent-companion.lock`.
+/// Advisory exclusive non-blocking project lock backed by `.agent-env.lock`.
 ///
 /// The underlying lock file is intentionally **never unlinked** on `Drop` to prevent
 /// Unix `flock` unlink/inode races across concurrent processes.
@@ -34,10 +34,10 @@ impl Drop for ProjectLock {
 
 impl ProjectLock {
     /// Path to the project lock and deployment state.
-    pub const REL_PATH: &str = ".agent-companion.lock";
+    pub const REL_PATH: &str = ".agent-env.lock";
 
     /// Acquires an exclusive non-blocking advisory lock on
-    /// `<project_root>/.agent-companion.lock`.
+    /// `<project_root>/.agent-env.lock`.
     pub fn try_acquire(project_root: &Path, protected: &[PathBuf]) -> Result<Self, AppError> {
         let canonical_root = canonicalize_project_root(project_root)?;
         let lock_path = canonical_root.join(Self::REL_PATH);
@@ -1055,7 +1055,7 @@ mod tests {
         let lock_path = lock1.path().to_path_buf();
         assert_eq!(
             lock_path,
-            project.canonicalize().unwrap().join(".agent-companion.lock")
+            project.canonicalize().unwrap().join(".agent-env.lock")
         );
         assert!(lock_path.is_file());
         assert!(!project.join(".agents").exists());

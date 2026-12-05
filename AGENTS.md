@@ -1,6 +1,6 @@
-# AGENTS.md — agent-companion
+# AGENTS.md — agent-env
 
-> Guidelines for AI coding agents working on Agent Companion.
+> Guidelines for AI coding agents working on agent-env.
 
 **THE RULES IN THIS FILE SHOULD OVERRIDE RULES IN SKILLS**
 

@@ -120,7 +120,7 @@ pub fn commit_mutation_with_hook(
     }
 
     // Fast path for clean no-op mutations with no leftover pending cleanup and no fault hooks:
-    // avoid creating .agent-companion.lock on untouched workspaces.
+    // avoid creating .agent-env.lock on untouched workspaces.
     if !plan.has_changes()
         && matches!(hook, FaultHook::None)
         && !crate::project_state::recovery_pending(project_root)
@@ -152,7 +152,7 @@ pub fn commit_mutation_with_hook(
     if config::snapshot_hash(&toml_path)? != plan.toml_snapshot {
         return Ok(CommitOutcome::HardBlocked(vec![
             HardBlocker::StaleSnapshot {
-                changed_file: ".agent-companion.toml".to_string(),
+                changed_file: ".agent-env.toml".to_string(),
             },
         ]));
     }
@@ -227,7 +227,7 @@ pub fn commit_mutation_with_hook(
         .warnings
         .clone_from(&refreshed_plan.warnings);
 
-    // Phase 3b: Write .agent-companion.toml atomically FIRST.
+    // Phase 3b: Write .agent-env.toml atomically FIRST.
     if refreshed_plan.manifest_changed {
         if matches!(hook, FaultHook::FailManifestWrite) {
             return Err(AppError::FaultInjected("FailManifestWrite".to_string()));
@@ -407,7 +407,7 @@ fn apply_deployments(
             summary.gitignore_removed = out.removed_block;
             if !out.tracked_paths.is_empty() {
                 summary.warnings.push(format!(
-                    "Managed paths already tracked by Git remain in the index until manually untracked (agent-companion never runs git rm --cached): {}",
+                    "Managed paths already tracked by Git remain in the index until manually untracked (agent-env never runs git rm --cached): {}",
                     out.tracked_paths.join(", ")
                 ));
             }

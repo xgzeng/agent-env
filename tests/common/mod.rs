@@ -9,10 +9,10 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-use agent_companion::skills_manager::{AgentInfo, Catalog, PresetInfo, SkillInfo};
+use agent_env::skills_manager::{AgentInfo, Catalog, PresetInfo, SkillInfo};
 
 pub fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_agent-companion")
+    env!("CARGO_BIN_EXE_agent-env")
 }
 
 pub fn git_exec(dir: &Path, args: &[&str]) -> Output {
@@ -148,7 +148,7 @@ impl TestWorkspace {
             .arg(&self.cli_script)
             .args(args)
             .output()
-            .expect("spawn agent-companion")
+            .expect("spawn agent-env")
     }
 
     pub fn spawn_cli(&self, args: &[&str]) -> std::process::Child {
@@ -162,7 +162,7 @@ impl TestWorkspace {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .expect("spawn agent-companion")
+            .expect("spawn agent-env")
     }
 }
 

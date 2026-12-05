@@ -15,8 +15,8 @@ use crate::fs_ops::{ProjectLock, generate_nonce_hex16};
 use crate::hash::to_lower_hex;
 use crate::mcp::paths::{checked_file_path, open_parent, read_project_file};
 
-pub(crate) const RECOVERY_PATH: &str = ".agent-companion.lock.recovery";
-pub(crate) const STAGE_PREFIX: &str = ".agent-companion.lock.tmp.";
+pub(crate) const RECOVERY_PATH: &str = ".agent-env.lock.recovery";
+pub(crate) const STAGE_PREFIX: &str = ".agent-env.lock.tmp.";
 const STATE_VERSION: u32 = 1;
 const CHECKSUM_PREFIX: &str = "# sha256: ";
 const CHECKSUM_LINE_LEN: usize = 65;

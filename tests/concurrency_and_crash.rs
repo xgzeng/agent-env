@@ -6,15 +6,15 @@ use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use agent_companion::config::Manifest;
-use agent_companion::engine::exec::{CommitOutcome, FaultHook, commit_mutation_with_hook};
-use agent_companion::engine::plan::{MutationIntent, plan_mutation_with_protected};
-use agent_companion::engine::{SkillStatus, evaluate_project};
-use agent_companion::error::{AppError, HardBlocker};
-use agent_companion::fs_ops::{CleanupOp, PendingCleanup, ProjectLock};
-use agent_companion::ledger::StateLedger;
-use agent_companion::skills_manager::Catalog;
-use agent_companion::tui::app::{AppState, ModalState};
+use agent_env::config::Manifest;
+use agent_env::engine::exec::{CommitOutcome, FaultHook, commit_mutation_with_hook};
+use agent_env::engine::plan::{MutationIntent, plan_mutation_with_protected};
+use agent_env::engine::{SkillStatus, evaluate_project};
+use agent_env::error::{AppError, HardBlocker};
+use agent_env::fs_ops::{CleanupOp, PendingCleanup, ProjectLock};
+use agent_env::ledger::StateLedger;
+use agent_env::skills_manager::Catalog;
+use agent_env::tui::app::{AppState, ModalState};
 
 #[test]
 fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
@@ -420,13 +420,13 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
 fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
     use std::os::unix::fs::PermissionsExt;
 
-    use agent_companion::config::Manifest;
-    use agent_companion::error::AppError;
-    use agent_companion::fs_ops::ProjectLock;
-    use agent_companion::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
-    use agent_companion::mcp::journal::{STATE_PATH, State};
-    use agent_companion::mcp::paths::Target;
-    use agent_companion::mcp::plan::{ActionKind, plan};
+    use agent_env::config::Manifest;
+    use agent_env::error::AppError;
+    use agent_env::fs_ops::ProjectLock;
+    use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
+    use agent_env::mcp::journal::{STATE_PATH, State};
+    use agent_env::mcp::paths::Target;
+    use agent_env::mcp::plan::{ActionKind, plan};
 
     for point in [
         FaultPoint::BeforeStagingIdentity,
@@ -436,7 +436,7 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
     ] {
         let ws = common::TestWorkspace::new();
         let config_home = ws.home.join(".config");
-        let registry = config_home.join("agent-companion/mcp.toml");
+        let registry = config_home.join("agent-env/mcp.toml");
         fs::create_dir_all(registry.parent().unwrap()).unwrap();
         std::fs::write(
             &registry,
@@ -448,7 +448,7 @@ command = "fixture-command"
 "#,
         )
         .unwrap();
-        let catalog = agent_companion::skills_manager::Catalog {
+        let catalog = agent_env::skills_manager::Catalog {
             agents: ws
                 .default_agents()
                 .into_iter()
@@ -553,18 +553,18 @@ command = "fixture-command"
 #[cfg(target_os = "linux")]
 #[test]
 fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
-    use agent_companion::config::Manifest;
-    use agent_companion::error::AppError;
-    use agent_companion::fs_ops::ProjectLock;
-    use agent_companion::mcp::commands::{apply_relinquishment, review_relinquishment};
-    use agent_companion::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
-    use agent_companion::mcp::journal::State;
-    use agent_companion::mcp::paths::Target;
-    use agent_companion::mcp::plan::{ActionKind, plan};
+    use agent_env::config::Manifest;
+    use agent_env::error::AppError;
+    use agent_env::fs_ops::ProjectLock;
+    use agent_env::mcp::commands::{apply_relinquishment, review_relinquishment};
+    use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
+    use agent_env::mcp::journal::State;
+    use agent_env::mcp::paths::Target;
+    use agent_env::mcp::plan::{ActionKind, plan};
 
     let ws = common::TestWorkspace::new();
     let config_home = ws.home.join(".config");
-    let registry = config_home.join("agent-companion/mcp.toml");
+    let registry = config_home.join("agent-env/mcp.toml");
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     std::fs::write(
         &registry,
@@ -579,7 +579,7 @@ command = "second-command"
 "#,
     )
     .unwrap();
-    let catalog = agent_companion::skills_manager::Catalog {
+    let catalog = agent_env::skills_manager::Catalog {
         agents: ws
             .default_agents()
             .into_iter()
@@ -688,12 +688,12 @@ command = "second-command"
 #[cfg(target_os = "linux")]
 #[test]
 fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
-    use agent_companion::config::Manifest;
-    use agent_companion::fs_ops::ProjectLock;
-    use agent_companion::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
-    use agent_companion::mcp::journal::State;
-    use agent_companion::mcp::paths::Target;
-    use agent_companion::mcp::plan::plan;
+    use agent_env::config::Manifest;
+    use agent_env::fs_ops::ProjectLock;
+    use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
+    use agent_env::mcp::journal::State;
+    use agent_env::mcp::paths::Target;
+    use agent_env::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
     let registry = ws.home.join("registry.toml");
@@ -702,7 +702,7 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
         "version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
     )
     .unwrap();
-    let catalog = agent_companion::skills_manager::Catalog {
+    let catalog = agent_env::skills_manager::Catalog {
         agents: ws.default_agents(),
         ..Default::default()
     };
@@ -748,17 +748,17 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
 #[cfg(target_os = "linux")]
 #[test]
 fn mcp_retries_approved_removal_without_persisting_native_credentials() {
-    use agent_companion::config::Manifest;
-    use agent_companion::fs_ops::ProjectLock;
-    use agent_companion::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
-    use agent_companion::mcp::journal::{STATE_PATH, State};
-    use agent_companion::mcp::paths::Target;
-    use agent_companion::mcp::plan::plan;
+    use agent_env::config::Manifest;
+    use agent_env::fs_ops::ProjectLock;
+    use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
+    use agent_env::mcp::journal::{STATE_PATH, State};
+    use agent_env::mcp::paths::Target;
+    use agent_env::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
     let registry = ws.home.join("registry.toml");
     std::fs::write(&registry, "version = 1\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://example.test/mcp'\n").unwrap();
-    let catalog = agent_companion::skills_manager::Catalog {
+    let catalog = agent_env::skills_manager::Catalog {
         agents: ws
             .default_agents()
             .into_iter()
@@ -831,12 +831,12 @@ fn mcp_retries_approved_removal_without_persisting_native_credentials() {
 #[cfg(target_os = "linux")]
 #[test]
 fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
-    use agent_companion::mcp::adapters::NativeConfig;
-    use agent_companion::mcp::commands::relinquish;
-    use agent_companion::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
-    use agent_companion::mcp::journal::State;
-    use agent_companion::mcp::paths::Target;
-    use agent_companion::mcp::plan::{ActionKind, plan};
+    use agent_env::mcp::adapters::NativeConfig;
+    use agent_env::mcp::commands::relinquish;
+    use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
+    use agent_env::mcp::journal::State;
+    use agent_env::mcp::paths::Target;
+    use agent_env::mcp::plan::{ActionKind, plan};
 
     let ws = common::TestWorkspace::new();
     let registry = ws.home.join("registry.toml");
@@ -982,7 +982,7 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
 
     let ws = common::TestWorkspace::new();
     let config_home = ws.home.join(".config");
-    let registry = config_home.join("agent-companion/mcp.toml");
+    let registry = config_home.join("agent-env/mcp.toml");
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     fs::write(
         &registry,
@@ -1110,10 +1110,10 @@ fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() 
 fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrictions() {
     use std::os::unix::fs::PermissionsExt;
 
-    use agent_companion::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
-    use agent_companion::mcp::journal::{STATE_PATH, State};
-    use agent_companion::mcp::paths::Target;
-    use agent_companion::mcp::plan::plan;
+    use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
+    use agent_env::mcp::journal::{STATE_PATH, State};
+    use agent_env::mcp::paths::Target;
+    use agent_env::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
     let registry = ws.home.join("registry.toml");
@@ -1203,14 +1203,14 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
 fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     use std::process::Command;
 
-    use agent_companion::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
-    use agent_companion::mcp::journal::State;
-    use agent_companion::mcp::paths::Target;
-    use agent_companion::mcp::plan::plan;
+    use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
+    use agent_env::mcp::journal::State;
+    use agent_env::mcp::paths::Target;
+    use agent_env::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
     let settings = ws.home.join(".config");
-    let registry = settings.join("agent-companion/mcp.toml");
+    let registry = settings.join("agent-env/mcp.toml");
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     fs::write(
         &registry,
@@ -1269,11 +1269,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     }
     assert!(!State::load(&ws.project, &[]).unwrap().pending.is_empty());
     let mcp_before = State::load(&ws.project, &[]).unwrap();
-    let preserved = [
-        Target::Codex.relative_path(),
-        ".agent-companion.toml",
-    ]
-    .map(|path| {
+    let preserved = [Target::Codex.relative_path(), ".agent-env.toml"].map(|path| {
         let path = ws.project.join(path);
         let bytes = fs::read(&path).unwrap();
         (path, bytes)
