@@ -1,17 +1,19 @@
-//! Read-only per-user MCP registry and transport validation.
+//! Per-user MCP registry and transport validation.
+
+pub mod editor;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 const REGISTRY_VERSION: u32 = 1;
 
 /// Server definitions and preset membership shared by the user's projects.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registry {
     version: u32,
@@ -35,6 +37,24 @@ impl Registry {
         let servers = self.servers.keys().cloned().collect();
         super::resolve_selection(config, &presets, &servers)
     }
+
+    /// Enabled selections of the requested kind with no registry definition.
+    pub fn missing_enabled(
+        &self,
+        config: &crate::config::McpConfig,
+        kind: crate::library::Kind,
+    ) -> BTreeSet<String> {
+        let selection = self.selection(config);
+        match kind {
+            crate::library::Kind::McpServer => selection
+                .missing_servers
+                .intersection(&selection.enabled_servers)
+                .cloned()
+                .collect(),
+            crate::library::Kind::McpPreset => selection.missing_presets,
+            _ => BTreeSet::new(),
+        }
+    }
 }
 
 impl Default for Registry {
@@ -48,7 +68,7 @@ impl Default for Registry {
 }
 
 /// A named registry preset and its stable server references.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Preset {
     /// Optional display name. The ID is the default label.
@@ -60,7 +80,7 @@ pub struct Preset {
 }
 
 /// A centrally defined MCP server.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Server {
     /// Optional display name. The ID remains the native entry key.
@@ -81,7 +101,7 @@ impl std::fmt::Debug for Server {
 }
 
 /// A transport definition with credential references resolved only by the target agent.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Connection {
     /// Local subprocess with configurable environment forwarding.
@@ -210,11 +230,15 @@ pub fn load(path: &Path) -> Result<Option<Registry>, RegistryError> {
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(unreadable)?;
+    parse(path, &bytes).map(Some)
+}
+
+fn parse(path: &Path, bytes: &[u8]) -> Result<Registry, RegistryError> {
     let malformed = |reason| RegistryError::Malformed {
         path: path.to_path_buf(),
         reason,
     };
-    let text = std::str::from_utf8(&bytes).map_err(|_| malformed("registry must be UTF-8"))?;
+    let text = std::str::from_utf8(bytes).map_err(|_| malformed("registry must be UTF-8"))?;
     let registry: Registry =
         toml::from_str(text).map_err(|_| malformed("malformed TOML or invalid fields"))?;
     if registry.version != REGISTRY_VERSION {
@@ -232,7 +256,7 @@ pub fn load(path: &Path) -> Result<Option<Registry>, RegistryError> {
             return Err(malformed(reason));
         }
     }
-    Ok(Some(registry))
+    Ok(registry)
 }
 
 /// Tests the portable native key syntax used by registry and project selections.

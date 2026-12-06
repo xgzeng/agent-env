@@ -49,8 +49,8 @@ def create_fixture(base):
     registry = config / "agent-env/mcp.toml"
     registry.parent.mkdir(parents=True)
     registry.write_text('version = 1\n[presets.servers]\n'
-                        'description = "Use both MCP servers"\nmembers = ["lookup","extra"]\n' +
-                        ''.join(f'[servers.{id}]\ndescription = "MCP description for {id}"\n'
+                        'name = "servers"\ndescription = "Use both MCP servers"\nmembers = ["lookup","extra"]\n' +
+                        ''.join(f'[servers.{id}]\nname = "{id}"\ndescription = "MCP description for {id}"\n'
                                 f'[servers.{id}.connection]\ntransport="stdio"\ncommand="noop"\n'
                                 for id in ["lookup", "extra", "loose-server"]))
     env = os.environ.copy()
@@ -113,6 +113,38 @@ def snapshot(repo, phase, source):
         assert manifest["agents"]["disabled"] == ["cursor"] and not manifest["gitignore"]
     ignore = repo / ".gitignore"
     return manifest, ignore.read_bytes() if ignore.exists() else None
+
+
+def registry_phase(entry, nsh, profile_flags, binary):
+    with tempfile.TemporaryDirectory() as tmp:
+        env, (gui, _), source, registry = create_fixture(Path(tmp).resolve())
+        registry.unlink()
+        def project_files():
+            return {p.relative_to(gui): p.read_bytes() for p in gui.rglob("*") if p.is_file()}
+        before = project_files()
+        source_before = source_hashes(source, registry)
+        entry.seek(0)
+        entry.truncate()
+        entry.write('import {test} from "nsh/test";\n'
+                    'import {checkRegistry} from "./tests/registry";\n'
+                    f'test("Registry authoring", async () => checkRegistry({json.dumps(str(gui))}));')
+        entry.flush()
+        subprocess.run([nsh, "test", *profile_flags, Path(entry.name).name], cwd=DESKTOP, env=env, check=True)
+        assert project_files() == before
+        source_after = source_hashes(source, registry)
+        del source_after[registry]
+        assert source_after == source_before
+        document = tomllib.loads(registry.read_text())
+        assert document["version"] == 1
+        servers = {server["name"]: (id, server["connection"]) for id, server in document["servers"].items()}
+        assert servers["Local search"][1]["args"] == ["two words"]
+        assert servers["Documentation API"][1]["transport"] == "http"
+        [preset] = document["presets"].values()
+        assert preset["name"] == "New preset"
+        assert preset["description"] == "Fixture preset"
+        assert set(preset["members"]) == {id for id, _ in servers.values()}
+        listing = subprocess.check_output([binary, "list", "--mcp"], cwd=gui, env=env, text=True)
+        assert all(name in listing for name in (*servers, "New preset"))
 
 
 def run(release):
@@ -182,7 +214,8 @@ def run(release):
             assert (tui_link / "SKILL.md").read_bytes() == (source / "keep/SKILL.md").read_bytes()
             assert all((repo / ".agent-env.toml").read_bytes() == saved for repo, saved in manifests.items())
             assert source_hashes(source, registry) == before
-    print("Immediate GUI/TUI edits, relaunch, targeted Sync, and overwrite confirmation passed.")
+            registry_phase(entry, nsh, profile_flags, binary)
+    print("Registry authoring, immediate GUI/TUI edits, relaunch, targeted Sync, and overwrite confirmation passed.")
 
 
 if __name__ == "__main__":

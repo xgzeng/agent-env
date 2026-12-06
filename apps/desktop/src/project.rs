@@ -155,6 +155,89 @@ impl Project {
         Ok(())
     }
 
+    pub fn missing_enabled(&self, kind: library::Kind) -> std::collections::BTreeSet<String> {
+        self.registry().map_or_else(Default::default, |registry| {
+            registry.missing_enabled(&self.saved_plan.initial_manifest.mcp, kind)
+        })
+    }
+
+    pub fn disable_missing(
+        &self,
+        kind: library::Kind,
+        ids: std::collections::BTreeSet<String>,
+    ) -> MutationIntent {
+        MutationIntent::DisableMissingMcp {
+            kind,
+            ids,
+            registry_path: self.registry_path.clone(),
+        }
+    }
+
+    pub fn registry_issue(&self) -> Option<&str> {
+        match self.snapshot.registry()? {
+            registry::RegistryLoad::Failed(error) => Some(error),
+            registry::RegistryLoad::Absent => {
+                self.saved_mcp()?.blockers.first().map(String::as_str)
+            }
+            registry::RegistryLoad::Loaded(_) => None,
+        }
+    }
+
+    pub fn mcp_label(&self, kind: library::Kind, id: &str) -> &str {
+        let registry = self.registry();
+        match kind {
+            library::Kind::McpPreset => registry
+                .and_then(|r| r.presets.get(id))
+                .map_or("Missing preset", |p| {
+                    p.name.as_deref().unwrap_or("Unnamed preset")
+                }),
+            library::Kind::McpServer => registry
+                .and_then(|r| r.servers.get(id))
+                .map_or("Missing server", |s| {
+                    s.name.as_deref().unwrap_or("Unnamed server")
+                }),
+            _ => "",
+        }
+    }
+
+    pub fn display_message(&self, message: &str) -> String {
+        let mut result = String::new();
+        for token in
+            message.split_inclusive(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        {
+            let word = token
+                .trim_end_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+            let uuid = word.len() == 36
+                && word.bytes().enumerate().all(|(i, b)| {
+                    if matches!(i, 8 | 13 | 18 | 23) {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_hexdigit()
+                    }
+                });
+            if uuid {
+                let label = self
+                    .registry()
+                    .and_then(|r| {
+                        r.servers
+                            .get(word)
+                            .and_then(|server| server.name.as_deref())
+                            .or_else(|| {
+                                r.presets
+                                    .get(word)
+                                    .and_then(|preset| preset.name.as_deref())
+                            })
+                    })
+                    .unwrap_or("unavailable MCP item");
+                result.push_str(label);
+                result.push_str(&token[word.len()..]);
+            } else {
+                result.push_str(token);
+            }
+        }
+        result
+    }
+
     pub fn saved_mcp(&self) -> Option<&agent_env::mcp::plan::Plan> {
         self.saved_plan.mcp.as_ref()
     }
@@ -248,7 +331,7 @@ impl Project {
                 pending,
                 error,
             }) => {
-                if matches!(plan.intent, MutationIntent::ReconcileItem { .. }) {
+                if matches!(plan.intent, MutationIntent::ReconcileItem { .. } | MutationIntent::DisableMissingMcp { .. }) {
                     self.edits.clear();
                 } else {
                     summary.retain_pending(&mut self.edits);
@@ -853,6 +936,114 @@ members = ["lookup-service", "inherited"]
         let retired = &terminal.library[&McpPreset]["retired"];
         assert!(retired.pending && retired.repair && !retired.draft.enabled);
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
+        use agent_env::library::Kind;
+        use agent_env::mcp::registry::{
+            Connection, Server,
+            editor::{Edit, Snapshot},
+        };
+        use std::fs;
+
+        let home = tempfile::tempdir().unwrap();
+        let project_dir = tempfile::tempdir().unwrap();
+        let path = home.path().join("mcp.toml");
+        let source = home.path().join("skill-source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("SKILL.md"), "fixture").unwrap();
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "agents": [{"key":"codex","display_name":"Codex","installed":true,"enabled":true}],
+            "skills": [{"name":"pending","path":source}], "presets": [],
+        }))
+        .unwrap();
+        let server_def = |name: &str| Server {
+            name: Some(name.into()),
+            description: None,
+            connection: Connection::Stdio {
+                command: "fixture".into(),
+                args: vec![],
+                env: Default::default(),
+            },
+        };
+        let (registry, server) = Snapshot::read(&path)
+            .unwrap()
+            .save(Edit::Server(None, server_def("Research")))
+            .unwrap();
+        let (registry, other) = registry
+            .save(Edit::Server(None, server_def("Keep")))
+            .unwrap();
+        let (registry, preset) = registry.save(Edit::AddPreset).unwrap();
+        let server = server.unwrap();
+        let other = other.unwrap();
+        let preset = preset.unwrap();
+        let (registry, _) = registry
+            .save(Edit::Member {
+                preset: &preset,
+                server: &server,
+                enabled: true,
+            })
+            .unwrap();
+        let original = fs::read(&path).unwrap();
+        let mut project = Project::with_catalog(project_dir.path(), catalog, path.clone()).unwrap();
+        project
+            .stage(project.item_intent(Kind::McpPreset, preset.clone(), true))
+            .unwrap();
+        assert!(matches!(
+            project.save_with_reload(reload_fixture).unwrap(),
+            SaveOutcome::Saved
+        ));
+        project
+            .stage(project.item_intent(Kind::McpServer, other.clone(), true))
+            .unwrap();
+        assert!(matches!(
+            project.save_with_reload(reload_fixture).unwrap(),
+            SaveOutcome::Saved
+        ));
+        let mut manifest = Manifest::load(project_dir.path()).unwrap();
+        manifest.skills.enabled.push("pending".into());
+        manifest.save(project_dir.path(), &[]).unwrap();
+        registry.save(Edit::DeletePreset(&preset)).unwrap();
+        let removed = fs::read(&path).unwrap();
+        reload_fixture(&mut project).unwrap();
+        let ids = project.missing_enabled(Kind::McpPreset);
+        assert_eq!(ids, [preset.clone()].into());
+        project
+            .stage(project.disable_missing(Kind::McpPreset, ids.clone()))
+            .unwrap();
+        fs::write(&path, original).unwrap();
+        assert!(project.save_with_reload(reload_fixture).is_err());
+        assert!(
+            Manifest::load(project_dir.path())
+                .unwrap()
+                .mcp
+                .presets
+                .enabled
+                .contains(&preset)
+        );
+        project.discard();
+        fs::write(&path, removed).unwrap();
+        reload_fixture(&mut project).unwrap();
+        project
+            .stage(project.disable_missing(Kind::McpPreset, ids))
+            .unwrap();
+        assert!(matches!(
+            project.save_with_reload(reload_fixture).unwrap(),
+            SaveOutcome::Saved
+        ));
+        let native = fs::read_to_string(project_dir.path().join(".codex/config.toml")).unwrap();
+        assert!(!native.contains(&server));
+        assert!(native.contains(&other));
+        assert!(!project_dir.path().join(".agents/skills/pending").exists());
+        let after = Manifest::load(project_dir.path()).unwrap();
+        assert_eq!(after.skills, manifest.skills);
+        assert!(after.mcp.presets.enabled.is_empty());
+        assert_eq!(
+            project.display_message(&format!("{other}: deployment unchanged")),
+            "Keep: deployment unchanged"
+        );
+    }
+
     #[test]
     fn server_status_counts_uninspected_targets_and_pending_recovery() {
         use agent_env::library::{Kind, StatusFilter};

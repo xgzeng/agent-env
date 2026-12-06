@@ -153,7 +153,7 @@ pub(crate) fn change_selections_from_registry(
     Ok(())
 }
 
-fn apply_selection(manifest: &mut Manifest, change: &SelectionChange) {
+pub(crate) fn apply_selection(manifest: &mut Manifest, change: &SelectionChange) {
     match change {
         SelectionChange::EnableServer(id) => {
             manifest

@@ -248,6 +248,28 @@ impl Snapshot {
         self.plan_scoped(path, manifest, catalog, None)
     }
 
+    pub(crate) fn cleanup_scope(&self, manifest: &Manifest) -> BTreeSet<String> {
+        let Some(registry) = self.registry.registry() else {
+            return BTreeSet::new();
+        };
+        let selection = registry.selection(&manifest.mcp);
+        self.state
+            .0
+            .owned
+            .values()
+            .flat_map(|owned| owned.keys())
+            .chain(
+                self.state
+                    .0
+                    .pending
+                    .values()
+                    .flat_map(|pending| pending.entries.keys()),
+            )
+            .filter(|id| !selection.enabled_servers.contains(*id))
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn plan_scoped(
         &self,
         path: &Path,

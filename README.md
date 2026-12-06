@@ -41,13 +41,20 @@ deploy immediately. MCP selections take effect on sync.
 
 ## Configure the per-user MCP registry (optional)
 
-Create `~/.config/agent-env/mcp.toml`. If `XDG_CONFIG_HOME` is absolute,
-use `$XDG_CONFIG_HOME/agent-env/mcp.toml` instead.
+Open **MCP Library** in the desktop sidebar and choose **Add server**.
+The app creates a named entry and opens its editor. Replace the default
+stdio command `false` or choose Streamable HTTP. The plus button beside **Presets** creates an empty preset. Open it and use
+the **Enabled** switches to add servers. The editor stores these definitions
+in `$XDG_CONFIG_HOME/agent-env/mcp.toml` when `XDG_CONFIG_HOME` is absolute,
+or `~/.config/agent-env/mcp.toml` otherwise.
+
+The version 1 file format uses entry IDs as table keys.
 
 ```toml
 version = 1
 
 [servers.local-search]
+name = "Local search"
 description = "Search local content"
 
 [servers.local-search.connection]
@@ -55,9 +62,8 @@ transport = "stdio"
 command = "/path/to/mcp-server"
 ```
 
-Replace the command path with your MCP server executable, then select the
-server by ID and sync.
-The desktop Library shows optional descriptions on server and preset entries.
+Use `agent-env list --mcp` to find the ID for a saved server. Select that
+ID and sync from a project. This example uses the ID from the sample above.
 
 ```sh
 agent-env enable local-search

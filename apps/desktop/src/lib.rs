@@ -4,6 +4,7 @@ mod inspector;
 mod library;
 use inspector::Detail;
 mod project;
+mod registry;
 mod ui;
 
 use std::cell::RefCell;
@@ -34,8 +35,16 @@ fn native(registry: &mut Registry) {
 #[derive(Clone)]
 enum Destination {
     Project(PathBuf),
+    Registry(registry::Page),
+    AddPreset,
     Close,
     Quit,
+}
+
+enum RegistryPrompt {
+    Discard(Destination),
+    Delete(registry::Delete, String),
+    Missing(agent_env::library::Kind, std::collections::BTreeSet<String>),
 }
 
 #[derive(Default)]
@@ -45,20 +54,65 @@ struct Workspace {
     prompt: Option<Confirmation>,
     message: String,
     detail: Option<Detail>,
+    registry: registry::Editor,
+    registry_active: bool,
+    registry_prompt: Option<RegistryPrompt>,
+    registry_text_revision: u64,
 }
 
 impl Workspace {
     fn request(&mut self, destination: Destination) {
-        if self.prompt.is_some() {
+        if self.prompt.is_some() || self.registry_prompt.is_some() {
             return;
         }
-        self.navigate(destination);
+        if self.registry_active {
+            self.registry.commit_fields();
+        }
+        if self.registry_active && self.registry.dirty() {
+            self.registry_prompt = Some(RegistryPrompt::Discard(destination));
+        } else {
+            self.navigate(destination);
+        }
     }
 
     fn navigate(&mut self, destination: Destination) {
         match destination {
             Destination::Project(path) => self.open(path),
+            Destination::Registry(page) => {
+                if !self.registry_active {
+                    self.registry.reload();
+                }
+                self.project = None;
+                self.detail = None;
+                self.message.clear();
+                self.registry_active = true;
+                self.registry.open(page);
+            }
+            Destination::AddPreset => {
+                if self.registry.add_preset() {
+                    self.project = None;
+                    self.detail = None;
+                    self.message.clear();
+                    self.registry_active = true;
+                } else if self.project.is_none() {
+                    self.registry_active = true;
+                } else {
+                    self.message = self
+                        .registry
+                        .error()
+                        .unwrap_or("Could not add preset.")
+                        .to_owned();
+                }
+            }
             Destination::Close | Destination::Quit => quit(),
+        }
+    }
+
+    fn confirm_registry_delete(&mut self, item: registry::Delete) {
+        if self.registry_prompt.is_none()
+            && let Some(message) = self.registry.delete_message(&item)
+        {
+            self.registry_prompt = Some(RegistryPrompt::Delete(item, message));
         }
     }
 
@@ -108,6 +162,8 @@ impl Workspace {
                 self.recent.retain(|p| p != &project.root && p != &path);
                 self.recent.insert(index, project.root.clone());
                 self.project = Some(project);
+                self.registry_active = false;
+                self.registry.open(registry::Page::Library);
                 self.detail = None;
                 self.message = save_recent_projects(&self.recent).err().unwrap_or_default();
             }
@@ -152,6 +208,7 @@ struct Ui {
     workspace: Rc<RefCell<Workspace>>,
     revision: Signal<u64>,
     browse: Signal<library::Browse>,
+    add_preset: ElementRef,
 }
 
 impl Ui {
@@ -167,6 +224,12 @@ impl Ui {
         self.revision.update(|n| *n += 1);
     }
 
+    fn edit_registry_text(&self, change: impl FnOnce(&mut registry::Editor)) {
+        let mut workspace = self.workspace.borrow_mut();
+        change(&mut workspace.registry);
+        workspace.registry_text_revision += 1;
+    }
+
     fn apply(&self, intent: MutationIntent) {
         self.edit(|workspace| workspace.apply(intent));
     }
@@ -177,6 +240,14 @@ impl Ui {
                 workspace.apply(project.item_intent(kind, id, enabled));
             }
         });
+    }
+}
+
+fn missing_kind(kind: agent_env::library::Kind) -> &'static str {
+    if kind == agent_env::library::Kind::McpPreset {
+        "MCP presets"
+    } else {
+        "MCP servers"
     }
 }
 
@@ -201,6 +272,7 @@ fn folder_name(path: &Path) -> String {
 fn sidebar(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
     let picker = ui.clone();
     let header = view()
+        .flex_shrink_0()
         .flex_row()
         .items_center()
         .justify_between()
@@ -241,14 +313,74 @@ fn sidebar(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
         .p_4()
         .gap_3()
         .bg(SIDEBAR_SURFACE)
-        .text_color(SIDEBAR_FOREGROUND)
-        .child(header);
+        .text_color(SIDEBAR_FOREGROUND);
     let mut recent = view().gap_1();
     for path in &state.recent {
         let active = state.project.as_ref().is_some_and(|p| &p.root == path);
         recent = recent.child(recent_project_row(ui, path, active));
     }
-    side.child(scroll().flex_1().child(recent))
+    let preset_rows = state
+        .registry
+        .registry()
+        .map_or(0, |catalog| catalog.presets.len());
+    let preset_height = px(30.0 * preset_rows as f32);
+    let recent_height = px(60.0 * state.recent.len() as f32);
+    let mcp = ui.clone();
+    side.child(
+        button()
+            .app_class(ui::SIDEBAR_PRESSABLE)
+            .hover(|style| style.bg(SIDEBAR_HOVER))
+            .rounded_md()
+            .px_2()
+            .py_1()
+            .items_start()
+            .bg(
+                if state.registry_active
+                    && !matches!(state.registry.page, registry::Page::Preset(_))
+                {
+                    SELECTED_PROJECT
+                } else {
+                    SIDEBAR_SURFACE
+                },
+            )
+            .on_press(move || {
+                mcp.edit(|w| w.request(Destination::Registry(registry::Page::Library)))
+            })
+            .child(text("MCP Library")),
+    )
+    .child(view().h(px(1.0)).bg(SIDEBAR_HOVER))
+    .child(
+        view()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .child(text("Presets").text_sm().text_color(SIDEBAR_SECONDARY))
+            .child(ui::preset_plus(ui.add_preset, {
+                let ui = ui.clone();
+                move || ui.edit(|w| w.request(Destination::AddPreset))
+            })),
+    )
+    .child(
+        scroll()
+            .h(preset_height)
+            .min_h_0()
+            .flex_shrink(1.0)
+            .child(registry::preset_list(
+                ui,
+                &state.registry,
+                state.registry_active,
+            )),
+    )
+    .child(view().h(px(1.0)).bg(SIDEBAR_HOVER))
+    .child(header)
+    .child(
+        scroll()
+            .h(recent_height)
+            .min_h_0()
+            .flex_shrink(1.0)
+            .child(recent),
+    )
 }
 
 fn recent_project_row(ui: &Ui, path: &Path, active: bool) -> impl IntoElement + use<> {
@@ -460,9 +592,17 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
     let state = ui.workspace.borrow();
     let mut right = view().flex_1().bg(WORKSPACE_SURFACE);
     if !state.message.is_empty() {
-        right = right.child(text(state.message.clone()).p_3());
+        right = right.child(
+            text(state.project.as_ref().map_or_else(
+                || state.message.clone(),
+                |project| project.display_message(&state.message),
+            ))
+            .p_3(),
+        );
     }
-    if let Some(project) = &state.project {
+    if state.registry_active {
+        right = right.child(registry::page(ui, &state.registry));
+    } else if let Some(project) = &state.project {
         if let Some(detail) = &state.detail {
             right = right.child(inspector::page(ui, project, detail));
         } else {
@@ -482,7 +622,13 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
             .gap_2()
             .child(text(title).font_weight(FontWeight::SEMIBOLD));
         for blocker in &confirmation.blockers {
-            panel = panel.child(text(blocker.to_string()));
+            let message = blocker.to_string();
+            panel = panel.child(text(
+                state
+                    .project
+                    .as_ref()
+                    .map_or(message.clone(), |project| project.display_message(&message)),
+            ));
         }
         let confirm = ui.clone();
         let discard = ui.clone();
@@ -520,6 +666,87 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
         );
     }
 
+    if let Some(prompt) = &state.registry_prompt {
+        let (title, message, label) = match prompt {
+            RegistryPrompt::Discard(_) => (
+                "Discard changes?",
+                "Your unsaved changes will be lost.".to_owned(),
+                "Discard changes",
+            ),
+            RegistryPrompt::Delete(_, message) => {
+                ("Delete MCP definition?", message.clone(), "Delete")
+            }
+            RegistryPrompt::Missing(kind, ids) => (
+                "Disable missing selections?",
+                format!(
+                    "Disable {} missing {} in this project?",
+                    ids.len(),
+                    missing_kind(*kind)
+                ),
+                "Disable selections",
+            ),
+        };
+        let dismiss = ui.clone();
+        let cancel = ui.clone();
+        let confirm = ui.clone();
+        let add_preset = ui.add_preset;
+        right = right.child(
+            nsh_base::dialog()
+                .label(title)
+                .on_cancel(move || dismiss.edit(|w| w.registry_prompt = None))
+                .child(
+                    view()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .bg(|| theme().foreground.opacity(0.25))
+                        .child(
+                            view()
+                                .max_w(px(460.0))
+                                .p_5()
+                                .gap_3()
+                                .rounded_md()
+                                .bg(|| theme().background)
+                                .child(text(title).font_weight(FontWeight::SEMIBOLD))
+                                .child(text(message))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .gap_2()
+                                        .child(action("Cancel", move || {
+                                            cancel.edit(|w| w.registry_prompt = None)
+                                        }))
+                                        .child(action(label, move || {
+                                            confirm.edit(|w| match w.registry_prompt.take() {
+                                                Some(RegistryPrompt::Discard(destination)) => {
+                                                    w.navigate(destination)
+                                                }
+                                                Some(RegistryPrompt::Delete(item, _)) => {
+                                                    if w.registry.delete(item) {
+                                                        add_preset.focus();
+                                                    }
+                                                    if !w.registry_active {
+                                                        w.message = w
+                                                            .registry
+                                                            .error()
+                                                            .unwrap_or_default()
+                                                            .to_owned();
+                                                    }
+                                                }
+                                                Some(RegistryPrompt::Missing(kind, ids)) => {
+                                                    if let Some(project) = &w.project {
+                                                        w.apply(project.disable_missing(kind, ids));
+                                                    }
+                                                }
+                                                None => (),
+                                            })
+                                        })),
+                                ),
+                        ),
+                ),
+        );
+    }
+
     view()
         .flex_row()
         .flex_1()
@@ -541,6 +768,7 @@ pub fn App() -> impl IntoElement + use<> {
         })),
         revision: signal(0),
         browse: signal(library::Browse::default()),
+        add_preset: element_ref(),
     };
     let quit_ui = ui.clone();
     on_quit_request(move || {

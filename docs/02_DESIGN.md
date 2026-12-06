@@ -14,7 +14,7 @@
 
 The root Cargo package contains the `agent-env` CLI/TUI binary and the shared Rust library. The desktop application in `apps/desktop` is a second workspace member. It uses the GTK 4 Native Shell backend on Linux and the AppKit backend on macOS. The local macOS app bundle wraps the locked release binary for launch through Launch Services. The Native Shell UI calls the same mutation planner and transaction executor as the terminal frontend. The skills catalog comes from Skills Manager, and MCP definitions come from the per-user registry.
 
-The desktop project page places Refresh in the project header and groups agent and Git settings above the Library. Each agent uses one icon-only checkbox. Enabled agents have a full-opacity icon without a border. Disabled agents have a dimmed grayscale icon. The icon updates immediately when the agent is toggled. Hover tooltips show the agent name, and accessibility exposes the name and checked state. Vendor icons are embedded in the desktop executable and matched by catalog key. Custom and unrecognized agents use an initial. The workspace uses a dark Projects sidebar and a separate Library surface in both appearances. Newly opened projects appear first, and selecting an existing project preserves the order. Presets group their indented members. A single collapsible Others group follows the presets and contains matching skills and MCP servers that belong to no preset. Item names use a hue for each type. Enabled names use bold text and a tinted background that updates immediately with the Enabled switch. The shared disclosure controls update their arrow and expanded state immediately to keep the list stable when filtering. The Library begins with search and filters. Rows show catalog or registry descriptions when provided, with the Enabled switch at the right. An inline warning icon appears for actionable deployment states and reveals the reason on hover. Item details contain the item type, full description, and deployment status. The workspace accent marks the active project. Library selections and project settings apply immediately. Controls use the Native Shell focus and press states. Project switches, row expansion, and deployment warnings update in place.
+The desktop project page places Refresh in the project header and groups agent and Git settings above the Library. Each agent uses one icon-only checkbox. Enabled agents have a full-opacity icon without a border. Disabled agents have a dimmed grayscale icon. The icon updates immediately when the agent is toggled. Hover tooltips show the agent name, and accessibility exposes the name and checked state. Vendor icons are embedded in the desktop executable and matched by catalog key. Custom and unrecognized agents use an initial. The workspace uses a dark sidebar and a separate project Library surface in both appearances. Newly opened projects appear first, and selecting an existing project preserves the order. Presets group their indented members. A single collapsible Others group follows the presets and contains matching skills and MCP servers that belong to no preset. Item names use a hue for each type. Enabled names use bold text and a tinted background that updates immediately with the Enabled switch. The shared disclosure controls update their arrow and expanded state immediately to keep the list stable when filtering. The Library begins with search and filters. Rows show catalog or registry descriptions when provided, with the Enabled switch at the right. An inline warning icon appears for actionable deployment states and reveals the reason on hover. Item details contain the item type, full description, and deployment status. The workspace accent marks the active project. Library selections and project settings apply immediately. Controls use the Native Shell focus and press states. Project switches, row expansion, and deployment warnings update in place.
 
 The Projects sidebar reserves a trailing slot for the remove button. The trash icon appears on row hover, with its own hover and press feedback. Delete on a focused project row performs the same action. Removal persists the revised recent-project list and clears the workspace if the removed project was active. The reveal and removal are immediate, so the icon tracks hover and the list reflects the saved order without motion.
 
@@ -638,9 +638,22 @@ shows the registry format and manual bootstrap. Enable additional mappings
 only after live verification. Validate the milestone against the
 [release scenarios](proposals/archive/mcp-support.md#acceptance-scenarios).
 
+The desktop MCP Library uses typed edits in `mcp::registry::editor`. A
+registry-local lock serializes writers. The writer compares file identity and
+bytes, validates the candidate with the shared registry parser, and synchronizes
+a private sibling temporary file before atomically installing it.
+First creation uses a no-clobber install. The desktop commits valid server and
+preset text edits on blur or Enter. **Add server** assigns a UUID, an available
+default name, and a stdio definition with the inert command `false` before
+opening the common editor. Preset membership updates advance the
+metadata form to the committed registry revision and preserve its draft fields.
+
+The project Library exposes missing-selection cleanup for a valid registry.
+The shared engine revalidates the set under the project lock, then reconciles
+the affected MCP deployments using existing ownership and approval checks.
+Skill deployments and pending skill cleanup stay outside the transaction.
 The [v0.3 implementation plan](plans/v0.3_implementation_plan.md#storage-and-project-integration)
-specifies desktop registry writes, including validation, concurrent edit handling,
-and the boundary between editing shared definitions and reconciling a project.
+records the workflow and acceptance criteria.
 
 Observations from Linux x86-64 during the 2026-12-03 compatibility run:
 

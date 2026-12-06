@@ -29,6 +29,8 @@ export async function checkProject(repo: string, phase: number, other?: string) 
   if (phase === 1) {
     expect(app.texts()).not.toContain("Library");
     expect(app.texts()).not.toContain("Status");
+    expect(app.texts()).not.toContain("Item");
+    expect(app.texts()).not.toContain("Enabled");
     for (const type of ["Skill", "Skill preset", "MCP server", "MCP preset"]) {
       expect(app.texts()).not.toContain(type);
     }
@@ -127,7 +129,7 @@ export async function checkProject(repo: string, phase: number, other?: string) 
     await toggle(skill);
     await status(skill, "Deployed");
   } else if (phase === 7) {
-    expect(app.texts()).toContain("Registry unavailable");
+    await app.waitFor("text:Reload");
     await toggle(skill);
     expect(checked(skill)).toBe(false);
     await toggle(skill);

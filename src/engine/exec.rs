@@ -364,33 +364,38 @@ fn apply_deployments(
         crate::mcp::exec::sync_directory(project_root)?;
     }
 
-    // Phase 3c: Recover any recorded pending_cleanup entries, then materialize disk state.
+    // Phase 3c: Recover skill cleanup and deploy skills only for skill-inclusive actions.
     let canonical_root = canonicalize_project_root(project_root)?;
     let mut ledger = StateLedger::load(project_root)?;
-    if !ledger.pending_cleanup.is_empty() {
-        cleanup_recorded_entries(project_root, &ledger.pending_cleanup, protected)?;
-        ledger.pending_cleanup.clear();
-        ledger.save(lock, protected)?;
-    }
-    progress.skill_cleanup_done = true;
     let summary = &mut progress.summary;
+    if !matches!(
+        refreshed_plan.intent,
+        MutationIntent::DisableMissingMcp { .. }
+    ) {
+        if !ledger.pending_cleanup.is_empty() {
+            cleanup_recorded_entries(project_root, &ledger.pending_cleanup, protected)?;
+            ledger.pending_cleanup.clear();
+            ledger.save(lock, protected)?;
+        }
+        progress.skill_cleanup_done = true;
 
-    for (idx, op) in refreshed_plan.skill_ops.iter().enumerate() {
-        execute_skill_op(
-            &canonical_root,
-            protected,
-            lock,
-            op,
-            &mut ledger,
-            summary,
-            hook,
-        )?;
-        progress.skills_done = idx + 1;
+        for (idx, op) in refreshed_plan.skill_ops.iter().enumerate() {
+            execute_skill_op(
+                &canonical_root,
+                protected,
+                lock,
+                op,
+                &mut ledger,
+                summary,
+                hook,
+            )?;
+            progress.skills_done = idx + 1;
 
-        if let FaultHook::FailAfterNthSkill(n) = hook
-            && idx + 1 == *n
-        {
-            return Err(AppError::FaultInjected(format!("FailAfterNthSkill({n})")));
+            if let FaultHook::FailAfterNthSkill(n) = hook
+                && idx + 1 == *n
+            {
+                return Err(AppError::FaultInjected(format!("FailAfterNthSkill({n})")));
+            }
         }
     }
 

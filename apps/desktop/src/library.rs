@@ -171,7 +171,65 @@ fn filter(
 
 pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
     let browse = ui.browse;
-    let rows = project.library();
+    let mut rows = project.library();
+    let mut mcp_status = view().gap_2();
+    if let Some(issue) = project.registry_issue() {
+        let reload = ui.clone();
+        mcp_status = mcp_status
+            .child(text(project.display_message(issue)))
+            .child(super::action("Reload", move || {
+                reload.edit(|w| {
+                    if let Some(project) = &mut w.project {
+                        w.message = project.refresh().err().unwrap_or_default();
+                    }
+                })
+            }));
+    }
+    for (kind, action_label) in [
+        (Kind::McpServer, "Disable missing servers"),
+        (Kind::McpPreset, "Disable missing presets"),
+    ] {
+        let missing = project.missing_enabled(kind);
+        let count = missing.len();
+        if !missing.is_empty() {
+            let confirm = ui.clone();
+            mcp_status = mcp_status.child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(text(format!(
+                        "{count} missing {}",
+                        super::missing_kind(kind)
+                    )))
+                    .child(super::action(action_label, move || {
+                        confirm.edit(|w| {
+                            if w.prompt.is_none() && w.registry_prompt.is_none() {
+                                w.registry_prompt =
+                                    Some(super::RegistryPrompt::Missing(kind, missing.clone()));
+                            }
+                        })
+                    })),
+            );
+        }
+        if let Some(items) = rows.get_mut(&kind) {
+            let unresolved = items.values().filter(|row| !row.defined).count();
+            if project.registry_issue().is_none() && unresolved > count {
+                mcp_status = mcp_status.child(
+                    text(format!(
+                        "{} other unresolved {}",
+                        unresolved - count,
+                        super::missing_kind(kind)
+                    ))
+                    .text_sm(),
+                );
+            }
+            items.retain(|id, row| {
+                row.label = project.mcp_label(kind, id).to_owned();
+                row.defined
+            });
+        }
+    }
     let toolbar = view()
         .flex_row()
         .items_center()
@@ -221,24 +279,7 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
         .border_color(WORKSPACE_BORDER)
         .bg(LIBRARY_SURFACE)
         .child(toolbar)
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .border_b_1()
-                .border_color(WORKSPACE_BORDER)
-                .px_2()
-                .py_1()
-                .text_color(|| theme().muted_foreground)
-                .child(text("Item").text_sm().pl_8().flex_1())
-                .child(
-                    text("Enabled")
-                        .text_sm()
-                        .w_14()
-                        .flex_shrink_0()
-                        .text_center(),
-                ),
-        )
+        .child(mcp_status)
         .child(dynamic(move || {
             let state = browse.get();
             let mut list = view().gap_1();

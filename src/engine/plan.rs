@@ -94,6 +94,12 @@ pub enum MutationIntent {
         skills: Box<MutationIntent>,
         registry_path: PathBuf,
     },
+    /// Disables exactly the confirmed missing selections and reconciles MCP only.
+    DisableMissingMcp {
+        kind: Kind,
+        ids: BTreeSet<String>,
+        registry_path: PathBuf,
+    },
     /// Alters only the draft's MCP selection until a combined save or staged CLI write.
     McpSelection {
         change: crate::mcp::commands::SelectionChange,
@@ -231,6 +237,7 @@ pub fn plan_mutation_with_protected(
 ) -> Result<PlannedMutation, AppError> {
     let registry = match intent {
         MutationIntent::ReconcileItem { registry_path, .. } => registry_path.as_deref(),
+        MutationIntent::DisableMissingMcp { registry_path, .. } => Some(registry_path.as_path()),
         _ => None,
     };
     let snapshot = DraftSnapshot::load(project_root, catalog, registry, protected)?;
@@ -285,7 +292,9 @@ impl DraftSnapshot {
         protected: &[PathBuf],
     ) -> Result<PlannedMutation, AppError> {
         if let [
-            intent @ (MutationIntent::ReconcileItem { .. } | MutationIntent::SetGitignore { .. }),
+            intent @ (MutationIntent::ReconcileItem { .. }
+            | MutationIntent::SetGitignore { .. }
+            | MutationIntent::DisableMissingMcp { .. }),
         ] = edits
         {
             return plan_intent(self, catalog, intent, protected, true);
@@ -321,8 +330,9 @@ fn plan_intent(
     let mut confirmable_blockers = Vec::new();
     let mut warnings = Vec::new();
 
+    let mcp_only = matches!(intent, MutationIntent::DisableMissingMcp { .. });
     // Validate all persisted pending_cleanup records up front before touching disk.
-    for rec in &ledger.pending_cleanup {
+    for rec in ledger.pending_cleanup.iter().filter(|_| !mcp_only) {
         if let Err(hb) = rec.resolve_path(project_root, protected) {
             hard_blockers.push(hb);
         }
@@ -371,12 +381,12 @@ fn plan_intent(
     };
 
     // Validate all active target directories and recorded ledger links before planning ops.
-    for dir in &target_state.active_target_dirs {
+    for dir in target_state.active_target_dirs.iter().filter(|_| !mcp_only) {
         if let Err(hb) = validate_relative_path(Path::new(dir)) {
             hard_blockers.push(hb);
         }
     }
-    for (skill_name, dep) in &ledger.deployed {
+    for (skill_name, dep) in ledger.deployed.iter().filter(|_| !mcp_only) {
         if let Err(hb) = validate_skill_name(skill_name) {
             hard_blockers.push(hb);
         }
@@ -428,7 +438,9 @@ fn plan_intent(
                 Kind::McpServer | Kind::McpPreset => (Some(BTreeSet::new()), Some(ids)),
             }
         }
-        MutationIntent::SetGitignore { .. } => (Some(BTreeSet::new()), None),
+        MutationIntent::SetGitignore { .. } | MutationIntent::DisableMissingMcp { .. } => {
+            (Some(BTreeSet::new()), None)
+        }
         _ => (None, None),
     };
     let mut skill_ops = Vec::new();
@@ -697,6 +709,17 @@ fn plan_intent(
                 )
             })
         }
+        MutationIntent::DisableMissingMcp { kind, ids, .. } => {
+            let (path, native) = snapshot.native.as_ref().ok_or_else(|| AppError::McpApply {
+                reason: "MCP registry is unavailable".into(),
+            })?;
+            let scope = if *kind == Kind::McpPreset {
+                native.cleanup_scope(&target_manifest)
+            } else {
+                ids.clone()
+            };
+            Some(native.plan_scoped(path, &target_manifest, catalog, Some(&scope)))
+        }
         MutationIntent::ReconcileItem {
             kind: Kind::McpServer | Kind::McpPreset,
             ..
@@ -729,7 +752,7 @@ fn plan_intent(
             .is_some_and(crate::mcp::plan::Plan::has_changes);
 
     let gitignore_plan = options.gitignore.unwrap_or({
-        if (target_manifest.gitignore || has_managed_block) && has_managed_state {
+        if !mcp_only && (target_manifest.gitignore || has_managed_block) && has_managed_state {
             GitignorePlan::Sync
         } else {
             GitignorePlan::None
@@ -760,7 +783,11 @@ fn plan_intent(
         manifest_changed,
         target_state,
         skill_ops,
-        pending_cleanup_count: ledger.pending_cleanup.len(),
+        pending_cleanup_count: if mcp_only {
+            0
+        } else {
+            ledger.pending_cleanup.len()
+        },
         gitignore_plan,
         hard_blockers,
         confirmable_blockers,
@@ -1012,6 +1039,30 @@ fn apply_intent(
         }
         MutationIntent::Combined { skills, .. } => {
             apply_intent(skills, target_manifest, context, options)?
+        }
+        MutationIntent::DisableMissingMcp {
+            kind,
+            ids,
+            registry_path,
+        } => {
+            let current = context
+                .registry
+                .and_then(registry::RegistryLoad::registry)
+                .map(|registry| registry.missing_enabled(&target_manifest.mcp, *kind));
+            if ids.is_empty() || current.as_ref() != Some(ids) {
+                options.hard_blockers.push(HardBlocker::StaleSnapshot {
+                    changed_file: registry_path.display().to_string(),
+                });
+            } else {
+                for id in ids {
+                    let change = if *kind == Kind::McpPreset {
+                        commands::SelectionChange::DisablePreset(id.clone())
+                    } else {
+                        commands::SelectionChange::DisableServer(id.clone())
+                    };
+                    commands::apply_selection(target_manifest, &change);
+                }
+            }
         }
         MutationIntent::McpSelection {
             change,

@@ -12,6 +12,9 @@ use nsh_core::prelude::*;
 pub(super) const PRESSABLE: &str =
     "hover:bg-accent active:opacity-80 focus-visible:outline-2 focus-visible:outline-ring";
 
+pub(super) const SIDEBAR_PRESSABLE: &str =
+    "active:opacity-80 focus-visible:outline-2 focus-visible:outline-ring";
+
 pub(super) const WORKSPACE_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xf4f5f9, 0x101522);
 pub(super) const LIBRARY_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x181f2e);
 pub(super) const WORKSPACE_BORDER: AdaptiveColor = AdaptiveColor::rgb(0xdde2ed, 0x303b51);
@@ -314,4 +317,129 @@ pub(super) fn enable_switch<F: Fn(&bool) + 'static>(
                 .checked(|s| s.bg(SAVE_SURFACE))
         })
         .thumb_class("size-4 rounded-full bg-background transition-transform checked:translate-x-4")
+}
+
+pub(super) fn editor_field(
+    label: impl Into<String>,
+    value: String,
+    change: impl Fn(&str) + 'static,
+    blur: impl Fn() + 'static,
+    commit: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label = label.into();
+    let live_value = signal(value);
+    view()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(text(label.clone()).text_sm())
+        .child(
+            nsh_base::input()
+                .label(label)
+                .value(move || live_value.get())
+                .on_change(move |value: &str| {
+                    live_value.set(value.to_owned());
+                    change(value);
+                })
+                .on_blur(blur)
+                .submit_behavior(SubmitBehavior::Submit)
+                .on_submit(move |_: &str| commit())
+                .h_9()
+                .px_3()
+                .rounded_md()
+                .border_1()
+                .border_color(|| theme().input)
+                .focus(|style| style.border_color(|| theme().ring)),
+        )
+}
+
+pub(super) fn transport_field(
+    http: bool,
+    set: impl Fn(&str) + Clone + 'static,
+) -> impl IntoElement {
+    let stdio = set.clone();
+    nsh_base::radio_group()
+        .accessibility_label("Transport")
+        .flex_row()
+        .gap_2()
+        .child(
+            nsh_base::radio()
+                .checked(!http)
+                .app_class(PRESSABLE)
+                .rounded_md()
+                .px_3()
+                .py_2()
+                .bg(move || {
+                    if http {
+                        theme().secondary
+                    } else {
+                        theme().accent
+                    }
+                })
+                .on_change(move |_: &bool| stdio("stdio"))
+                .child(text("Stdio")),
+        )
+        .child(
+            nsh_base::radio()
+                .checked(http)
+                .app_class(PRESSABLE)
+                .rounded_md()
+                .px_3()
+                .py_2()
+                .bg(move || {
+                    if http {
+                        theme().accent
+                    } else {
+                        theme().secondary
+                    }
+                })
+                .on_change(move |_: &bool| set("http"))
+                .child(text("Streamable HTTP")),
+        )
+}
+
+const PLUS_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+    <path d="M12 5v14M5 12h14"/>
+</svg>"#;
+
+pub(super) fn preset_plus(
+    reference: ElementRef,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .element_ref(&reference)
+        .app_class(SIDEBAR_PRESSABLE)
+        .hover(|style| style.bg(SIDEBAR_HOVER))
+        .accessibility_label("Add preset")
+        .w_7()
+        .h_7()
+        .justify_center()
+        .items_center()
+        .rounded_sm()
+        .bg(SIDEBAR_HOVER)
+        .text_color(SIDEBAR_FOREGROUND)
+        .on_press(on_press)
+        .tooltip(tooltip().child(text("Add preset")))
+        .child(svg(ImageSrc::svg_markup(PLUS_ICON)).w_4().h_4())
+}
+
+pub(super) fn preset_trash(name: String, on_press: impl Fn() + 'static) -> impl IntoElement {
+    button()
+        .app_class(SIDEBAR_PRESSABLE)
+        .hover(|style| style.bg(SIDEBAR_HOVER))
+        .accessibility_label(format!("Delete preset {name}"))
+        .w_6()
+        .h_6()
+        .flex_shrink_0()
+        .justify_center()
+        .items_center()
+        .rounded_sm()
+        .text_color(SIDEBAR_FOREGROUND)
+        .opacity(0.0)
+        .group_hover(|style| style.opacity(1.0))
+        .group_focus_within(|style| style.opacity(1.0))
+        .focus(|style| style.opacity(1.0))
+        .on_press(on_press)
+        .child(svg(ImageSrc::svg_markup(TRASH_ICON)).w_4().h_4())
 }

@@ -53,7 +53,13 @@ pub(super) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + 
             let rows = p.library();
             if let Some(row) = rows.get(kind).and_then(|group| group.get(id)) {
                 body = body
-                    .child(heading(&row.label))
+                    .child(heading(
+                        if matches!(kind, Kind::McpServer | Kind::McpPreset) {
+                            p.mcp_label(*kind, id)
+                        } else {
+                            &row.label
+                        },
+                    ))
                     .child(text(kind.label()).text_color(|| theme().muted_foreground))
                     .child(
                         row.description
@@ -70,9 +76,17 @@ pub(super) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + 
                 let parents: Vec<_> = rows
                     .iter()
                     .filter(|(parent, _)| parent.member_kind() == Some(*kind))
-                    .flat_map(|(_, group)| group.iter())
-                    .filter(|(_, r)| r.draft.enabled && r.members.contains(id))
-                    .map(|(name, _)| name.as_str())
+                    .flat_map(|(parent, group)| {
+                        group.iter().map(move |(key, row)| (*parent, key, row))
+                    })
+                    .filter(|(_, _, r)| r.draft.enabled && r.members.contains(id))
+                    .map(|(parent, key, row)| {
+                        if parent == Kind::McpPreset {
+                            p.mcp_label(parent, key)
+                        } else {
+                            row.label.as_str()
+                        }
+                    })
                     .collect();
                 if !parents.is_empty() {
                     body = body.child(text(format!(
@@ -89,7 +103,17 @@ pub(super) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + 
                     } else {
                         format!(
                             "Members · {}",
-                            row.members.iter().cloned().collect::<Vec<_>>().join(", ")
+                            row.members
+                                .iter()
+                                .map(|id| {
+                                    if *kind == Kind::McpPreset {
+                                        p.mcp_label(Kind::McpServer, id)
+                                    } else {
+                                        id.as_str()
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ")
                         )
                     }));
                 }
@@ -163,7 +187,13 @@ pub(super) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + 
                 }
             } else {
                 body = body
-                    .child(heading(id))
+                    .child(heading(
+                        if matches!(kind, Kind::McpServer | Kind::McpPreset) {
+                            p.mcp_label(*kind, id)
+                        } else {
+                            id
+                        },
+                    ))
                     .child(text("Item is no longer in the Library."));
             }
         }

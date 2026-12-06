@@ -26,6 +26,23 @@ engine as the terminal application.
 Search the Library by name or ID and filter by type or status. Item names use different hues for each type. Enabled names are bold with a tinted background. Rows show available descriptions and flag items that need attention with a warning icon. Hover over the icon to see the status. Expand a preset to change individual members. Expand Others to see skills and MCP servers that belong to no preset. The Enabled switch at the right of each editable row applies the selection immediately.
 Open an item name to inspect its selection and deployment details. Click an agent icon to include or exclude that agent. Disabled icons appear in grayscale. Hover over an icon to see the agent name. Known agents show bundled vendor marks, and custom or unrecognized agents show their initial. Git tracking reports the status of managed paths. Refresh reloads the Library and project from disk.
 
+### MCP Library
+
+Open **MCP Library** to manage servers, or select an item under **Presets**
+to edit its name, description, or membership. The plus icon beside **Presets**
+creates an empty preset. Membership switches save immediately. Server and
+preset fields save when you leave the field or press Enter. **Add server**
+creates a server named **New server** or the next available numbered name
+and opens its editor. Replace the default stdio command `false` with your
+server command, or choose Streamable HTTP. The trash icon on
+a preset row opens a confirmation before deleting it.
+
+These edits apply to the per-user registry. Opening MCP Library or a preset
+clears the current project view. Select a recent project to reopen it with
+the latest definitions. A deleted item may still have deployments in a
+project. Use the missing-selection actions in that project's Library to
+reconcile them.
+
 Agent marks come from the light PNG variants in Lobe Icons
 `@lobehub/icons-static-png` 1.97.0 and are resized for the desktop controls.
 [Icon source](https://github.com/lobehub/lobe-icons) · [MIT license](assets/agents/LICENSE)
@@ -42,4 +59,16 @@ Run the disposable GUI/TUI parity walkthrough on macOS with Python 3.11 or newer
 python3 apps/desktop/tests/parity.py --release
 ```
 
-Run this command from the repository root with Native Shell 0.8.1 on PATH, or set `NSH_BIN` to its executable. The walkthrough provisions its own catalog, registry, home and two repositories. It drives Native Shell controls and the terminal binary and compares the results after each action.
+Run this command from the repository root with Native Shell 0.8.1 on PATH, or set `NSH_BIN` to its executable. The walkthrough provisions disposable projects and checks that project operations preserve the registry, then creates a new registry through the desktop and reads it with the CLI.
+
+The v0.3 Rust tests and Linux GTK smoke test cover server and preset creation,
+draft cancellation, and immediate membership changes. The macOS bundle and
+parity run are tracked in `skills-companion-t1-cargo-scaffold-v03-macos-qa-fpm`.
+
+### MCP Library interaction motion
+
+The MCP Library uses the workspace's existing hover, focus, and press styles.
+Navigating to an editor or changing transport replaces the pane or field group
+in place. Confirmation uses the existing modal overlay. Preset membership
+uses the project Library switch track and thumb transitions. The controls
+follow the runtime's reduced-motion settings.
