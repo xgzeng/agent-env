@@ -23,19 +23,26 @@ and files stay on disk. The desktop package uses the same
 Skills Manager installation, project manifest, MCP registry, and transaction
 engine as the terminal application.
 
-Search the Library by name or ID and filter by type or status. Item names use different hues for each type. Enabled names are bold with a tinted background. Rows show available descriptions and flag items that need attention with a warning icon. Hover over the icon to see the status. Expand a preset to change individual members. Expand Others to see skills and MCP servers that belong to no preset. The Enabled switch at the right of each editable row applies the selection immediately.
+Search the Library by name or ID and filter by type or status. Item names use different hues for each type. Enabled names are bold with a tinted background. Rows show available descriptions and flag items that need attention with a warning icon. Hover over the icon to see the status. Expand a preset to change individual members. Skill and MCP presets with the same case-sensitive name share one row and switch. A partially enabled row turns both on when toggled. Expand Others to see skills and MCP servers that belong to no preset. The Enabled switch at the right of each editable row applies the selection immediately.
 Open an item name to inspect its selection and deployment details. Click an agent icon to include or exclude that agent. Disabled icons appear in grayscale. Hover over an icon to see the agent name. Known agents show bundled vendor marks, and custom or unrecognized agents show their initial. Git tracking reports the status of managed paths. Refresh reloads the Library and project from disk.
 
 ### MCP Library
 
-Open **MCP Library** to manage servers, or select an item under **Presets**
-to edit its name, description, or membership. The plus icon beside **Presets**
-creates an empty preset. Membership switches save immediately. Server and
-preset fields save when you leave the field or press Enter. **Add server**
-creates a server named **New server** or the next available numbered name
-and opens its editor. Replace the default stdio command `false` with your
-server command, or choose Streamable HTTP. The trash icon on
-a preset row opens a confirmation before deleting it.
+The **MCP Library** sidebar row shows the server count on the right. Open it
+to manage servers, or select an item under **Presets** to edit its name,
+description, or membership. The plus icon beside **Presets**
+creates an empty preset. Membership switches save immediately. Preset
+fields save when you leave the field or press Enter. Use **Save** to apply
+server edits or **Cancel** to discard them. Choose **Add stdio
+server** or **Add HTTP server** to create a server with the next available
+default name. The transport stays fixed for that server. A terminal or globe
+icon identifies it in the list. Replace the placeholder command or endpoint. Enter a stdio command and its
+arguments together, quoting arguments with spaces. The Environment table
+maps child process variables to source variable names. Fill the last blank
+row in the Environment or Headers table and click its plus icon to add the
+mapping to the server draft. Open a server’s
+three-dot menu in MCP Library to delete it. The trash icon on a preset
+row opens a confirmation before deleting it.
 
 These edits apply to the per-user registry. Opening MCP Library or a preset
 clears the current project view. Select a recent project to reopen it with
@@ -69,6 +76,8 @@ parity run are tracked in `skills-companion-t1-cargo-scaffold-v03-macos-qa-fpm`.
 
 The MCP Library uses the workspace's existing hover, focus, and press styles.
 Navigating to an editor or changing transport replaces the pane or field group
-in place. Confirmation uses the existing modal overlay. Preset membership
-uses the project Library switch track and thumb transitions. The controls
+in place. Server row menus use the standard menu popup. Confirmation uses the
+existing modal overlay. Preset membership
+uses the project Library switch track and thumb transitions. Paired project
+presets reuse the same switch and disclosure motion. The controls
 follow the runtime's reduced-motion settings.

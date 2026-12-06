@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 
 use agent_env::library::Kind;
+use agent_env::mcp::registry::Transport;
 use agent_env::skills_manager::AgentInfo;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nsh_base::{button, checkbox, switch, theme, tooltip};
@@ -327,75 +328,154 @@ pub(super) fn editor_field(
     commit: impl Fn() + 'static,
 ) -> impl IntoElement {
     let label = label.into();
-    let live_value = signal(value);
     view()
         .flex_1()
         .min_w_0()
         .gap_1()
         .child(text(label.clone()).text_sm())
-        .child(
-            nsh_base::input()
-                .label(label)
-                .value(move || live_value.get())
-                .on_change(move |value: &str| {
-                    live_value.set(value.to_owned());
-                    change(value);
-                })
-                .on_blur(blur)
-                .submit_behavior(SubmitBehavior::Submit)
-                .on_submit(move |_: &str| commit())
-                .h_9()
-                .px_3()
+        .child(editor_input(label, value, change, blur, commit))
+}
+
+pub(super) fn editor_input(
+    label: String,
+    value: String,
+    change: impl Fn(&str) + 'static,
+    blur: impl Fn() + 'static,
+    commit: impl Fn() + 'static,
+) -> impl IntoElement {
+    let live_value = signal(value);
+    nsh_base::input()
+        .label(label)
+        .value(move || live_value.get())
+        .on_change(move |value: &str| {
+            live_value.set(value.to_owned());
+            change(value);
+        })
+        .on_blur(blur)
+        .submit_behavior(SubmitBehavior::Submit)
+        .on_submit(move |_: &str| commit())
+        .h_9()
+        .px_3()
+        .rounded_md()
+        .border_1()
+        .border_color(|| theme().input)
+        .focus(|style| style.border_color(|| theme().ring))
+}
+
+const SERVER_ACTIONS_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
+    <circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/>
+</svg>"#;
+
+pub(super) fn server_actions(
+    name: &str,
+    disabled: bool,
+    delete: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label = format!("Actions for {name}");
+    nsh_base::menu()
+        .align(nsh_core::overlay::Align::End)
+        .margin(px(8.0))
+        .offset(px(4.0))
+        .popup_style(|style| {
+            style
+                .p_1()
                 .rounded_md()
                 .border_1()
-                .border_color(|| theme().input)
-                .focus(|style| style.border_color(|| theme().ring)),
+                .border_color(WORKSPACE_BORDER)
+                .bg(|| theme().popover)
+                .shadow_md()
+        })
+        .trigger(
+            button()
+                .app_class(PRESSABLE)
+                .accessibility_label(label)
+                .disabled(disabled)
+                .w_8()
+                .h_8()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .child(svg(ImageSrc::svg_markup(SERVER_ACTIONS_ICON)).w_4().h_4()),
+        )
+        .child(
+            nsh_base::menu_item()
+                .destructive(true)
+                .app_class(PRESSABLE)
+                .px_3()
+                .py_1()
+                .rounded_sm()
+                .on_select(delete)
+                .child(text("Delete")),
         )
 }
 
-pub(super) fn transport_field(
-    http: bool,
-    set: impl Fn(&str) + Clone + 'static,
-) -> impl IntoElement {
-    let stdio = set.clone();
-    nsh_base::radio_group()
-        .accessibility_label("Transport")
-        .flex_row()
-        .gap_2()
-        .child(
-            nsh_base::radio()
-                .checked(!http)
-                .app_class(PRESSABLE)
+pub(super) fn add_mapping(ready: Signal<bool>, add: impl Fn() + 'static) -> impl IntoElement {
+    button()
+        .app_class(PRESSABLE)
+        .accessibility_label("Add mapping")
+        .disabled(move || !ready.get())
+        .opacity(move || if ready.get() { 1.0 } else { 0.45_f32 })
+        .w_8()
+        .h_9()
+        .rounded_sm()
+        .items_center()
+        .justify_center()
+        .tooltip(
+            tooltip()
+                .px_2()
+                .py_1()
                 .rounded_md()
-                .px_3()
-                .py_2()
-                .bg(move || {
-                    if http {
-                        theme().secondary
-                    } else {
-                        theme().accent
-                    }
-                })
-                .on_change(move |_: &bool| stdio("stdio"))
-                .child(text("Stdio")),
+                .bg(|| theme().popover)
+                .child(text("Add mapping")),
         )
-        .child(
-            nsh_base::radio()
-                .checked(http)
-                .app_class(PRESSABLE)
+        .on_press(add)
+        .child(svg(ImageSrc::svg_markup(PLUS_ICON)).w_4().h_4())
+}
+
+pub(super) fn remove_mapping(index: usize, remove: impl Fn() + 'static) -> impl IntoElement {
+    button()
+        .app_class(PRESSABLE)
+        .accessibility_label(format!("Remove mapping {}", index + 1))
+        .w_8()
+        .h_9()
+        .rounded_sm()
+        .items_center()
+        .justify_center()
+        .on_press(remove)
+        .child(svg(ImageSrc::svg_markup(TRASH_ICON)).w_4().h_4())
+}
+
+pub(super) fn transport_icon(transport: Transport) -> impl IntoElement {
+    const STDIO: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+        fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>
+    </svg>"#;
+    const HTTP: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+        fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>
+    </svg>"#;
+    let (label, icon) = match transport {
+        Transport::Stdio => ("Stdio", STDIO),
+        Transport::Http => ("Streamable HTTP", HTTP),
+    };
+    view()
+        .w_5()
+        .h_5()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .role(AccessibilityRole::Image)
+        .label(label)
+        .text_color(|| theme().muted_foreground)
+        .tooltip(
+            tooltip()
+                .px_2()
+                .py_1()
                 .rounded_md()
-                .px_3()
-                .py_2()
-                .bg(move || {
-                    if http {
-                        theme().accent
-                    } else {
-                        theme().secondary
-                    }
-                })
-                .on_change(move |_: &bool| set("http"))
-                .child(text("Streamable HTTP")),
+                .bg(|| theme().popover)
+                .child(text(label)),
         )
+        .child(svg(ImageSrc::svg_markup(icon)).w_4().h_4())
 }
 
 const PLUS_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"

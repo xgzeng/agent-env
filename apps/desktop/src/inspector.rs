@@ -10,6 +10,7 @@ use super::{Project, Ui, action};
 #[derive(Clone)]
 pub(super) enum Detail {
     Item(Kind, String),
+    PresetPair(String, String),
     Git,
 }
 
@@ -48,6 +49,46 @@ pub(super) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + 
                 } else {
                     "Managed .gitignore disabled"
                 }));
+        }
+        Detail::PresetPair(name, mcp_id) => {
+            body = body.child(heading(name));
+            let rows = p.library();
+            for (kind, child, id) in [
+                (Kind::SkillPreset, Kind::Skill, name),
+                (Kind::McpPreset, Kind::McpServer, mcp_id),
+            ] {
+                let Some(row) = rows
+                    .get(&kind)
+                    .and_then(|group| group.get(id))
+                    .filter(|row| row.defined)
+                else {
+                    body = body.child(text(format!("{} unavailable", kind.label())));
+                    continue;
+                };
+                let selection = if row.draft.enabled { "Enabled" } else { "Off" };
+                body = body
+                    .child(
+                        text(format!("{} · {selection}", kind.label()))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        row.description
+                            .as_ref()
+                            .map(|description| text(description.clone())),
+                    )
+                    .child(text(row.status(kind, &rows)));
+                if row.members.is_empty() {
+                    body = body.child(text("No members"));
+                }
+                for member in &row.members {
+                    let label = if child == Kind::McpServer {
+                        p.mcp_label(child, member)
+                    } else {
+                        member
+                    };
+                    body = body.child(text(label.to_owned()));
+                }
+            }
         }
         Detail::Item(kind, id) => {
             let rows = p.library();

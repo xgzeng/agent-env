@@ -66,7 +66,7 @@ impl Workspace {
             return;
         }
         if self.registry_active {
-            self.registry.commit_fields();
+            self.registry.commit_preset_fields();
         }
         if self.registry_active && self.registry.dirty() {
             self.registry_prompt = Some(RegistryPrompt::Discard(destination));
@@ -224,10 +224,11 @@ impl Ui {
         self.revision.update(|n| *n += 1);
     }
 
-    fn edit_registry_text(&self, change: impl FnOnce(&mut registry::Editor)) {
+    fn edit_registry_text<T>(&self, change: impl FnOnce(&mut registry::Editor) -> T) -> T {
         let mut workspace = self.workspace.borrow_mut();
-        change(&mut workspace.registry);
+        let result = change(&mut workspace.registry);
         workspace.registry_text_revision += 1;
+        result
     }
 
     fn apply(&self, intent: MutationIntent) {
@@ -319,68 +320,76 @@ fn sidebar(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
         let active = state.project.as_ref().is_some_and(|p| &p.root == path);
         recent = recent.child(recent_project_row(ui, path, active));
     }
-    let preset_rows = state
-        .registry
-        .registry()
-        .map_or(0, |catalog| catalog.presets.len());
+    let catalog = state.registry.registry();
+    let server_count = catalog.map(|catalog| catalog.servers.len());
+    let preset_rows = catalog.map_or(0, |catalog| catalog.presets.len());
     let preset_height = px(30.0 * preset_rows as f32);
     let recent_height = px(60.0 * state.recent.len() as f32);
     let mcp = ui.clone();
-    side.child(
-        button()
-            .app_class(ui::SIDEBAR_PRESSABLE)
-            .hover(|style| style.bg(SIDEBAR_HOVER))
-            .rounded_md()
-            .px_2()
-            .py_1()
-            .items_start()
-            .bg(
-                if state.registry_active
-                    && !matches!(state.registry.page, registry::Page::Preset(_))
-                {
-                    SELECTED_PROJECT
-                } else {
-                    SIDEBAR_SURFACE
-                },
-            )
-            .on_press(move || {
-                mcp.edit(|w| w.request(Destination::Registry(registry::Page::Library)))
-            })
-            .child(text("MCP Library")),
-    )
-    .child(view().h(px(1.0)).bg(SIDEBAR_HOVER))
-    .child(
-        view()
-            .flex_row()
-            .flex_shrink_0()
-            .items_center()
-            .justify_between()
-            .child(text("Presets").text_sm().text_color(SIDEBAR_SECONDARY))
-            .child(ui::preset_plus(ui.add_preset, {
-                let ui = ui.clone();
-                move || ui.edit(|w| w.request(Destination::AddPreset))
-            })),
-    )
-    .child(
-        scroll()
-            .h(preset_height)
-            .min_h_0()
-            .flex_shrink(1.0)
-            .child(registry::preset_list(
-                ui,
-                &state.registry,
-                state.registry_active,
-            )),
-    )
-    .child(view().h(px(1.0)).bg(SIDEBAR_HOVER))
-    .child(header)
-    .child(
-        scroll()
-            .h(recent_height)
-            .min_h_0()
-            .flex_shrink(1.0)
-            .child(recent),
-    )
+    let mut library = button()
+        .app_class(ui::SIDEBAR_PRESSABLE)
+        .hover(|style| style.bg(SIDEBAR_HOVER))
+        .rounded_md()
+        .px_2()
+        .py_1()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .accessibility_label("MCP Library")
+        .bg(
+            if state.registry_active && !matches!(state.registry.page, registry::Page::Preset(_)) {
+                SELECTED_PROJECT
+            } else {
+                SIDEBAR_SURFACE
+            },
+        )
+        .on_press(move || mcp.edit(|w| w.request(Destination::Registry(registry::Page::Library))))
+        .child(text("MCP Library").flex_1());
+    if let Some(count) = server_count {
+        let noun = if count == 1 { "server" } else { "servers" };
+        library = library
+            .accessibility_description(format!("{count} {noun}"))
+            .child(
+                text(count.to_string())
+                    .text_sm()
+                    .text_color(SIDEBAR_SECONDARY)
+                    .text_right(),
+            );
+    }
+    side.child(library)
+        .child(view().h(px(1.0)).bg(SIDEBAR_HOVER))
+        .child(
+            view()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .justify_between()
+                .child(text("Presets").text_sm().text_color(SIDEBAR_SECONDARY))
+                .child(ui::preset_plus(ui.add_preset, {
+                    let ui = ui.clone();
+                    move || ui.edit(|w| w.request(Destination::AddPreset))
+                })),
+        )
+        .child(
+            scroll()
+                .h(preset_height)
+                .min_h_0()
+                .flex_shrink(1.0)
+                .child(registry::preset_list(
+                    ui,
+                    &state.registry,
+                    state.registry_active,
+                )),
+        )
+        .child(view().h(px(1.0)).bg(SIDEBAR_HOVER))
+        .child(header)
+        .child(
+            scroll()
+                .h(recent_height)
+                .min_h_0()
+                .flex_shrink(1.0)
+                .child(recent),
+        )
 }
 
 fn recent_project_row(ui: &Ui, path: &Path, active: bool) -> impl IntoElement + use<> {

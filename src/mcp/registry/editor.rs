@@ -11,7 +11,7 @@ use rustix::fs::{
 };
 use uuid::Uuid;
 
-use super::{Connection, Preset, Registry, RegistryError, Server, parse};
+use super::{Connection, Preset, Registry, RegistryError, Server, Transport, parse};
 
 const PRIVATE: Mode = Mode::RUSR.union(Mode::WUSR);
 const FILE_FLAGS: OFlags = OFlags::NOFOLLOW
@@ -23,8 +23,8 @@ const FILE_FLAGS: OFlags = OFlags::NOFOLLOW
 pub enum Edit<'a> {
     /// Save a new or existing server, preserving an existing key.
     Server(Option<&'a str>, Server),
-    /// Create a server with an available default name and an inert command.
-    AddServer,
+    /// Create a server with an available default name and a placeholder connection.
+    AddServer(Transport),
     /// Create an empty preset with an available default name.
     AddPreset,
     /// Update the name and description of an existing preset.
@@ -267,6 +267,13 @@ fn candidate(
     match edit {
         Edit::Server(id, mut server) => {
             let id = existing_or_new(&registry.servers, id, &mut created)?;
+            if registry
+                .servers
+                .get(&id)
+                .is_some_and(|saved| saved.connection.transport() != server.connection.transport())
+            {
+                return Err(Error::Invalid("The server transport cannot be changed."));
+            }
             let name = unique_name(
                 server.name.as_deref().unwrap_or_default(),
                 registry
@@ -278,7 +285,7 @@ fn candidate(
             server.name = Some(name);
             registry.servers.insert(id, server);
         }
-        Edit::AddServer => {
+        Edit::AddServer(transport) => {
             let id = existing_or_new(&registry.servers, None, &mut created)?;
             let name = next_name(
                 "New server",
@@ -289,10 +296,17 @@ fn candidate(
                 Server {
                     name: Some(name),
                     description: None,
-                    connection: Connection::Stdio {
-                        command: "false".into(),
-                        args: Vec::new(),
-                        env: Default::default(),
+                    connection: match transport {
+                        Transport::Stdio => Connection::Stdio {
+                            command: "false".into(),
+                            args: Vec::new(),
+                            env: Default::default(),
+                        },
+                        Transport::Http => Connection::Http {
+                            url: "http://127.0.0.1:0/mcp".into(),
+                            bearer_token_env_var: None,
+                            header_env: Default::default(),
+                        },
                     },
                 },
             );
@@ -480,6 +494,27 @@ mod tests {
         assert_eq!(fs::metadata(&path).unwrap().ino(), before);
         assert_eq!(load(&path).unwrap().unwrap(), five.registry);
         assert_eq!(five.registry.servers[&server], stdio("Server"));
+    }
+
+    #[test]
+    fn an_existing_server_keeps_its_transport() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mcp.toml");
+        let (registry, id) = Snapshot::read(&path)
+            .unwrap()
+            .save(Edit::AddServer(Transport::Http))
+            .unwrap();
+        let id = id.unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(matches!(
+            registry.save(Edit::Server(Some(&id), stdio("Server"))),
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            registry.registry().servers[&id].connection.transport(),
+            Transport::Http
+        );
     }
 
     #[test]

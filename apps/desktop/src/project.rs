@@ -77,6 +77,20 @@ impl Project {
         MutationIntent::library_item(kind, id, Some(enabled), Some(&self.registry_path))
     }
 
+    pub fn preset_pair_intent(
+        &self,
+        skill_name: String,
+        mcp_id: String,
+        enabled: bool,
+    ) -> MutationIntent {
+        MutationIntent::ReconcilePresetPair {
+            skill_name,
+            mcp_id,
+            enabled,
+            registry_path: self.registry_path.clone(),
+        }
+    }
+
     pub fn dirty(&self) -> bool {
         !self.edits.is_empty()
     }
@@ -331,7 +345,7 @@ impl Project {
                 pending,
                 error,
             }) => {
-                if matches!(plan.intent, MutationIntent::ReconcileItem { .. } | MutationIntent::DisableMissingMcp { .. }) {
+                if matches!(plan.intent, MutationIntent::ReconcileItem { .. } | MutationIntent::ReconcilePresetPair { .. } | MutationIntent::DisableMissingMcp { .. }) {
                     self.edits.clear();
                 } else {
                     summary.retain_pending(&mut self.edits);
@@ -360,6 +374,93 @@ mod tests {
 
     fn reload_fixture(project: &mut Project) -> Result<(), String> {
         project.refresh_with_catalog(project.catalog.clone())
+    }
+
+    #[test]
+    fn same_name_presets_toggle_together_and_preflight_both() {
+        use agent_env::library::Kind;
+        use std::fs;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let source = temp.path().join("fixture-skill");
+        let registry = temp.path().join("mcp.toml");
+        fs::create_dir_all(root.join(".codex")).unwrap();
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("SKILL.md"), "Fixture").unwrap();
+        let definition = r#"version = 1
+[servers.lookup.connection]
+transport = "stdio"
+command = "lookup"
+[presets.mcp-research]
+name = "Research"
+members = ["lookup"]
+"#;
+        fs::write(&registry, definition).unwrap();
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "agents": [{"key":"codex","display_name":"Codex","installed":true,"enabled":true}],
+            "skills": [{"name":"fixture-skill","path":source,"presets":["Research"]}],
+            "presets": [{"name":"Research"}],
+        }))
+        .unwrap();
+        let native = root.join(".codex/config.toml");
+        fs::write(&native, "[mcp_servers.lookup]\ncommand = 'unmanaged'\n").unwrap();
+        let mut project = Project::with_catalog(&root, catalog, registry.clone()).unwrap();
+        let intent = |p: &Project, enabled| {
+            p.preset_pair_intent("Research".into(), "mcp-research".into(), enabled)
+        };
+        project.stage(intent(&project, true)).unwrap();
+        assert!(project.save_with_reload(reload_fixture).is_err());
+        assert!(!Manifest::path_in(&root).exists());
+        assert!(!root.join(".agents/skills/fixture-skill").exists());
+        project.discard();
+
+        fs::remove_file(&native).unwrap();
+        reload_fixture(&mut project).unwrap();
+        project
+            .stage(project.item_intent(Kind::SkillPreset, "Research".into(), true))
+            .unwrap();
+        assert!(matches!(
+            project.save_with_reload(reload_fixture).unwrap(),
+            SaveOutcome::Saved
+        ));
+        project.stage(intent(&project, true)).unwrap();
+        assert!(matches!(
+            project.save_with_reload(reload_fixture).unwrap(),
+            SaveOutcome::Saved
+        ));
+        let selected = Manifest::load(&root).unwrap();
+        assert_eq!(selected.presets.enabled, ["Research"]);
+        assert_eq!(selected.mcp.presets.enabled, ["mcp-research"]);
+        assert!(root.join(".agents/skills/fixture-skill/SKILL.md").is_file());
+        assert!(
+            fs::read_to_string(&native)
+                .unwrap()
+                .contains("mcp_servers.lookup")
+        );
+
+        project.stage(intent(&project, false)).unwrap();
+        fs::write(&registry, definition.replace("Research", "Renamed")).unwrap();
+        assert!(project.save_with_reload(reload_fixture).is_err());
+        assert_eq!(Manifest::load(&root).unwrap(), selected);
+        project.discard();
+
+        fs::write(&registry, definition).unwrap();
+        reload_fixture(&mut project).unwrap();
+        project.stage(intent(&project, false)).unwrap();
+        assert!(matches!(
+            project.save_with_reload(reload_fixture).unwrap(),
+            SaveOutcome::Saved
+        ));
+        let disabled = Manifest::load(&root).unwrap();
+        assert!(disabled.presets.enabled.is_empty());
+        assert!(disabled.mcp.presets.enabled.is_empty());
+        assert!(!root.join(".agents/skills/fixture-skill").exists());
+        assert!(
+            !fs::read_to_string(&native)
+                .unwrap_or_default()
+                .contains("mcp_servers.lookup")
+        );
     }
 
     #[test]

@@ -138,7 +138,10 @@ def registry_phase(entry, nsh, profile_flags, binary):
         assert document["version"] == 1
         servers = {server["name"]: (id, server["connection"]) for id, server in document["servers"].items()}
         assert servers["Local search"][1]["args"] == ["two words"]
+        assert servers["Local search"][1]["env"] == {"TARGET_TOKEN": "SOURCE_TOKEN"}
+        assert "New server" not in servers
         assert servers["Documentation API"][1]["transport"] == "http"
+        assert servers["Documentation API"][1]["header_env"] == {"X-Client": "CLIENT_TOKEN"}
         [preset] = document["presets"].values()
         assert preset["name"] == "New preset"
         assert preset["description"] == "Fixture preset"

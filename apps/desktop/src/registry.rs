@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use agent_env::mcp::commands;
 use agent_env::mcp::registry::{
-    Connection, Registry, Server,
+    Connection, Registry, RegistryError, Server, Transport,
     editor::{Edit, Error, Snapshot},
 };
 use nsh_base::theme;
@@ -27,7 +27,7 @@ pub(super) enum Delete {
 }
 
 pub(super) struct Editor {
-    pub path: Result<PathBuf, String>,
+    path: Result<PathBuf, String>,
     pub page: Page,
     snapshot: Option<Snapshot>,
     error: Option<String>,
@@ -56,9 +56,8 @@ impl From<&agent_env::mcp::registry::Preset> for PresetForm {
 struct ServerForm {
     name: String,
     description: String,
-    http: bool,
-    command: String,
-    args: Vec<String>,
+    transport: Transport,
+    command_line: String,
     env: Vec<(String, String)>,
     endpoint: String,
     bearer: String,
@@ -70,12 +69,14 @@ impl From<&Server> for ServerForm {
         let mut form = Self {
             name: server.name.clone().unwrap_or_default(),
             description: server.description.clone().unwrap_or_default(),
+            transport: server.connection.transport(),
             ..Self::default()
         };
         match &server.connection {
             Connection::Stdio { command, args, env } => {
-                form.command.clone_from(command);
-                form.args.clone_from(args);
+                form.command_line = shell_words::join(
+                    std::iter::once(command.as_str()).chain(args.iter().map(String::as_str)),
+                );
                 form.env = env.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
             }
             Connection::Http {
@@ -83,7 +84,6 @@ impl From<&Server> for ServerForm {
                 bearer_token_env_var,
                 header_env,
             } => {
-                form.http = true;
                 form.endpoint.clone_from(url);
                 form.bearer = bearer_token_env_var.clone().unwrap_or_default();
                 form.headers = header_env
@@ -92,6 +92,8 @@ impl From<&Server> for ServerForm {
                     .collect();
             }
         }
+        form.mapping_rows_mut(form.transport == Transport::Http)
+            .push(Default::default());
         form
     }
 }
@@ -100,7 +102,17 @@ fn optional(value: &str) -> Option<String> {
     (!value.trim().is_empty()).then(|| value.to_owned())
 }
 
+fn mapping_complete(row: &(String, String)) -> bool {
+    !row.0.trim().is_empty() && !row.1.trim().is_empty()
+}
+
 fn mappings(rows: &[(String, String)]) -> Result<BTreeMap<String, String>, String> {
+    let Some(((destination, source), rows)) = rows.split_last() else {
+        return Ok(BTreeMap::new());
+    };
+    if !destination.trim().is_empty() || !source.trim().is_empty() {
+        return Err("Add the mapping in the last row with the plus button before saving.".into());
+    }
     let mut result = BTreeMap::new();
     for (name, value) in rows {
         if name.trim().is_empty() && value.trim().is_empty() {
@@ -117,17 +129,53 @@ fn mappings(rows: &[(String, String)]) -> Result<BTreeMap<String, String>, Strin
 }
 
 impl ServerForm {
+    fn mapping_rows_mut(&mut self, http: bool) -> &mut Vec<(String, String)> {
+        if http {
+            &mut self.headers
+        } else {
+            &mut self.env
+        }
+    }
+
+    fn update_mapping(
+        &mut self,
+        http: bool,
+        index: usize,
+        column: fn(&mut (String, String)) -> &mut String,
+        value: String,
+    ) -> bool {
+        let rows = self.mapping_rows_mut(http);
+        let Some(row) = rows.get_mut(index) else {
+            return false;
+        };
+        *column(row) = value;
+        mapping_complete(row)
+    }
+
+    fn add_mapping(&mut self, http: bool) -> bool {
+        let rows = self.mapping_rows_mut(http);
+        if !rows.last().is_some_and(mapping_complete) {
+            return false;
+        }
+        rows.push(Default::default());
+        true
+    }
+
     fn server(&self) -> Result<Server, String> {
-        let connection = if self.http {
+        let connection = if self.transport == Transport::Http {
             Connection::Http {
                 url: self.endpoint.trim().into(),
                 bearer_token_env_var: optional(self.bearer.trim()),
                 header_env: mappings(&self.headers)?,
             }
         } else {
+            let mut words = shell_words::split(&self.command_line)
+                .map_err(|_| "Close the quoted command or argument before saving.")?
+                .into_iter();
+            let command = words.next().ok_or("Enter a command.")?;
             Connection::Stdio {
-                command: self.command.clone(),
-                args: self.args.clone(),
+                command,
+                args: words.collect(),
                 env: mappings(&self.env)?,
             }
         };
@@ -136,6 +184,18 @@ impl ServerForm {
             description: optional(&self.description),
             connection,
         })
+    }
+}
+
+fn editor_error(error: Error) -> String {
+    match error {
+        Error::Registry(RegistryError::Malformed { reason, .. }) => {
+            format!("Invalid MCP registry. {reason}.")
+        }
+        Error::Registry(RegistryError::Unreadable { source, .. }) => {
+            format!("Unable to read the MCP registry. {source}.")
+        }
+        other => other.to_string(),
     }
 }
 
@@ -171,7 +231,7 @@ impl Editor {
             .path
             .as_ref()
             .map_err(Clone::clone)
-            .and_then(|path| Snapshot::read(path).map_err(|e| e.to_string()))
+            .and_then(|path| Snapshot::read(path).map_err(editor_error))
         {
             Ok(snapshot) => {
                 let removed = match &self.page {
@@ -255,20 +315,15 @@ impl Editor {
             }
             Err(error) => {
                 self.stale = matches!(error, Error::Stale);
-                Err(error.to_string())
+                Err(editor_error(error))
             }
         }
     }
 
-    /// Persist the active form once it contains a valid edit.
-    pub fn commit_fields(&mut self) {
-        if self.stale || !self.dirty() {
-            return;
-        }
-        match self.page {
-            Page::Server(_) => self.save_server(),
-            Page::Preset(_) => self.save_preset(),
-            Page::Library => (),
+    /// Persist valid metadata edits for the active preset.
+    pub fn commit_preset_fields(&mut self) {
+        if !self.stale && matches!(self.page, Page::Preset(_)) && self.dirty() {
+            self.save_preset();
         }
     }
 
@@ -279,15 +334,15 @@ impl Editor {
         let id = id.clone();
         match form.server() {
             Ok(server) => match self.save(Edit::Server(Some(&id), server)) {
-                Ok(_) => self.error = None,
+                Ok(_) => self.open(Page::Library),
                 Err(error) => self.error = Some(error),
             },
             Err(error) => self.error = Some(error),
         }
     }
 
-    pub fn add_server(&mut self) {
-        match self.save(Edit::AddServer) {
+    pub fn add_server(&mut self, transport: Transport) {
+        match self.save(Edit::AddServer(transport)) {
             Ok(Some(id)) => self.open(Page::Server(id)),
             Ok(None) => (),
             Err(error) => self.error = Some(error),
@@ -393,20 +448,12 @@ fn label<'a>(name: Option<&'a str>, fallback: &'a str) -> &'a str {
     name.unwrap_or(fallback)
 }
 
-fn transport(connection: &Connection) -> &'static str {
-    match connection {
-        Connection::Stdio { .. } => "Stdio",
-        Connection::Http { .. } => "Streamable HTTP",
-    }
-}
-
 fn edit_form(ui: &Ui, f: impl Fn(&mut ServerForm) + 'static) -> impl Fn() + 'static {
     let ui = ui.clone();
     move || {
         ui.edit(|workspace| {
             if let Some(form) = workspace.registry.draft.as_mut() {
                 f(form);
-                workspace.registry.commit_fields();
             }
         })
     }
@@ -426,20 +473,21 @@ fn update_field(
     }
 }
 
-fn commit_fields(ui: &Ui) -> impl Fn() + 'static {
+fn commit_preset_fields(ui: &Ui) -> impl Fn() + 'static {
     let ui = ui.clone();
-    move || apply_field_commit(&ui)
+    move || apply_preset_commit(&ui)
 }
 
-fn apply_field_commit(ui: &Ui) {
+fn apply_preset_commit(ui: &Ui) {
     let should_commit = {
         let workspace = ui.workspace.borrow();
         workspace.registry_prompt.is_none()
             && workspace.registry_active
+            && matches!(workspace.registry.page, Page::Preset(_))
             && workspace.registry.dirty()
     };
     if should_commit {
-        ui.edit(|workspace| workspace.registry.commit_fields());
+        ui.edit(|workspace| workspace.registry.commit_preset_fields());
     }
 }
 
@@ -454,7 +502,7 @@ fn blur_fields(ui: &Ui) -> impl Fn() + 'static {
             if ui.revision.get_untracked() == revision
                 && ui.workspace.borrow().registry_text_revision == text_revision
             {
-                apply_field_commit(&ui);
+                apply_preset_commit(&ui);
             }
         });
     }
@@ -466,82 +514,127 @@ fn server_field(
     value: String,
     update: impl Fn(&mut ServerForm, String) + Clone + 'static,
 ) -> impl IntoElement {
-    ui::editor_field(
-        label,
-        value,
-        update_field(ui, update),
-        blur_fields(ui),
-        commit_fields(ui),
-    )
+    ui::editor_field(label, value, update_field(ui, update), || (), || ())
 }
 
 fn mapping_rows(ui: &Ui, items: &[(String, String)], http: bool) -> impl IntoElement + use<> {
-    let mut rows = view()
-        .gap_2()
-        .child(text(if http { "Headers" } else { "Environment" }));
-    for (index, (destination, origin)) in items.iter().enumerate() {
-        rows = rows.child(
-            view()
-                .flex_row()
-                .items_end()
+    use nsh_base::{table, table_body, table_cell, table_head, table_header, table_row};
+
+    let title = if http { "Headers" } else { "Environment" };
+    let destination_label = if http { "Header" } else { "Child variable" };
+    let header = table_header().child(
+        table_row()
+            .gap_2()
+            .pb_1()
+            .child(
+                table_head()
+                    .flex_1()
+                    .min_w_0()
+                    .child(text(destination_label).text_sm()),
+            )
+            .child(
+                table_head()
+                    .flex_1()
+                    .min_w_0()
+                    .child(text("Source variable").text_sm()),
+            )
+            .child(view().w_8()),
+    );
+    let initial = items.to_vec();
+    let count = signal(initial.len());
+    let ui = ui.clone();
+    // The mounted list only grows at the end. Deletion rebuilds it from the draft.
+    let body = table_body().gap_2().child(each(
+        move || (0..count.get()).collect::<Vec<_>>(),
+        |index| *index,
+        move |row, _| {
+            let index = row.get_untracked();
+            let values = initial.get(index).cloned().unwrap_or_default();
+            let ready = signal(mapping_complete(&values));
+            let (destination, origin) = values;
+            let input =
+                |label: String, value: String, column: fn(&mut (String, String)) -> &mut String| {
+                    let ui = ui.clone();
+                    ui::editor_input(
+                        label,
+                        value,
+                        move |value: &str| {
+                            let complete = ui.edit_registry_text(|editor| {
+                                editor.draft.as_mut().is_some_and(|form| {
+                                    form.update_mapping(http, index, column, value.to_owned())
+                                })
+                            });
+                            ready.set(complete);
+                        },
+                        || (),
+                        || (),
+                    )
+                };
+            let remove = ui.clone();
+            let add = ui.clone();
+            table_row()
                 .gap_2()
-                .child(server_field(
-                    ui,
-                    format!(
-                        "{} {}",
-                        if http { "Header" } else { "Child variable" },
-                        index + 1
-                    ),
-                    destination.clone(),
-                    move |form, value| {
-                        if http {
-                            form.headers[index].0 = value;
-                        } else {
-                            form.env[index].0 = value;
-                        }
-                    },
-                ))
-                .child(server_field(
-                    ui,
+                .child(table_cell().flex_1().min_w_0().child(input(
+                    format!("{destination_label} {}", index + 1),
+                    destination,
+                    |row| &mut row.0,
+                )))
+                .child(table_cell().flex_1().min_w_0().child(input(
                     format!("Source variable {}", index + 1),
-                    origin.clone(),
-                    move |form, value| {
-                        if http {
-                            form.headers[index].1 = value;
-                        } else {
-                            form.env[index].1 = value;
-                        }
-                    },
-                ))
-                .child(action(
-                    format!("Remove mapping {}", index + 1),
-                    edit_form(ui, move |form| {
-                        if http {
-                            form.headers.remove(index);
-                        } else {
-                            form.env.remove(index);
-                        }
-                    }),
-                )),
-        );
-    }
-    rows.child(view().items_start().child(action(
-        "Add mapping",
-        edit_form(ui, move |form| {
-            if http {
-                form.headers.push(Default::default());
-            } else {
-                form.env.push(Default::default());
-            }
-        }),
-    )))
+                    origin,
+                    |row| &mut row.1,
+                )))
+                .child(
+                    table_cell().w_8().flex_shrink_0().child(
+                        when(
+                            move || index + 1 < count.get(),
+                            move || {
+                                ui::remove_mapping(
+                                    index,
+                                    edit_form(&remove, move |form| {
+                                        form.mapping_rows_mut(http).remove(index);
+                                    }),
+                                )
+                                .into_element()
+                            },
+                        )
+                        .otherwise(move || {
+                            let ui = add.clone();
+                            ui::add_mapping(ready, move || {
+                                let added = ui.edit_registry_text(|editor| {
+                                    editor
+                                        .draft
+                                        .as_mut()
+                                        .is_some_and(|form| form.add_mapping(http))
+                                });
+                                if added {
+                                    count.update(|count| *count += 1);
+                                }
+                            })
+                            .into_element()
+                        }),
+                    ),
+                )
+        },
+    ));
+    view()
+        .gap_2()
+        .child(text(title))
+        .child(table().accessibility_label(title).child(header).child(body))
 }
 
-fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm, id: &str) -> impl IntoElement + use<> {
+fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl IntoElement + use<> {
     let mut body = view()
         .gap_3()
         .child(action("Back to MCP Library", navigate(ui, Page::Library)))
-        .child(text("Edit server").text_xl())
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(ui::transport_icon(form.transport))
+                .child(text("Edit server").text_xl()),
+        )
         .child(server_field(ui, "Name", form.name.clone(), |f, v| {
             f.name = v
         }))
@@ -550,20 +643,8 @@ fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm, id: &str) -> impl In
             "Description",
             form.description.clone(),
             |f, v| f.description = v,
-        ))
-        .child(text("Transport").text_sm())
-        .child(ui::transport_field(form.http, {
-            let ui = ui.clone();
-            move |value: &str| {
-                ui.edit(|workspace| {
-                    if let Some(form) = &mut workspace.registry.draft {
-                        form.http = value == "http";
-                        workspace.registry.commit_fields();
-                    }
-                })
-            }
-        }));
-    if form.http {
+        ));
+    if form.transport == Transport::Http {
         body = body
             .child(server_field(
                 ui,
@@ -579,45 +660,46 @@ fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm, id: &str) -> impl In
             ))
             .child(mapping_rows(ui, &form.headers, true));
     } else {
-        body = body.child(server_field(ui, "Command", form.command.clone(), |f, v| {
-            f.command = v
-        }));
-        for (index, value) in form.args.iter().enumerate() {
-            body = body.child(
-                view()
-                    .flex_row()
-                    .items_end()
-                    .gap_2()
-                    .child(server_field(
-                        ui,
-                        format!("Argument {}", index + 1),
-                        value.clone(),
-                        move |f, v| f.args[index] = v,
-                    ))
-                    .child(action(
-                        format!("Remove argument {}", index + 1),
-                        edit_form(ui, move |f| {
-                            f.args.remove(index);
-                        }),
-                    )),
-            );
-        }
         body = body
-            .child(view().items_start().child(action(
-                "Add argument",
-                edit_form(ui, |f| f.args.push(String::new())),
-            )))
+            .child(server_field(
+                ui,
+                "Command and arguments",
+                form.command_line.clone(),
+                |form, value| {
+                    form.command_line = value;
+                },
+            ))
+            .child(
+                text("Quote arguments that contain spaces.")
+                    .text_sm()
+                    .text_color(|| theme().muted_foreground),
+            )
             .child(mapping_rows(ui, &form.env, false));
     }
-    body = body.child(text("Keep secrets out of commands, arguments, and endpoints.").text_sm());
-    if !editor.stale && editor.snapshot.is_some() {
-        let ui = ui.clone();
-        let id = id.to_owned();
-        body = body.child(view().items_start().child(action("Delete server", move || {
-            ui.edit(|w| w.confirm_registry_delete(Delete::Server(id.clone())));
-        })));
-    }
-    body
+    let cancel = ui.clone();
+    let save = ui.clone();
+    body.child(text("Keep secrets out of commands, arguments, and endpoints.").text_sm())
+        .child(
+            view()
+                .flex_row()
+                .justify_end()
+                .gap_2()
+                .child(action("Cancel", move || {
+                    cancel.edit(|w| w.registry.open(Page::Library))
+                }))
+                .child(
+                    nsh_base::button()
+                        .app_class(ui::PRESSABLE)
+                        .disabled(editor.stale || editor.snapshot.is_none())
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .bg(ui::SAVE_SURFACE)
+                        .text_color(ui::SAVE_FOREGROUND)
+                        .on_press(move || save.edit(|w| w.registry.save_server()))
+                        .child(text("Save")),
+                ),
+        )
 }
 
 fn navigate(ui: &Ui, page: Page) -> impl Fn() + 'static {
@@ -627,13 +709,6 @@ fn navigate(ui: &Ui, page: Page) -> impl Fn() + 'static {
 
 pub(super) fn page(ui: &Ui, editor: &Editor) -> impl IntoElement + use<> {
     let mut body = view().p_5().gap_3().min_w_0();
-    if let Ok(path) = &editor.path {
-        body = body.child(
-            text(path.display().to_string())
-                .text_sm()
-                .text_color(|| theme().muted_foreground),
-        );
-    }
     if let Some(error) = &editor.error {
         body = body.child(text(error.clone()).role(AccessibilityRole::Alert));
     }
@@ -647,17 +722,22 @@ pub(super) fn page(ui: &Ui, editor: &Editor) -> impl IntoElement + use<> {
     }
     if let (Page::Preset(id), Some(form)) = (&editor.page, &editor.preset_draft) {
         body = body.child(preset_page(ui, editor, id, form));
-    } else if let (Page::Server(id), Some(form)) = (&editor.page, &editor.draft) {
-        body = body.child(server_page(ui, editor, form, id));
+    } else if let (Page::Server(_), Some(form)) = (&editor.page, &editor.draft) {
+        body = body.child(server_page(ui, editor, form));
     } else {
-        body = body
-            .child(text("MCP Library").text_xl())
-            .child(text("Shared by all projects").text_sm());
+        body = body.child(text("MCP Library").text_xl());
         if let Some(registry) = editor.registry() {
-            body = body.child(view().items_start().child(action("Add server", {
+            let mut add = view().flex_row().flex_wrap().gap_2();
+            for (transport, label) in [
+                (Transport::Stdio, "Add stdio server"),
+                (Transport::Http, "Add HTTP server"),
+            ] {
                 let ui = ui.clone();
-                move || ui.edit(|w| w.registry.add_server())
-            })));
+                add = add.child(action(label, move || {
+                    ui.edit(|w| w.registry.add_server(transport))
+                }));
+            }
+            body = body.child(add);
             if registry.servers.is_empty() {
                 body = body.child(text("No MCP servers yet"));
             }
@@ -665,21 +745,37 @@ pub(super) fn page(ui: &Ui, editor: &Editor) -> impl IntoElement + use<> {
             servers.sort_by_key(|(_, server)| server.name.as_deref());
             for (id, server) in servers {
                 let name = label(server.name.as_deref(), "Unnamed server");
+                let delete = ui.clone();
+                let server_id = id.clone();
                 body = body.child(
-                    nsh_base::button()
-                        .app_class(ui::PRESSABLE)
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .on_press(navigate(ui, Page::Server(id.clone())))
+                    view()
+                        .key(id.clone())
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
                         .child(
-                            view()
-                                .flex_row()
-                                .justify_between()
-                                .gap_2()
-                                .child(text(name.to_owned()))
-                                .child(text(transport(&server.connection))),
-                        ),
+                            nsh_base::button()
+                                .app_class(ui::PRESSABLE)
+                                .flex_1()
+                                .min_w_0()
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .on_press(navigate(ui, Page::Server(id.clone())))
+                                .child(
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(ui::transport_icon(server.connection.transport()))
+                                        .child(text(name.to_owned()).truncate()),
+                                ),
+                        )
+                        .child(ui::server_actions(name, editor.stale, move || {
+                            delete.edit(|w| {
+                                w.confirm_registry_delete(Delete::Server(server_id.clone()))
+                            });
+                        })),
                 );
             }
         }
@@ -705,7 +801,7 @@ fn preset_page(ui: &Ui, editor: &Editor, id: &str, form: &PresetForm) -> impl In
                 });
             },
             blur_fields(ui),
-            commit_fields(ui),
+            commit_preset_fields(ui),
         ))
         .child(ui::editor_field(
             "Description",
@@ -718,7 +814,7 @@ fn preset_page(ui: &Ui, editor: &Editor, id: &str, form: &PresetForm) -> impl In
                 });
             },
             blur_fields(ui),
-            commit_fields(ui),
+            commit_preset_fields(ui),
         ));
     page = page.child(
         view()
@@ -748,8 +844,8 @@ fn preset_page(ui: &Ui, editor: &Editor, id: &str, form: &PresetForm) -> impl In
                 .items_center()
                 .gap_3()
                 .px_2()
-                .child(text(name.to_owned()).flex_1())
-                .child(text(transport(&server.connection)).text_sm());
+                .child(ui::transport_icon(server.connection.transport()))
+                .child(text(name.to_owned()).flex_1());
             page = page.child(if editable {
                 row.child(ui::enable_switch(
                     "preset-member",
@@ -832,16 +928,19 @@ mod tests {
             ..Workspace::default()
         };
         workspace.request(Destination::Registry(Page::Library));
-        workspace.registry.add_server();
+        workspace.registry.add_server(Transport::Stdio);
         let before = std::fs::read(&path).unwrap();
-        workspace.registry.draft.as_mut().unwrap().name.clear();
+        workspace.registry.draft.as_mut().unwrap().name = "Unsaved server".into();
         workspace.request(Destination::AddPreset);
         assert!(matches!(
             workspace.registry_prompt.take(),
             Some(RegistryPrompt::Discard(_))
         ));
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        assert!(workspace.registry.draft.as_ref().unwrap().name.is_empty());
+        assert_eq!(
+            workspace.registry.draft.as_ref().unwrap().name,
+            "Unsaved server"
+        );
         workspace.request(Destination::AddPreset);
         let Some(RegistryPrompt::Discard(destination)) = workspace.registry_prompt.take() else {
             panic!("missing discard prompt");
@@ -852,11 +951,101 @@ mod tests {
     }
 
     #[test]
+    fn registry_errors_keep_the_config_path_private() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("mcp.toml");
+        std::fs::write(&path, "malformed = [").unwrap();
+        let mut editor = Editor::with_path(Ok(path.clone()));
+        let message = editor.error().unwrap();
+        assert!(message.contains("malformed TOML"));
+        assert!(!message.contains("mcp.toml"));
+
+        std::fs::remove_file(path).unwrap();
+        editor.reload();
+        editor.add_server(Transport::Http);
+        editor.draft.as_mut().unwrap().endpoint = "invalid endpoint".into();
+        editor.save_server();
+        let message = editor.error().unwrap();
+        assert!(message.contains("invalid HTTP endpoint"));
+        assert!(!message.contains("mcp.toml"));
+    }
+
+    #[test]
+    fn mapping_tables_require_an_explicit_add_before_saving() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("mcp.toml");
+        let mut editor = Editor::with_path(Ok(path.clone()));
+
+        for (transport, destination) in [
+            (Transport::Stdio, "CHILD_TOKEN"),
+            (Transport::Http, "X-Token"),
+        ] {
+            let http = transport == Transport::Http;
+            editor.add_server(transport);
+            let Page::Server(id) = editor.page.clone() else {
+                panic!("expected the newly created server editor");
+            };
+            let before = std::fs::read(&path).unwrap();
+            let form = editor.draft.as_mut().unwrap();
+            assert_eq!(
+                form.mapping_rows_mut(http).as_slice(),
+                &[(String::new(), String::new())]
+            );
+            assert!(!form.add_mapping(http));
+            assert!(!form.update_mapping(http, 0, |row| &mut row.0, destination.into()));
+            assert!(!form.add_mapping(http));
+            assert!(form.update_mapping(http, 0, |row| &mut row.1, "SOURCE_TOKEN".into()));
+            assert_eq!(form.mapping_rows_mut(http).len(), 1);
+            assert!(form.server().is_err());
+            assert!(form.add_mapping(http));
+            assert_eq!(form.mapping_rows_mut(http).len(), 2);
+            assert!(form.update_mapping(http, 0, |row| &mut row.1, "NEW_TOKEN".into()));
+            assert_eq!(form.mapping_rows_mut(http).len(), 2);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+
+            editor.save_server();
+            let saved = Snapshot::read(&path).unwrap();
+            let mappings = match &saved.registry().servers[&id].connection {
+                Connection::Stdio { env, .. } => env,
+                Connection::Http { header_env, .. } => header_env,
+            };
+            assert_eq!(mappings.len(), 1);
+            assert_eq!(mappings[destination], "NEW_TOKEN");
+        }
+    }
+
+    #[test]
+    fn command_line_round_trips_literal_arguments() {
+        let server = Server {
+            name: Some("Search".into()),
+            description: None,
+            connection: Connection::Stdio {
+                command: "/path with spaces/server".into(),
+                args: vec![
+                    "--flag".into(),
+                    "two words".into(),
+                    String::new(),
+                    "one' two\"".into(),
+                    "#literal".into(),
+                    "$TOKEN".into(),
+                ],
+                env: [("CHILD_TOKEN".into(), "SOURCE_TOKEN".into())].into(),
+            },
+        };
+        let mut form = ServerForm::from(&server);
+        assert_eq!(form.server().unwrap(), server);
+        form.command_line = "server 'not closed".into();
+        assert!(form.server().is_err());
+        form.command_line = " ".into();
+        assert!(form.server().is_err());
+    }
+
+    #[test]
     fn adding_a_server_saves_defaults_and_opens_its_editor() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("mcp.toml");
         let mut editor = Editor::with_path(Ok(path.clone()));
-        editor.add_server();
+        editor.add_server(Transport::Stdio);
         let Page::Server(id) = editor.page.clone() else {
             panic!("expected the newly saved server editor");
         };
@@ -868,7 +1057,7 @@ mod tests {
         );
         assert!(!editor.dirty());
 
-        editor.add_server();
+        editor.add_server(Transport::Stdio);
         let Page::Server(second) = &editor.page else {
             panic!("expected the second saved server editor");
         };
@@ -878,9 +1067,17 @@ mod tests {
             Some("New server 2")
         );
         editor.open(Page::Server(id.clone()));
+        let saved = std::fs::read(&path).unwrap();
+        editor.draft.as_mut().unwrap().name = "Discarded".into();
+        editor.commit_preset_fields();
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        editor.open(Page::Library);
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
 
+        editor.open(Page::Server(id.clone()));
         editor.draft.as_mut().unwrap().name = "Research".into();
-        editor.commit_fields();
+        editor.save_server();
+        assert!(matches!(editor.page, Page::Library));
         let saved = Snapshot::read(&path).unwrap();
         assert_eq!(saved.registry().servers.len(), 2);
         assert_eq!(
@@ -888,17 +1085,20 @@ mod tests {
             Some("Research")
         );
 
-        editor.draft.as_mut().unwrap().http = true;
-        editor.commit_fields();
-        assert!(matches!(
-            Snapshot::read(&path).unwrap().registry().servers[&id].connection,
-            Connection::Stdio { .. }
-        ));
+        editor.add_server(Transport::Http);
+        let Page::Server(http) = editor.page.clone() else {
+            panic!("expected the HTTP server editor");
+        };
+        let saved = Snapshot::read(&path).unwrap();
+        assert_eq!(
+            saved.registry().servers[&http].connection.transport(),
+            Transport::Http
+        );
         editor.draft.as_mut().unwrap().endpoint = "https://example.invalid/mcp".into();
-        editor.commit_fields();
+        editor.save_server();
         assert!(matches!(
-            Snapshot::read(&path).unwrap().registry().servers[&id].connection,
-            Connection::Http { .. }
+            &Snapshot::read(&path).unwrap().registry().servers[&http].connection,
+            Connection::Http { url, .. } if url == "https://example.invalid/mcp"
         ));
         assert!(!editor.dirty());
     }
@@ -908,10 +1108,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("mcp.toml");
         let mut editor = Editor::with_path(Ok(path.clone()));
-        editor.add_server();
+        editor.add_server(Transport::Stdio);
         let server = editor.draft.as_mut().unwrap();
         server.name = "Search".into();
-        server.command = "search-mcp".into();
+        server.command_line = "search-mcp".into();
         editor.save_server();
         let server = editor
             .registry()
@@ -933,7 +1133,7 @@ mod tests {
                 .members
                 .contains(&server)
         );
-        editor.commit_fields();
+        editor.commit_preset_fields();
         assert_eq!(
             editor.registry().unwrap().presets[&preset].name.as_deref(),
             Some("Research")

@@ -100,6 +100,16 @@ impl std::fmt::Debug for Server {
     }
 }
 
+/// Transport chosen when creating a server in the MCP Library.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Transport {
+    /// Local subprocess.
+    #[default]
+    Stdio,
+    /// Streamable HTTP endpoint.
+    Http,
+}
+
 /// A transport definition with credential references resolved only by the target agent.
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
@@ -125,6 +135,16 @@ pub enum Connection {
         #[serde(default)]
         header_env: BTreeMap<String, String>,
     },
+}
+
+impl Connection {
+    /// Returns the transport family of this definition.
+    pub fn transport(&self) -> Transport {
+        match self {
+            Self::Stdio { .. } => Transport::Stdio,
+            Self::Http { .. } => Transport::Http,
+        }
+    }
 }
 
 impl std::fmt::Debug for Connection {

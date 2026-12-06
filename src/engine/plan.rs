@@ -72,6 +72,13 @@ pub enum MutationIntent {
         enabled: Option<bool>,
         registry_path: Option<PathBuf>,
     },
+    /// Reconcile the members of two same-name presets in one project operation.
+    ReconcilePresetPair {
+        skill_name: String,
+        mcp_id: String,
+        enabled: bool,
+        registry_path: PathBuf,
+    },
     DisableAgents(Vec<String>),
     EnableAgents(Vec<String>),
     ResetAgents,
@@ -199,6 +206,7 @@ impl PlannedMutation {
                     MutationIntent::Sync { .. }
                         | MutationIntent::UpdateSkills(_)
                         | MutationIntent::ReconcileItem { .. }
+                        | MutationIntent::ReconcilePresetPair { .. }
                 )
             })
     }
@@ -237,7 +245,10 @@ pub fn plan_mutation_with_protected(
 ) -> Result<PlannedMutation, AppError> {
     let registry = match intent {
         MutationIntent::ReconcileItem { registry_path, .. } => registry_path.as_deref(),
-        MutationIntent::DisableMissingMcp { registry_path, .. } => Some(registry_path.as_path()),
+        MutationIntent::DisableMissingMcp { registry_path, .. }
+        | MutationIntent::ReconcilePresetPair { registry_path, .. } => {
+            Some(registry_path.as_path())
+        }
         _ => None,
     };
     let snapshot = DraftSnapshot::load(project_root, catalog, registry, protected)?;
@@ -294,6 +305,7 @@ impl DraftSnapshot {
         if let [
             intent @ (MutationIntent::ReconcileItem { .. }
             | MutationIntent::SetGitignore { .. }
+            | MutationIntent::ReconcilePresetPair { .. }
             | MutationIntent::DisableMissingMcp { .. }),
         ] = edits
         {
@@ -438,6 +450,25 @@ fn plan_intent(
                 Kind::McpServer | Kind::McpPreset => (Some(BTreeSet::new()), Some(ids)),
             }
         }
+        MutationIntent::ReconcilePresetPair {
+            skill_name, mcp_id, ..
+        } => (
+            Some(
+                initial_state
+                    .preset_members
+                    .get(skill_name)
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            Some(
+                snapshot
+                    .registry()
+                    .and_then(registry::RegistryLoad::registry)
+                    .and_then(|registry| registry.presets.get(mcp_id))
+                    .map(|preset| preset.members.clone())
+                    .unwrap_or_default(),
+            ),
+        ),
         MutationIntent::SetGitignore { .. } | MutationIntent::DisableMissingMcp { .. } => {
             (Some(BTreeSet::new()), None)
         }
@@ -723,7 +754,8 @@ fn plan_intent(
         MutationIntent::ReconcileItem {
             kind: Kind::McpServer | Kind::McpPreset,
             ..
-        } => {
+        }
+        | MutationIntent::ReconcilePresetPair { .. } => {
             let (path, native) = snapshot.native.as_ref().ok_or_else(|| AppError::McpApply {
                 reason: "MCP registry is unavailable".into(),
             })?;
@@ -953,6 +985,35 @@ fn apply_intent(
                     },
                 };
                 apply_intent(&edit, target_manifest, context, options)?;
+            }
+        }
+        MutationIntent::ReconcilePresetPair {
+            skill_name,
+            mcp_id,
+            enabled,
+            registry_path,
+        } => {
+            let matching = context.catalog.find_preset(skill_name).is_some()
+                && context
+                    .registry
+                    .and_then(registry::RegistryLoad::registry)
+                    .and_then(|registry| registry.presets.get(mcp_id))
+                    .and_then(|preset| preset.name.as_deref())
+                    == Some(skill_name.as_str());
+            if !matching {
+                options.hard_blockers.push(HardBlocker::StaleSnapshot {
+                    changed_file: registry_path.display().to_string(),
+                });
+            } else {
+                for (kind, id) in [(Kind::SkillPreset, skill_name), (Kind::McpPreset, mcp_id)] {
+                    let intent = MutationIntent::library_item(
+                        kind,
+                        id.clone(),
+                        Some(*enabled),
+                        Some(registry_path),
+                    );
+                    apply_intent(&intent, target_manifest, context, options)?;
+                }
             }
         }
         MutationIntent::Sync { update } => options.update_all |= update,

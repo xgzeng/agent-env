@@ -1,5 +1,5 @@
 //! Browsing state and controls for the project Library.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use agent_env::library::{Kind, Row, Rows, StatusFilter};
 use nsh_base::{SelectEntry, SelectItem, button, input, select, theme};
@@ -37,6 +37,7 @@ enum VisibleRow<'a> {
         kind: Kind,
         id: &'a String,
         preset: Option<&'a String>,
+        mcp_pair: Option<&'a String>,
     },
 }
 
@@ -76,10 +77,32 @@ impl Browse {
             && row.label.to_lowercase().contains(query)
     }
 
-    fn visible<'a>(&self, rows: &'a Rows) -> Vec<VisibleRow<'a>> {
+    fn children<'a>(
+        &self,
+        rows: &'a Rows,
+        kind: Kind,
+        row: &'a Row,
+        query: &str,
+    ) -> Vec<&'a String> {
+        row.members
+            .iter()
+            .filter(|member| {
+                rows.get(&kind)
+                    .and_then(|items| items.get(*member))
+                    .is_some_and(|child| self.matches(kind, child, query))
+            })
+            .collect()
+    }
+
+    fn visible<'a>(
+        &self,
+        rows: &'a Rows,
+        pairs: &'a BTreeMap<String, String>,
+    ) -> Vec<VisibleRow<'a>> {
         let query = self.query.trim().to_lowercase();
         let mut result = Vec::new();
         let mut standalone = Vec::new();
+        let paired_mcp: BTreeSet<_> = pairs.values().collect();
         for (parent, child) in [
             (Kind::SkillPreset, Kind::Skill),
             (Kind::McpPreset, Kind::McpServer),
@@ -87,26 +110,41 @@ impl Browse {
             let mut grouped = BTreeSet::new();
             for (id, row) in rows.get(&parent).into_iter().flatten() {
                 grouped.extend(&row.members);
-                let children: Vec<_> = row
-                    .members
-                    .iter()
-                    .filter(|member| {
-                        rows.get(&child)
-                            .and_then(|r| r.get(*member))
-                            .is_some_and(|r| self.matches(child, r, &query))
-                    })
-                    .collect();
-                if self.matches(parent, row, &query) || !children.is_empty() {
+                if parent == Kind::McpPreset && paired_mcp.contains(id) {
+                    continue;
+                }
+
+                let mcp_pair = (parent == Kind::SkillPreset)
+                    .then(|| pairs.get(id))
+                    .flatten();
+                let mcp = mcp_pair.and_then(|id| rows.get(&Kind::McpPreset)?.get(id));
+                let children = self.children(rows, child, row, &query);
+                let mcp_children = mcp.map_or_else(Vec::new, |row| {
+                    self.children(rows, Kind::McpServer, row, &query)
+                });
+                if self.matches(parent, row, &query)
+                    || !children.is_empty()
+                    || !mcp_children.is_empty()
+                    || mcp.is_some_and(|row| self.matches(Kind::McpPreset, row, &query))
+                {
                     result.push(VisibleRow::Item {
                         kind: parent,
                         id,
                         preset: None,
+                        mcp_pair,
                     });
                     if !self.collapsed(&Group::Preset(parent, id.clone())) {
-                        result.extend(children.into_iter().map(|id_member| VisibleRow::Item {
+                        result.extend(children.into_iter().map(|member| VisibleRow::Item {
                             kind: child,
-                            id: id_member,
+                            id: member,
                             preset: Some(id),
+                            mcp_pair: None,
+                        }));
+                        result.extend(mcp_children.into_iter().map(|member| VisibleRow::Item {
+                            kind: Kind::McpServer,
+                            id: member,
+                            preset: Some(id),
+                            mcp_pair: None,
                         }));
                     }
                 }
@@ -120,6 +158,7 @@ impl Browse {
                         kind: child,
                         id,
                         preset: None,
+                        mcp_pair: None,
                     }),
             );
         }
@@ -230,6 +269,18 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
             });
         }
     }
+    let pairs: BTreeMap<_, _> = project
+        .registry()
+        .into_iter()
+        .flat_map(|registry| &registry.presets)
+        .filter_map(|(id, preset)| {
+            let name = preset.name.as_ref()?;
+            rows.get(&Kind::SkillPreset)?
+                .get(name)?
+                .defined
+                .then(|| (name.clone(), id.clone()))
+        })
+        .collect();
     let toolbar = view()
         .flex_row()
         .items_center()
@@ -283,7 +334,7 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
         .child(dynamic(move || {
             let state = browse.get();
             let mut list = view().gap_1();
-            let visible = state.visible(&rows);
+            let visible = state.visible(&rows, &pairs);
             if visible.is_empty() {
                 return list.child(text("No matching Library items.").p_2());
             }
@@ -292,6 +343,7 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                     kind,
                     id,
                     preset: parent,
+                    mcp_pair,
                 } = entry
                 else {
                     let expanded = !state.collapsed(&Group::Others);
@@ -321,9 +373,24 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                 };
                 let row = &rows[&kind][id];
                 let prefix = format!("{kind:?}/{}/{id}", parent.map(String::as_str).unwrap_or(""));
-                let label = format!("{} · {}", row.label, kind.label());
-                let pending = row.pending;
+                let mcp = mcp_pair.and_then(|id| rows.get(&Kind::McpPreset)?.get(id));
+                let label = format!(
+                    "{} · {}",
+                    row.label,
+                    if mcp.is_some() {
+                        "Skill and MCP preset"
+                    } else {
+                        kind.label()
+                    }
+                );
+                let pending = row.pending || mcp.is_some_and(|other| other.pending);
                 let preset = kind.member_kind().is_some();
+                let enabled = row.draft.enabled && mcp.is_none_or(|other| other.draft.enabled);
+                let partial = mcp.is_some_and(|other| row.draft.enabled != other.draft.enabled);
+                let description = row
+                    .description
+                    .as_ref()
+                    .or_else(|| mcp.and_then(|other| other.description.as_ref()));
                 let mut line = view()
                     .key(prefix.clone())
                     .test_id(&prefix)
@@ -339,7 +406,10 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                     } else {
                         AdaptiveColor::TRANSPARENT
                     });
-                if kind.member_kind().is_some() && !row.members.is_empty() {
+                if preset
+                    && (!row.members.is_empty()
+                        || mcp.is_some_and(|other| !other.members.is_empty()))
+                {
                     let key = Group::Preset(kind, id.clone());
                     let folded = state.collapsed(&key);
                     line = line.child(
@@ -369,27 +439,57 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                 let needs_attention = row.repair
                     || row.registry_unavailable
                     || (kind == Kind::McpServer && row.draft.enabled && row.targets.is_empty());
-                let warning = needs_attention.then(|| row.status(kind, &rows));
-                let summary = row
-                    .description
-                    .iter()
+                let warning = if needs_attention {
+                    Some(row.status(kind, &rows))
+                } else {
+                    mcp.filter(|other| other.repair || other.registry_unavailable)
+                        .map(|other| other.status(Kind::McpPreset, &rows))
+                };
+                let summary = description
+                    .into_iter()
                     .chain(&warning)
                     .map(String::as_str)
                     .collect::<Vec<_>>()
                     .join(". ");
                 let inspect = ui.clone();
                 let item_id = id.clone();
-                let control = if row.editable {
+                let other_id = mcp_pair.cloned();
+                let detail_pair = other_id.clone();
+                let control = if row.editable && mcp.is_none_or(|other| other.editable) {
                     let workspace = ui.clone();
                     let id = id.clone();
-                    let control_label = parent
-                        .as_ref()
+                    let parent_label = parent.and_then(|id| {
+                        let kind = if kind == Kind::McpServer && !pairs.contains_key(id) {
+                            Kind::McpPreset
+                        } else {
+                            Kind::SkillPreset
+                        };
+                        rows.get(&kind)?.get(id).map(|parent| parent.label.as_str())
+                    });
+                    let mut control_label = parent_label
                         .map_or_else(|| label.clone(), |preset| format!("{label} in {preset}"));
+                    if partial {
+                        control_label.push_str(", partially enabled");
+                    }
                     enable_switch(
                         &format!("{prefix}/enabled"),
                         control_label,
-                        row.draft.enabled,
-                        move |value| workspace.set_item_enabled(kind, id.clone(), *value),
+                        enabled,
+                        move |value| {
+                            if let Some(mcp_id) = &other_id {
+                                workspace.edit(|w| {
+                                    if let Some(project) = &w.project {
+                                        w.apply(project.preset_pair_intent(
+                                            id.clone(),
+                                            mcp_id.clone(),
+                                            *value,
+                                        ));
+                                    }
+                                });
+                            } else {
+                                workspace.set_item_enabled(kind, id.clone(), *value);
+                            }
+                        },
                     )
                     .into_element()
                 } else {
@@ -418,7 +518,12 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                             })
                             .on_press(move || {
                                 inspect.edit(|w| {
-                                    w.detail = Some(super::Detail::Item(kind, item_id.clone()))
+                                    w.detail = Some(match &detail_pair {
+                                        Some(mcp) => {
+                                            super::Detail::PresetPair(item_id.clone(), mcp.clone())
+                                        }
+                                        None => super::Detail::Item(kind, item_id.clone()),
+                                    })
                                 })
                             })
                             .child(
@@ -428,9 +533,10 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                                     .child(library_item_name(
                                         row.label.clone(),
                                         kind,
-                                        row.draft.enabled,
+                                        enabled || partial,
                                     ))
-                                    .child(row.description.as_ref().map(|description| {
+                                    .child(partial.then(|| text("Partially enabled").text_sm()))
+                                    .child(description.map(|description| {
                                         text(description.clone())
                                             .px_1()
                                             .text_sm()
@@ -447,4 +553,89 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
             }
             list
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(label: &str, members: &[&str]) -> Row {
+        Row {
+            label: label.into(),
+            description: None,
+            saved: Default::default(),
+            draft: Default::default(),
+            defined: true,
+            registry_unavailable: false,
+            editable: true,
+            global: false,
+            repair: false,
+            pending: false,
+            links_changed: false,
+            targets: Default::default(),
+            saved_skill_status: None,
+            members: members.iter().map(|member| (*member).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn paired_preset_groups_both_member_types_and_obeys_filters() {
+        let rows: Rows = [
+            (
+                Kind::SkillPreset,
+                [("Research".into(), row("Research", &["notes"]))].into(),
+            ),
+            (
+                Kind::McpPreset,
+                [("connection".into(), row("Research", &["lookup"]))].into(),
+            ),
+            (Kind::Skill, [("notes".into(), row("notes", &[]))].into()),
+            (
+                Kind::McpServer,
+                [("lookup".into(), row("lookup", &[]))].into(),
+            ),
+        ]
+        .into();
+        let pairs = [("Research".into(), "connection".into())].into();
+        let mut browse = Browse::default();
+        let visible = browse.visible(&rows, &pairs);
+        assert!(matches!(
+            visible.as_slice(),
+            [
+                VisibleRow::Item {
+                    kind: Kind::SkillPreset,
+                    mcp_pair: Some(_),
+                    ..
+                },
+                VisibleRow::Item {
+                    kind: Kind::Skill,
+                    preset: Some(_),
+                    ..
+                },
+                VisibleRow::Item {
+                    kind: Kind::McpServer,
+                    preset: Some(_),
+                    ..
+                },
+            ]
+        ));
+        browse.kind = Some(Kind::McpServer);
+        assert!(matches!(
+            browse.visible(&rows, &pairs).as_slice(),
+            [
+                VisibleRow::Item {
+                    kind: Kind::SkillPreset,
+                    mcp_pair: Some(_),
+                    ..
+                },
+                VisibleRow::Item {
+                    kind: Kind::McpServer,
+                    preset: Some(_),
+                    ..
+                },
+            ]
+        ));
+        browse.toggle_group(&Group::Preset(Kind::SkillPreset, "Research".into()));
+        assert_eq!(browse.visible(&rows, &pairs).len(), 1);
+    }
 }

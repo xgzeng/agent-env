@@ -41,9 +41,9 @@ deploy immediately. MCP selections take effect on sync.
 
 ## Configure the per-user MCP registry (optional)
 
-Open **MCP Library** in the desktop sidebar and choose **Add server**.
-The app creates a named entry and opens its editor. Replace the default
-stdio command `false` or choose Streamable HTTP. The plus button beside **Presets** creates an empty preset. Open it and use
+Open **MCP Library** in the desktop sidebar and choose **Add stdio server**
+or **Add HTTP server**. The app creates a named entry and opens its editor.
+Replace the placeholder command or endpoint. The plus button beside **Presets** creates an empty preset. Open it and use
 the **Enabled** switches to add servers. The editor stores these definitions
 in `$XDG_CONFIG_HOME/agent-env/mcp.toml` when `XDG_CONFIG_HOME` is absolute,
 or `~/.config/agent-env/mcp.toml` otherwise.
