@@ -14,7 +14,7 @@ export async function checkProject(repo: string, phase: number, other?: string) 
   const status = async (row: string, label: string) => {
     await app.press("id:" + row + "/details");
     await app.waitFor("text:" + label);
-    await app.press("text:Back to project");
+    await app.press("label:Back to project");
   };
   const skill = "Skill/kit/lookup";
   const keep = "Skill/kit/keep";
@@ -80,16 +80,13 @@ export async function checkProject(repo: string, phase: number, other?: string) 
     await status(keep, "Deployed");
     expect(app.accessibility("id:" + keep + "/sync")).toBe(null);
     await app.press("id:" + keep + "/details");
-    await app.waitFor("text:Back to project");
-    await app.press("text:Back to project");
+    await app.waitFor("label:Back to project");
+    await app.press("label:Back to project");
     expect(app.accessibility("id:target-agent-cursor")).toMatchObject({
       role: "checkbox", name: "Cursor", checked: "true",
     });
     expect(app.texts()).not.toContain("Cursor");
     expect(app.accessibility("label:Details for Cursor")).toBe(null);
-    await app.press("text:Git tracking");
-    await app.waitFor("text:Back to project");
-    await app.press("text:Back to project");
     await toggle(servers);
     await toggle(skill);
     expect(checked(server)).toBe(true);
@@ -111,7 +108,7 @@ export async function checkProject(repo: string, phase: number, other?: string) 
     await toggle("McpServer/servers/extra");
     await toggle(keep);
     await app.press("label:Cursor");
-    await app.press("label:Manage .gitignore");
+    await app.press("label:Git ignore skills");
     expect(app.accessibility("id:target-agent-cursor")).toMatchObject({
       name: "Cursor", checked: "false",
     });
@@ -152,7 +149,7 @@ export async function checkProject(repo: string, phase: number, other?: string) 
     await app.quitRequest();
     expect(app.quit()).toBe(true);
     const relaunched = await open(".", { platform: "macos", storage });
-    expect(relaunched.texts()).toContain("Projects");
+    expect(relaunched.texts()).toContain("PROJECTS");
     expect(relaunched.texts().indexOf("repo-gui")).toBeLessThan(relaunched.texts().indexOf("repo-tui"));
     await selectProject(relaunched, repo);
     for (const scheme of ["dark", "light"] as const) {

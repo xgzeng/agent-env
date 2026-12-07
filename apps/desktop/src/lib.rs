@@ -2,6 +2,7 @@
 
 mod inspector;
 mod library;
+mod probe;
 use inspector::Detail;
 mod project;
 mod registry;
@@ -23,8 +24,8 @@ use nsh_core::storage::Storage;
 use project::{Confirmation, Project, SaveOutcome};
 use ui::{
     PENDING_FOREGROUND, PRESSABLE, SELECTED_PROJECT, SIDEBAR_FOREGROUND, SIDEBAR_HOVER,
-    SIDEBAR_INDICATOR, SIDEBAR_SECONDARY, SIDEBAR_SURFACE, WORKSPACE_BORDER, WORKSPACE_SURFACE,
-    agent_toggle, project_mark, remove_project_button, selection_mark,
+    SIDEBAR_SECONDARY, SIDEBAR_SURFACE, WORKSPACE_BORDER, WORKSPACE_SURFACE, agent_toggle,
+    project_mark, remove_project_button, selection_mark,
 };
 
 #[native_module("agent-env/native")]
@@ -208,6 +209,7 @@ struct Ui {
     workspace: Rc<RefCell<Workspace>>,
     revision: Signal<u64>,
     browse: Signal<library::Browse>,
+    registry_filter: Signal<registry::Filter>,
     add_preset: ElementRef,
 }
 
@@ -277,45 +279,30 @@ fn sidebar(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
         .flex_row()
         .items_center()
         .justify_between()
-        .child(
-            text("Projects")
-                .text_sm()
-                .text_color(SIDEBAR_SECONDARY)
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .child(
-            button()
-                .app_class(PRESSABLE)
-                .bg(SIDEBAR_HOVER)
-                .hover(|s| s.bg(SELECTED_PROJECT))
-                .text_color(SIDEBAR_FOREGROUND)
-                .rounded_md()
-                .px_2()
-                .py_1()
-                .accessibility_label("Open Project…")
-                .on_press(move || {
-                    let ui = picker.clone();
-                    spawn(async move {
-                        match pick_paths(OpenDialog::folders().button_label("Open Project")).await {
-                            Ok(Some(paths)) => {
-                                if let Some(path) = paths.into_iter().next() {
-                                    ui.edit(|w| w.request(Destination::Project(path)));
-                                }
-                            }
-                            Err(e) => ui.edit(|w| w.message = e),
-                            Ok(None) => (),
+        .px_1()
+        .child(ui::sidebar_section_title("Projects"))
+        .child(ui::sidebar_add_button("Open Project…", None, move || {
+            let ui = picker.clone();
+            spawn(async move {
+                match pick_paths(OpenDialog::folders().button_label("Open Project")).await {
+                    Ok(Some(paths)) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            ui.edit(|w| w.request(Destination::Project(path)));
                         }
-                    });
-                })
-                .child(text("+")),
-        );
+                    }
+                    Err(e) => ui.edit(|w| w.message = e),
+                    Ok(None) => (),
+                }
+            });
+        }));
     let side = view()
         .w(px(205.))
-        .p_4()
+        .px_3()
+        .py(px(14.))
         .gap_3()
         .bg(SIDEBAR_SURFACE)
         .text_color(SIDEBAR_FOREGROUND);
-    let mut recent = view().gap_1();
+    let mut recent = view().gap(px(2.));
     for path in &state.recent {
         let active = state.project.as_ref().is_some_and(|p| &p.root == path);
         recent = recent.child(recent_project_row(ui, path, active));
@@ -323,52 +310,91 @@ fn sidebar(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
     let catalog = state.registry.registry();
     let server_count = catalog.map(|catalog| catalog.servers.len());
     let preset_rows = catalog.map_or(0, |catalog| catalog.presets.len());
-    let preset_height = px(30.0 * preset_rows as f32);
-    let recent_height = px(60.0 * state.recent.len() as f32);
+    let preset_height = px(34.0 * preset_rows as f32);
+    let recent_height = px(34.0 * state.recent.len() as f32);
     let mcp = ui.clone();
+    let library_active =
+        state.registry_active && !matches!(state.registry.page, registry::Page::Preset(_));
     let mut library = button()
         .app_class(ui::SIDEBAR_PRESSABLE)
-        .hover(|style| style.bg(SIDEBAR_HOVER))
+        .selected(library_active)
+        .h_8()
+        .hover(move |style| {
+            style.bg(if library_active {
+                SELECTED_PROJECT
+            } else {
+                SIDEBAR_HOVER
+            })
+        })
         .rounded_md()
-        .px_2()
-        .py_1()
+        .pl(px(6.))
+        .pr_2()
         .flex_row()
         .items_center()
         .gap_2()
+        .text_color(SIDEBAR_FOREGROUND)
         .accessibility_label("MCP Library")
-        .bg(
-            if state.registry_active && !matches!(state.registry.page, registry::Page::Preset(_)) {
-                SELECTED_PROJECT
-            } else {
-                SIDEBAR_SURFACE
-            },
-        )
+        .bg(if library_active {
+            SELECTED_PROJECT
+        } else {
+            SIDEBAR_SURFACE
+        })
         .on_press(move || mcp.edit(|w| w.request(Destination::Registry(registry::Page::Library))))
-        .child(text("MCP Library").flex_1());
+        .child(ui::sidebar_indicator(library_active))
+        .child(
+            text("MCP")
+                .flex_1()
+                .truncate()
+                .text_size(px(13.5))
+                .font_weight(if library_active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                }),
+        );
     if let Some(count) = server_count {
         let noun = if count == 1 { "server" } else { "servers" };
         library = library
             .accessibility_description(format!("{count} {noun}"))
             .child(
                 text(count.to_string())
-                    .text_sm()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(SIDEBAR_SECONDARY)
                     .text_right(),
             );
     }
-    side.child(library)
-        .child(view().h(px(1.0)).bg(SIDEBAR_HOVER))
+    side.child(
+        view()
+            .gap(px(6.))
+            .child(
+                view()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .items_center()
+                    .min_h_6()
+                    .px_1()
+                    .child(ui::sidebar_section_title("Library")),
+            )
+            .child(library),
+    )
+    .child(view().h(px(1.0)).bg(SIDEBAR_HOVER))
         .child(
             view()
                 .flex_row()
                 .flex_shrink_0()
                 .items_center()
                 .justify_between()
-                .child(text("Presets").text_sm().text_color(SIDEBAR_SECONDARY))
-                .child(ui::preset_plus(ui.add_preset, {
-                    let ui = ui.clone();
-                    move || ui.edit(|w| w.request(Destination::AddPreset))
-                })),
+                .px_1()
+                .child(ui::sidebar_section_title("Presets"))
+                .child(ui::sidebar_add_button(
+                    "Add preset",
+                    Some(ui.add_preset),
+                    {
+                        let ui = ui.clone();
+                        move || ui.edit(|w| w.request(Destination::AddPreset))
+                    },
+                )),
         )
         .child(
             scroll()
@@ -405,6 +431,7 @@ fn recent_project_row(ui: &Ui, path: &Path, active: bool) -> impl IntoElement + 
         .group()
         .flex_row()
         .items_center()
+        .h_8()
         .pr_1()
         .rounded_md()
         .bg(if active {
@@ -429,15 +456,16 @@ fn recent_project_row(ui: &Ui, path: &Path, active: bool) -> impl IntoElement + 
         })
         .child(
             button()
-                .app_class("active:opacity-80 focus-visible:outline-2 focus-visible:outline-ring")
+                .app_class(ui::SIDEBAR_PRESSABLE)
                 .selected(active)
                 .flex_1()
                 .min_w_0()
+                .h_8()
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .px_2()
-                .py_2()
+                .pl(px(6.))
+                .pr_1()
                 .rounded_md()
                 .text_color(SIDEBAR_FOREGROUND)
                 .test_id(&format!("recent-{}", path.display()))
@@ -446,15 +474,12 @@ fn recent_project_row(ui: &Ui, path: &Path, active: bool) -> impl IntoElement + 
                 .on_press(move || {
                     open_ui.edit(|w| w.request(Destination::Project(open_path.clone())))
                 })
-                .child(view().w_1().h_4().rounded_sm().bg(if active {
-                    SIDEBAR_INDICATOR
-                } else {
-                    AdaptiveColor::TRANSPARENT
-                }))
+                .child(ui::sidebar_indicator(active))
                 .child(
                     text(name.clone())
                         .flex_1()
                         .truncate()
+                        .text_size(px(13.5))
                         .font_weight(if active {
                             FontWeight::SEMIBOLD
                         } else {
@@ -468,6 +493,7 @@ fn recent_project_row(ui: &Ui, path: &Path, active: bool) -> impl IntoElement + 
 fn choice(
     ui: &Ui,
     label: &str,
+    tip: &'static str,
     enabled: bool,
     pending: bool,
     intent: MutationIntent,
@@ -476,20 +502,39 @@ fn choice(
     let mut row = checkbox()
         .checked(enabled)
         .accessibility_label(label.to_owned())
+        .accessibility_description(tip)
         .app_class(PRESSABLE)
         .flex_row()
         .items_center()
-        .gap_2()
+        .gap(px(7.0))
         .rounded_md()
-        .px_2()
+        .px(px(6.0))
         .py_1()
+        .tooltip(
+            nsh_base::tooltip()
+                .rounded_md()
+                .bg(ui::LIBRARY_SURFACE)
+                .border_1()
+                .border_color(WORKSPACE_BORDER)
+                .px_2()
+                .py_1()
+                .child(text(tip).text_sm()),
+        )
         .on_change(move |_: &bool| ui.apply(intent.clone()))
         .child(selection_mark(enabled))
-        .child(text(label.to_owned()).text_sm());
+        .child(
+            text(label.to_owned())
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM),
+        );
     if pending {
-        row = row.child(text("Pending").text_sm().text_color(PENDING_FOREGROUND));
+        row = row.child(
+            text("Pending")
+                .text_size(px(11.5))
+                .text_color(PENDING_FOREGROUND),
+        );
     }
-    row
+    row.child(ui::info_hint(tip))
 }
 
 fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
@@ -497,7 +542,7 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
     let manifest = &plan.target_manifest;
     let saved = &plan.initial_manifest;
     let refresh = ui.clone();
-    let header = view()
+    let mut header = view()
         .flex_row()
         .items_center()
         .gap_3()
@@ -505,35 +550,53 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
         .child(
             view()
                 .flex_1()
-                .gap_1()
+                .min_w_0()
+                .gap(px(2.0))
                 .child(
                     text(folder_name(&p.root))
                         .truncate()
-                        .text_3xl()
+                        .text_size(px(24.0))
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(
                     text(p.root.display().to_string())
-                        .text_sm()
+                        .text_size(px(13.0))
                         .truncate()
                         .text_color(|| theme().muted_foreground),
                 ),
-        )
-        .child(action(
-            if p.reload_required {
-                "Reload"
-            } else {
-                "Refresh"
-            },
-            move || {
-                refresh.edit(|w| {
-                    if let Some(p) = &mut w.project {
-                        w.message = p.refresh().err().unwrap_or_default();
-                    }
+        );
+    if p.reload_required {
+        header = header.child(
+            button()
+                .app_class(PRESSABLE)
+                .h(px(34.0))
+                .px(px(14.0))
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .border_1()
+                .border_color(WORKSPACE_BORDER)
+                .bg(ui::LIBRARY_SURFACE)
+                .on_press(move || {
+                    refresh.edit(|w| {
+                        if let Some(p) = &mut w.project {
+                            w.message = p.refresh().err().unwrap_or_default();
+                        }
+                    })
                 })
-            },
-        ));
-    let mut body = view().p_5().gap_4().child(header);
+                .child(
+                    text("Reload")
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM),
+                ),
+        );
+    }
+    let mut body = view()
+        .px(px(28.0))
+        .py_5()
+        .gap(px(14.0))
+        .child(ui::breadcrumb("Projects", folder_name(&p.root)))
+        .child(header);
     for warning in &p.plan.warnings {
         body = body.child(text(warning.clone()));
     }
@@ -543,19 +606,8 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
     if p.reload_required {
         return view().flex_1().child(body);
     }
-    let mut settings = view()
-        .gap_1()
-        .border_b_1()
-        .border_color(WORKSPACE_BORDER)
-        .pb_3();
-    let mut agents = view().flex_row().flex_wrap().items_center().gap_2();
-    if !plan.target_state.agents.is_empty() {
-        agents = agents.child(
-            text("Target agents")
-                .text_sm()
-                .text_color(|| theme().muted_foreground),
-        );
-    }
+    let has_agents = !plan.target_state.agents.is_empty();
+    let mut agents = view().flex_row().flex_wrap().items_center().gap_1();
     for agent in &plan.target_state.agents {
         let key = &agent.info.key;
         let enabled = !agent.project_disabled;
@@ -569,29 +621,41 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
             workspace.apply(change.clone())
         }));
     }
-    if !plan.target_state.agents.is_empty() {
+    let mut git_controls = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(10.0))
+        .flex_shrink_0();
+    if has_agents {
+        git_controls = git_controls.child(view().w(px(1.0)).h(px(22.0)).bg(ui::CARD_DIVIDER));
+    }
+    git_controls = git_controls.child(choice(
+        ui,
+        "Git ignore skills",
+        "Automatically add agent-env managed skill symlinks and config files to this project's .gitignore.",
+        manifest.gitignore,
+        saved.gitignore != manifest.gitignore,
+        MutationIntent::SetGitignore {
+            enabled: !manifest.gitignore,
+        },
+    ));
+    let mut settings = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .px_3()
+        .py_2()
+        .rounded_lg()
+        .border_1()
+        .border_color(WORKSPACE_BORDER)
+        .bg(ui::LIBRARY_SURFACE);
+    if has_agents {
         settings = settings.child(agents);
     }
-    let git = ui.clone();
-    settings = settings.child(
-        view()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(choice(
-                ui,
-                "Manage .gitignore",
-                manifest.gitignore,
-                saved.gitignore != manifest.gitignore,
-                MutationIntent::SetGitignore {
-                    enabled: !manifest.gitignore,
-                },
-            ))
-            .child(action("Git tracking", move || {
-                git.edit(|w| w.detail = Some(Detail::Git))
-            })),
-    );
+    settings = settings.child(git_controls);
     body = body.child(settings).child(library::panel(ui, p));
 
     view().flex_1().child(scroll().flex_1().child(body))
@@ -777,6 +841,7 @@ pub fn App() -> impl IntoElement + use<> {
         })),
         revision: signal(0),
         browse: signal(library::Browse::default()),
+        registry_filter: signal(registry::Filter::default()),
         add_preset: element_ref(),
     };
     let quit_ui = ui.clone();

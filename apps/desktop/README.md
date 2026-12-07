@@ -28,7 +28,8 @@ Open an item name to inspect its selection and deployment details. Click an agen
 
 ### MCP Library
 
-The **MCP Library** sidebar row shows the server count on the right. Open it
+The sidebar's **Library** section holds the **MCP** row, which shows
+the server count on the right. Open it
 to manage servers, or select an item under **Presets** to edit its name,
 description, or membership. The plus icon beside **Presets**
 creates an empty preset. Membership switches save immediately. Preset

@@ -6,8 +6,10 @@ use nsh_base::{SelectEntry, SelectItem, button, input, select, theme};
 use nsh_core::prelude::*;
 
 use super::ui::{
-    LIBRARY_SURFACE, PENDING_SURFACE, PRESET_SURFACE, PRESSABLE, WORKSPACE_BORDER,
-    WORKSPACE_SURFACE, enable_switch, library_disclosure, library_item_name, library_warning,
+    CARD_DIVIDER, LIBRARY_SURFACE, PENDING_SURFACE, PRESET_DISABLED_SURFACE, PRESET_SURFACE,
+    PRESSABLE, ROW_ENABLED_SURFACE, WARNING_BORDER, WARNING_FOREGROUND, WARNING_SURFACE,
+    WORKSPACE_BORDER, WORKSPACE_SURFACE, enable_switch, library_disclosure, library_item_title,
+    library_kind_badge, library_warning, search_icon,
 };
 use super::{Project, Ui};
 
@@ -195,13 +197,17 @@ fn filter(
         .trigger(
             view()
                 .px_3()
-                .h_9()
+                .h(px(34.0))
                 .justify_center()
                 .rounded_md()
                 .border_1()
                 .border_color(WORKSPACE_BORDER)
                 .bg(WORKSPACE_SURFACE)
-                .child(text(move || format!("{label} · {} ▾", current())).text_sm()),
+                .child(
+                    text(move || format!("{label} · {} ▾", current()))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM),
+                ),
         )
         .popup_style(|s| s.p_1().rounded_md().bg(|| theme().popover).shadow_md())
         .render_item(|entry: &SelectEntry| view().px_2().py_1().child(text(entry.title.clone())))
@@ -286,24 +292,35 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
         .items_center()
         .gap_2()
         .child(
-            input()
+            view()
                 .flex_1()
-                .h_9()
-                .px_2()
+                .h(px(34.0))
+                .px(px(10.0))
+                .flex_row()
+                .items_center()
+                .gap_2()
                 .rounded_md()
                 .border_1()
                 .border_color(WORKSPACE_BORDER)
                 .bg(WORKSPACE_SURFACE)
-                .label("Search Library")
-                .test_id("library-search")
-                .placeholder("Search…")
-                .value(move || browse.get().query)
-                .on_change(move |query: &str| {
-                    browse.update(|b| {
-                        b.query = query.to_owned();
-                        b.search_folded.clear();
-                    })
-                }),
+                .child(search_icon())
+                .child(
+                    input()
+                        .flex_1()
+                        .min_w_0()
+                        .bg(AdaptiveColor::TRANSPARENT)
+                        .text_size(px(13.0))
+                        .label("Search Library")
+                        .test_id("library-search")
+                        .placeholder("Search…")
+                        .value(move || browse.get().query)
+                        .on_change(move |query: &str| {
+                            browse.update(|b| {
+                                b.query = query.to_owned();
+                                b.search_folded.clear();
+                            })
+                        }),
+                ),
         )
         .child(filter(
             "Type",
@@ -323,8 +340,8 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
         ));
     let ui = ui.clone();
     view()
-        .gap_2()
-        .p_3()
+        .gap(px(10.0))
+        .p(px(14.0))
         .rounded_lg()
         .border_1()
         .border_color(WORKSPACE_BORDER)
@@ -354,20 +371,21 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                             .app_class(PRESSABLE)
                             .flex_row()
                             .items_center()
-                            .px_2()
-                            .min_h(px(32.))
-                            .rounded_md()
-                            .bg(WORKSPACE_SURFACE)
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded_lg()
+                            .bg(AdaptiveColor::TRANSPARENT)
                             .expanded(expanded)
                             .accessibility_label("Others")
                             .on_press(move || browse.update(|b| b.toggle_group(&Group::Others)))
+                            .gap(px(6.0))
+                            .text_color(|| theme().muted_foreground)
+                            .child(library_disclosure(expanded))
                             .child(
-                                view()
-                                    .w_7()
-                                    .items_center()
-                                    .child(library_disclosure(expanded)),
-                            )
-                            .child(text("Others").font_weight(FontWeight::SEMIBOLD)),
+                                text("OTHERS")
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            ),
                     );
                     continue;
                 };
@@ -391,21 +409,42 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                     .description
                     .as_ref()
                     .or_else(|| mcp.and_then(|other| other.description.as_ref()));
+                let needs_attention = row.repair
+                    || row.registry_unavailable
+                    || (kind == Kind::McpServer && row.draft.enabled && row.targets.is_empty());
+                let warning = if needs_attention {
+                    Some(row.status(kind, &rows))
+                } else {
+                    mcp.filter(|other| other.repair || other.registry_unavailable)
+                        .map(|other| other.status(Kind::McpPreset, &rows))
+                };
+                let has_warning = warning.is_some();
+                let active = enabled || partial;
                 let mut line = view()
                     .key(prefix.clone())
                     .test_id(&prefix)
                     .flex_row()
                     .items_center()
-                    .px_2()
-                    .min_h(px(32.))
-                    .rounded_md()
-                    .bg(if pending {
+                    .gap_2()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded_lg()
+                    .bg(if has_warning {
+                        WARNING_SURFACE
+                    } else if pending {
                         PENDING_SURFACE
                     } else if preset {
-                        PRESET_SURFACE
+                        if active {
+                            PRESET_SURFACE
+                        } else {
+                            PRESET_DISABLED_SURFACE
+                        }
+                    } else if active {
+                        ROW_ENABLED_SURFACE
                     } else {
                         AdaptiveColor::TRANSPARENT
-                    });
+                    })
+                    .when(has_warning, |r| r.border_1().border_color(WARNING_BORDER));
                 if preset
                     && (!row.members.is_empty()
                         || mcp.is_some_and(|other| !other.members.is_empty()))
@@ -415,11 +454,12 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                     line = line.child(
                         button()
                             .app_class(PRESSABLE)
-                            .w_7()
-                            .h_7()
-                            .rounded_sm()
+                            .w_6()
+                            .h_6()
+                            .rounded_md()
                             .items_center()
                             .justify_center()
+                            .text_color(|| theme().muted_foreground)
                             .expanded(!folded)
                             .test_id(&format!("{prefix}/expand"))
                             .accessibility_label(format!(
@@ -433,18 +473,9 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                             })
                             .child(library_disclosure(!folded)),
                     );
-                } else {
-                    line = line.child(view().w(if preset { px(28.) } else { px(48.) }));
+                } else if preset {
+                    line = line.child(view().w_6().flex_shrink_0());
                 }
-                let needs_attention = row.repair
-                    || row.registry_unavailable
-                    || (kind == Kind::McpServer && row.draft.enabled && row.targets.is_empty());
-                let warning = if needs_attention {
-                    Some(row.status(kind, &rows))
-                } else {
-                    mcp.filter(|other| other.repair || other.registry_unavailable)
-                        .map(|other| other.status(Kind::McpPreset, &rows))
-                };
                 let summary = description
                     .into_iter()
                     .chain(&warning)
@@ -499,8 +530,9 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                         .text_center()
                         .into_element()
                 };
-                list = list.child(
-                    line.child(
+                let row_el = line
+                    .child(library_kind_badge(kind, active))
+                    .child(
                         button()
                             .app_class(PRESSABLE)
                             .flex_1()
@@ -509,8 +541,6 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                             .items_center()
                             .gap_2()
                             .rounded_sm()
-                            .px_1()
-                            .py_1()
                             .test_id(&format!("{prefix}/details"))
                             .accessibility_label(format!("Details for {label}"))
                             .when(!summary.is_empty(), |item| {
@@ -530,17 +560,23 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                                 view()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(library_item_name(
-                                        row.label.clone(),
-                                        kind,
-                                        enabled || partial,
-                                    ))
-                                    .child(partial.then(|| text("Partially enabled").text_sm()))
+                                    .gap(px(1.0))
+                                    .child(library_item_title(row.label.clone(), preset, active))
+                                    .child(partial.then(|| {
+                                        text("Partially enabled")
+                                            .text_size(px(11.5))
+                                            .text_color(|| theme().muted_foreground)
+                                    }))
                                     .child(description.map(|description| {
                                         text(description.clone())
-                                            .px_1()
-                                            .text_sm()
-                                            .text_color(|| theme().muted_foreground)
+                                            .text_size(px(12.0))
+                                            .text_color(move || {
+                                                if has_warning {
+                                                    WARNING_FOREGROUND
+                                                } else {
+                                                    theme().muted_foreground
+                                                }
+                                            })
                                             .truncate()
                                     })),
                             )
@@ -548,8 +584,19 @@ pub(super) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                                 library_warning(&format!("{prefix}/warning"), status)
                             })),
                     )
-                    .child(control),
-                );
+                    .child(control);
+                let wrapped = if !preset {
+                    view()
+                        .ml_5()
+                        .pl(px(14.0))
+                        .border_l_1()
+                        .border_color(CARD_DIVIDER)
+                        .child(row_el)
+                        .into_element()
+                } else {
+                    row_el.into_element()
+                };
+                list = list.child(wrapped);
             }
             list
         }))

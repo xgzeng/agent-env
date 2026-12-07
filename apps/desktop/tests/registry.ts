@@ -13,10 +13,10 @@ export async function checkRegistry(repo: string) {
     await app.keyboard.press("Enter");
   };
   await app.press("label:Add preset");
-  await app.waitFor("text:Preset details");
-  await app.press("text:MCP Library");
+  await app.waitFor("text:Members");
+  await app.press("label:MCP Library");
   await app.press("text:Add stdio server");
-  await app.waitFor("text:Edit server");
+  await app.waitFor("label:Command and arguments");
   await replace("label:Name", "Local search");
   await replace("label:Command and arguments", "search-fixture 'two words'");
   await app.type("label:Child variable 1", "TARGET_TOKEN");
@@ -28,7 +28,7 @@ export async function checkRegistry(repo: string) {
   await app.waitFor("text:Local search");
 
   await app.press("text:Add HTTP server");
-  await app.waitFor("text:Edit server");
+  await app.waitFor("label:Endpoint");
   await replace("label:Name", "Documentation API");
   await replace("label:Endpoint", "https://example.invalid/mcp");
   expect(app.accessibility("label:Command and arguments")).toBe(null);
@@ -41,7 +41,7 @@ export async function checkRegistry(repo: string) {
   await app.waitFor("text:Documentation API");
 
   await app.press("text:Add stdio server");
-  await app.waitFor("text:Edit server");
+  await app.waitFor("label:Command and arguments");
   expect(app.texts()).not.toContain("Delete server");
   await replace("label:Name", "Discarded name");
   await app.press("text:Cancel");
@@ -69,7 +69,7 @@ export async function checkRegistry(repo: string) {
   await app.press("id:recent-" + repo);
   await app.waitFor("id:library-search");
   await app.type("id:library-search", "search");
-  await app.press("text:MCP Library");
+  await app.press("label:MCP Library");
   expect(app.accessibility("id:recent-" + repo)?.selected).toBe(false);
   await app.press("id:recent-" + repo);
   await app.waitFor("id:library-search");

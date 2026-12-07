@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use agent_env::mcp::commands;
 use agent_env::mcp::registry::{
@@ -11,7 +12,13 @@ use agent_env::mcp::registry::{
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{Destination, Ui, action, ui};
+use super::{Destination, Ui, action, probe, ui};
+
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Filter {
+    query: String,
+    transport: Option<Transport>,
+}
 
 #[derive(Clone)]
 pub(super) enum Page {
@@ -26,6 +33,14 @@ pub(super) enum Delete {
     Preset(String),
 }
 
+#[derive(Clone)]
+struct ProbeState {
+    run_id: u64,
+    server_name: String,
+    running: bool,
+    outcome: Option<probe::ProbeOutcome>,
+}
+
 pub(super) struct Editor {
     path: Result<PathBuf, String>,
     pub page: Page,
@@ -35,6 +50,8 @@ pub(super) struct Editor {
     draft: Option<ServerForm>,
     preset_draft: Option<PresetForm>,
     member_error: Option<(String, String)>,
+    probe: Option<ProbeState>,
+    probe_seq: u64,
 }
 
 #[derive(Clone, PartialEq)]
@@ -216,6 +233,8 @@ impl Editor {
             draft: None,
             preset_draft: None,
             member_error: None,
+            probe: None,
+            probe_seq: 0,
         };
         editor.reload();
         editor
@@ -296,6 +315,7 @@ impl Editor {
                 .map(ServerForm::from),
         };
         self.page = page;
+        self.probe = None;
         if self.snapshot.is_some() && !self.stale {
             self.error = None;
         }
@@ -508,20 +528,171 @@ fn blur_fields(ui: &Ui) -> impl Fn() + 'static {
     }
 }
 
-fn server_field(
-    ui: &Ui,
-    label: impl Into<String>,
-    value: String,
-    update: impl Fn(&mut ServerForm, String) + Clone + 'static,
-) -> impl IntoElement {
-    ui::editor_field(label, value, update_field(ui, update), || (), || ())
+fn poll_probe(
+    ui: Ui,
+    run_id: u64,
+    slot: Arc<Mutex<Option<probe::ProbeOutcome>>>,
+) {
+    set_timeout(std::time::Duration::from_millis(50), move || {
+        let done = slot.lock().ok().and_then(|mut guard| guard.take());
+        if let Some(outcome) = done {
+            ui.edit(|w| {
+                if let Some(state) = &mut w.registry.probe
+                    && state.run_id == run_id
+                {
+                    state.running = false;
+                    state.outcome = Some(outcome);
+                }
+            });
+        } else {
+            let still_active = ui
+                .workspace
+                .borrow()
+                .registry
+                .probe
+                .as_ref()
+                .is_some_and(|s| s.run_id == run_id && s.running);
+            if still_active {
+                poll_probe(ui, run_id, slot);
+            }
+        }
+    });
+}
+
+fn start_probe(ui: &Ui, server_name: String, server: Server) {
+    let mut run_id = 0;
+    ui.edit(|w| {
+        w.registry.probe_seq += 1;
+        run_id = w.registry.probe_seq;
+        w.registry.probe = Some(ProbeState {
+            run_id,
+            server_name: server_name.clone(),
+            running: true,
+            outcome: None,
+        });
+    });
+    let slot: Arc<Mutex<Option<probe::ProbeOutcome>>> = Arc::new(Mutex::new(None));
+    let worker_slot = Arc::clone(&slot);
+    std::thread::spawn(move || {
+        let outcome = probe::check_server(&server);
+        if let Ok(mut guard) = worker_slot.lock() {
+            *guard = Some(outcome);
+        }
+    });
+    poll_probe(ui.clone(), run_id, slot);
+}
+
+fn probe_banner(state: &ProbeState) -> impl IntoElement + use<> {
+    let (bg, fg, label) = if state.running {
+        (
+            ui::PENDING_SURFACE,
+            ui::PENDING_FOREGROUND,
+            format!("Checking {}…", state.server_name),
+        )
+    } else if let Some(outcome) = &state.outcome {
+        let prefix = if state.server_name.is_empty() {
+            String::new()
+        } else {
+            format!("{} · ", state.server_name)
+        };
+        if outcome.ok {
+            (
+                ui::SUCCESS_SURFACE,
+                ui::SUCCESS_FOREGROUND,
+                format!("{prefix}{}", outcome.message),
+            )
+        } else {
+            (
+                ui::ERROR_SURFACE,
+                ui::ERROR_FOREGROUND,
+                format!("{prefix}{}", outcome.message),
+            )
+        }
+    } else {
+        (ui::PENDING_SURFACE, ui::PENDING_FOREGROUND, String::new())
+    };
+    view()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .bg(bg)
+        .role(AccessibilityRole::Alert)
+        .child(
+            text(label)
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg),
+        )
+}
+
+fn server_summary(server: &Server) -> String {
+    match &server.connection {
+        Connection::Stdio { command, args, .. } => {
+            let line = shell_words::join(
+                std::iter::once(command.as_str()).chain(args.iter().map(String::as_str)),
+            );
+            format!("$ {line}")
+        }
+        Connection::Http { url, .. } => url.clone(),
+    }
+}
+
+fn server_meta(server: &Server) -> Option<String> {
+    match &server.connection {
+        Connection::Stdio { env, .. } => {
+            let n = env.len();
+            (n > 0).then(|| {
+                if n == 1 {
+                    "1 env var".to_owned()
+                } else {
+                    format!("{n} env vars")
+                }
+            })
+        }
+        Connection::Http {
+            bearer_token_env_var,
+            header_env,
+            ..
+        } => {
+            let mut parts = Vec::new();
+            let n = header_env.len();
+            if n > 0 {
+                parts.push(if n == 1 {
+                    "1 header".to_owned()
+                } else {
+                    format!("{n} headers")
+                });
+            }
+            if bearer_token_env_var.is_some() {
+                parts.push("Bearer token".to_owned());
+            }
+            (!parts.is_empty()).then(|| parts.join(" · "))
+        }
+    }
+}
+
+fn preset_names_for<'a>(registry: &'a Registry, server_id: &str) -> Vec<&'a str> {
+    let mut names: Vec<_> = registry
+        .presets
+        .values()
+        .filter(|preset| preset.members.contains(server_id))
+        .map(|preset| label(preset.name.as_deref(), "Unnamed preset"))
+        .collect();
+    names.sort_unstable();
+    names
 }
 
 fn mapping_rows(ui: &Ui, items: &[(String, String)], http: bool) -> impl IntoElement + use<> {
     use nsh_base::{table, table_body, table_cell, table_head, table_header, table_row};
 
     let title = if http { "Headers" } else { "Environment" };
+    let hint = if http {
+        "Send a header whose value comes from a shell variable"
+    } else {
+        "Map a child process variable to one in your shell"
+    };
     let destination_label = if http { "Header" } else { "Child variable" };
+    let dest_placeholder = if http { "X-Header-Name" } else { "NAME" };
     let header = table_header().child(
         table_row()
             .gap_2()
@@ -530,15 +701,24 @@ fn mapping_rows(ui: &Ui, items: &[(String, String)], http: bool) -> impl IntoEle
                 table_head()
                     .flex_1()
                     .min_w_0()
-                    .child(text(destination_label).text_sm()),
+                    .child(
+                        text(destination_label)
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground),
+                    ),
             )
+            .child(view().w_4().flex_shrink_0())
             .child(
                 table_head()
                     .flex_1()
                     .min_w_0()
-                    .child(text("Source variable").text_sm()),
+                    .child(
+                        text("Source variable")
+                            .text_size(px(11.5))
+                            .text_color(|| theme().muted_foreground),
+                    ),
             )
-            .child(view().w_8()),
+            .child(view().w_8().flex_shrink_0()),
     );
     let initial = items.to_vec();
     let count = signal(initial.len());
@@ -551,37 +731,38 @@ fn mapping_rows(ui: &Ui, items: &[(String, String)], http: bool) -> impl IntoEle
             let index = row.get_untracked();
             let values = initial.get(index).cloned().unwrap_or_default();
             let ready = signal(mapping_complete(&values));
+            let is_new_row = index + 1 == initial.len();
             let (destination, origin) = values;
-            let input =
-                |label: String, value: String, column: fn(&mut (String, String)) -> &mut String| {
-                    let ui = ui.clone();
-                    ui::editor_input(
-                        label,
-                        value,
-                        move |value: &str| {
-                            let complete = ui.edit_registry_text(|editor| {
-                                editor.draft.as_mut().is_some_and(|form| {
-                                    form.update_mapping(http, index, column, value.to_owned())
-                                })
-                            });
-                            ready.set(complete);
-                        },
-                        || (),
-                        || (),
-                    )
-                };
+            let input = |label: String,
+                         value: String,
+                         placeholder: &'static str,
+                         column: fn(&mut (String, String)) -> &mut String| {
+                let ui = ui.clone();
+                ui::mapping_input(label, value, placeholder, is_new_row, move |value: &str| {
+                    let complete = ui.edit_registry_text(|editor| {
+                        editor.draft.as_mut().is_some_and(|form| {
+                            form.update_mapping(http, index, column, value.to_owned())
+                        })
+                    });
+                    ready.set(complete);
+                })
+            };
             let remove = ui.clone();
             let add = ui.clone();
             table_row()
+                .items_center()
                 .gap_2()
                 .child(table_cell().flex_1().min_w_0().child(input(
                     format!("{destination_label} {}", index + 1),
                     destination,
+                    dest_placeholder,
                     |row| &mut row.0,
                 )))
+                .child(ui::mapping_arrow())
                 .child(table_cell().flex_1().min_w_0().child(input(
                     format!("Source variable {}", index + 1),
                     origin,
+                    "SOURCE",
                     |row| &mut row.1,
                 )))
                 .child(
@@ -619,87 +800,259 @@ fn mapping_rows(ui: &Ui, items: &[(String, String)], http: bool) -> impl IntoEle
     ));
     view()
         .gap_2()
-        .child(text(title))
+        .child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(text(title).text_size(px(12.5)).font_weight(FontWeight::MEDIUM))
+                .child(
+                    text(hint)
+                        .text_size(px(12.0))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
         .child(table().accessibility_label(title).child(header).child(body))
 }
 
 fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl IntoElement + use<> {
-    let mut body = view()
+    let breadcrumb_name = if form.name.trim().is_empty() {
+        "Unnamed server".to_owned()
+    } else {
+        form.name.clone()
+    };
+    let breadcrumb = ui::breadcrumb_subpage(
+        "Library",
+        "MCP",
+        "Back to MCP Library",
+        navigate(ui, Page::Library),
+        breadcrumb_name,
+    );
+
+    let header = view()
+        .flex_row()
+        .items_center()
         .gap_3()
-        .child(action("Back to MCP Library", navigate(ui, Page::Library)))
+        .child(ui::transport_tile(form.transport, 40.0, 20.0, true))
         .child(
             view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(ui::transport_icon(form.transport))
-                .child(text("Edit server").text_xl()),
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.0))
+                .child(ui::inline_header_input(
+                    "Name",
+                    form.name.clone(),
+                    "Server name",
+                    true,
+                    update_field(ui, |f, v| f.name = v),
+                    || (),
+                    || (),
+                ))
+                .child(ui::inline_header_input(
+                    "Description",
+                    form.description.clone(),
+                    "Add a description",
+                    false,
+                    update_field(ui, |f, v| f.description = v),
+                    || (),
+                    || (),
+                )),
         )
-        .child(server_field(ui, "Name", form.name.clone(), |f, v| {
-            f.name = v
-        }))
-        .child(server_field(
-            ui,
-            "Description",
-            form.description.clone(),
-            |f, v| f.description = v,
-        ));
+        .child(ui::transport_badge(form.transport, true));
+
+    let section_title = if form.transport == Transport::Http {
+        "CONNECTION"
+    } else {
+        "COMMAND"
+    };
+    let mut card = view()
+        .p_4()
+        .gap_3()
+        .rounded_lg()
+        .border_1()
+        .border_color(ui::WORKSPACE_BORDER)
+        .bg(ui::LIBRARY_SURFACE)
+        .child(
+            text(section_title)
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().muted_foreground),
+        );
+
     if form.transport == Transport::Http {
-        body = body
-            .child(server_field(
-                ui,
-                "Endpoint",
-                form.endpoint.clone(),
-                |f, v| f.endpoint = v,
-            ))
-            .child(server_field(
-                ui,
-                "Bearer token environment variable",
-                form.bearer.clone(),
-                |f, v| f.bearer = v,
-            ))
+        card = card
+            .child(
+                view()
+                    .gap(px(10.0))
+                    .child(ui::inline_row_field(
+                        "Endpoint",
+                        form.endpoint.clone(),
+                        "https://example.com/mcp",
+                        Some(Transport::Http),
+                        update_field(ui, |f, v| f.endpoint = v),
+                    ))
+                    .child(ui::inline_row_field(
+                        "Bearer Token",
+                        form.bearer.clone(),
+                        "Environment variable name",
+                        None,
+                        update_field(ui, |f, v| f.bearer = v),
+                    )),
+            )
             .child(mapping_rows(ui, &form.headers, true));
     } else {
-        body = body
-            .child(server_field(
-                ui,
-                "Command and arguments",
-                form.command_line.clone(),
-                |form, value| {
-                    form.command_line = value;
-                },
-            ))
+        card = card
             .child(
-                text("Quote arguments that contain spaces.")
-                    .text_sm()
-                    .text_color(|| theme().muted_foreground),
+                view()
+                    .gap_1()
+                    .child(
+                        text("Command and arguments")
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(ui::command_input(
+                        "Command and arguments",
+                        form.command_line.clone(),
+                        update_field(ui, |form, value| form.command_line = value),
+                    ))
+                    .child(
+                        text("Quote arguments that contain spaces.")
+                            .text_size(px(12.0))
+                            .text_color(|| theme().muted_foreground),
+                    ),
             )
             .child(mapping_rows(ui, &form.env, false));
     }
-    let cancel = ui.clone();
-    let save = ui.clone();
-    body.child(text("Keep secrets out of commands, arguments, and endpoints.").text_sm())
-        .child(
+
+    let mut content = view()
+        .px(px(28.0))
+        .pt_5()
+        .pb_5()
+        .gap(px(14.0))
+        .min_w_0();
+    if let Some(error) = &editor.error {
+        content = content.child(text(error.clone()).role(AccessibilityRole::Alert));
+    }
+    if editor.stale || editor.snapshot.is_none() {
+        let ui = ui.clone();
+        content = content.child(
             view()
-                .flex_row()
-                .justify_end()
-                .gap_2()
-                .child(action("Cancel", move || {
-                    cancel.edit(|w| w.registry.open(Page::Library))
-                }))
+                .items_start()
+                .child(action("Reload", move || ui.edit(|w| w.registry.reload()))),
+        );
+    }
+    content = content.child(breadcrumb).child(header);
+    if let Some(probe_state) = &editor.probe {
+        content = content.child(probe_banner(probe_state));
+    }
+    content = content.child(card);
+
+    let cancel = ui.clone();
+    let check_ui = ui.clone();
+    let save = ui.clone();
+    let checking = editor.probe.as_ref().is_some_and(|p| p.running);
+    let footer = view()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .px(px(28.0))
+        .py_3()
+        .border_t_1()
+        .border_color(ui::WORKSPACE_BORDER)
+        .bg(ui::LIBRARY_SURFACE)
+        .child(ui::warning_icon())
+        .child(
+            text("Keep secrets out of commands, arguments, and endpoints.")
+                .flex_1()
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            nsh_base::button()
+                .app_class(ui::PRESSABLE)
+                .h(px(34.0))
+                .px(px(14.0))
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .border_1()
+                .border_color(ui::WORKSPACE_BORDER)
+                .bg(ui::LIBRARY_SURFACE)
+                .on_press(move || cancel.edit(|w| w.registry.open(Page::Library)))
+                .child(text("Cancel").text_size(px(13.0)).font_weight(FontWeight::MEDIUM)),
+        )
+        .child(
+            nsh_base::button()
+                .app_class(ui::PRESSABLE)
+                .disabled(checking)
+                .h(px(34.0))
+                .px(px(14.0))
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .border_1()
+                .border_color(ui::WORKSPACE_BORDER)
+                .bg(ui::LIBRARY_SURFACE)
+                .text_color(ui::STDIO_FOREGROUND)
+                .on_press(move || {
+                    let parsed = {
+                        let workspace = check_ui.workspace.borrow();
+                        workspace.registry.draft.as_ref().map(|draft| {
+                            let name = if draft.name.trim().is_empty() {
+                                "Unnamed server".to_owned()
+                            } else {
+                                draft.name.trim().to_owned()
+                            };
+                            (name, draft.server())
+                        })
+                    };
+                    if let Some((name, result)) = parsed {
+                        match result {
+                            Ok(server) => start_probe(&check_ui, name, server),
+                            Err(err) => check_ui.edit(|w| {
+                                w.registry.probe_seq += 1;
+                                w.registry.probe = Some(ProbeState {
+                                    run_id: w.registry.probe_seq,
+                                    server_name: name,
+                                    running: false,
+                                    outcome: Some(probe::ProbeOutcome {
+                                        ok: false,
+                                        message: err,
+                                    }),
+                                });
+                            }),
+                        }
+                    }
+                })
                 .child(
-                    nsh_base::button()
-                        .app_class(ui::PRESSABLE)
-                        .disabled(editor.stale || editor.snapshot.is_none())
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .bg(ui::SAVE_SURFACE)
-                        .text_color(ui::SAVE_FOREGROUND)
-                        .on_press(move || save.edit(|w| w.registry.save_server()))
-                        .child(text("Save")),
+                    text(if checking { "Checking…" } else { "Check" })
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD),
                 ),
         )
+        .child(
+            nsh_base::button()
+                .app_class(ui::PRESSABLE)
+                .disabled(editor.stale || editor.snapshot.is_none())
+                .h(px(34.0))
+                .px(px(18.0))
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .bg(ui::SAVE_SURFACE)
+                .text_color(ui::SAVE_FOREGROUND)
+                .on_press(move || save.edit(|w| w.registry.save_server()))
+                .child(text("Save").text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD)),
+        );
+
+    view()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .child(scroll().flex_1().min_h_0().child(content))
+        .child(footer)
 }
 
 fn navigate(ui: &Ui, page: Page) -> impl Fn() + 'static {
@@ -707,8 +1060,195 @@ fn navigate(ui: &Ui, page: Page) -> impl Fn() + 'static {
     move || ui.edit(|w| w.request(Destination::Registry(page.clone())))
 }
 
+fn filter_chip(
+    label: String,
+    active: bool,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    nsh_base::button()
+        .app_class(ui::PRESSABLE)
+        .h_7()
+        .px_3()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(if active {
+            ui::CHIP_ACTIVE_SURFACE
+        } else {
+            ui::WORKSPACE_BORDER
+        })
+        .bg(if active {
+            ui::CHIP_ACTIVE_SURFACE
+        } else {
+            ui::LIBRARY_SURFACE
+        })
+        .text_color(move || {
+            if active {
+                ui::CHIP_ACTIVE_FOREGROUND
+            } else {
+                theme().muted_foreground
+            }
+        })
+        .on_press(on_press)
+        .child(
+            text(label)
+                .text_size(px(12.0))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                }),
+        )
+}
+
+fn server_card(
+    ui: &Ui,
+    id: &str,
+    server: &Server,
+    presets: Vec<&str>,
+    stale: bool,
+) -> impl IntoElement + use<> {
+    let name = label(server.name.as_deref(), "Unnamed server").to_owned();
+    let description = server
+        .description
+        .as_deref()
+        .unwrap_or("No description")
+        .to_owned();
+    let transport = server.connection.transport();
+    let summary = server_summary(server);
+    let meta = server_meta(server);
+    let edit_nav = navigate(ui, Page::Server(id.to_owned()));
+    let card_nav = navigate(ui, Page::Server(id.to_owned()));
+    let check_ui = ui.clone();
+    let check_name = name.clone();
+    let check_server = server.clone();
+    let delete_ui = ui.clone();
+    let delete_id = id.to_owned();
+
+    let mut footer = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0));
+    if presets.is_empty() {
+        footer = footer.child(
+            text("Not in any preset")
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
+        );
+    } else {
+        footer = footer.child(
+            text("In presets")
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
+        );
+        for preset_name in presets {
+            footer = footer.child(
+                view()
+                    .px_2()
+                    .py(px(2.0))
+                    .rounded_md()
+                    .bg(ui::PRESET_SURFACE)
+                    .child(
+                        text(preset_name.to_owned())
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui::STDIO_FOREGROUND),
+                    ),
+            );
+        }
+    }
+    footer = footer.child(view().flex_1());
+    if let Some(meta) = meta {
+        footer = footer.child(
+            text(meta)
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
+        );
+    }
+
+    let top_row = view()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .child(
+            nsh_base::button()
+                .app_class(ui::PRESSABLE)
+                .flex_1()
+                .min_w_0()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .rounded_md()
+                .on_press(card_nav)
+                .child(ui::transport_tile(transport, 36.0, 18.0, true))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .child(
+                            text(name.clone())
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate(),
+                        )
+                        .child(
+                            text(description)
+                                .text_size(px(12.0))
+                                .text_color(|| theme().muted_foreground)
+                                .truncate(),
+                        ),
+                )
+                .child(ui::transport_badge(transport, true)),
+        )
+        .child(ui::server_actions(
+            &name,
+            stale,
+            edit_nav,
+            move || start_probe(&check_ui, check_name.clone(), check_server.clone()),
+            move || {
+                delete_ui.edit(|w| w.confirm_registry_delete(Delete::Server(delete_id.clone())));
+            },
+        ));
+
+    view()
+        .key(id.to_owned())
+        .flex_1()
+        .min_w_0()
+        .p(px(14.0))
+        .gap(px(10.0))
+        .rounded_lg()
+        .border_1()
+        .border_color(ui::WORKSPACE_BORDER)
+        .bg(ui::LIBRARY_SURFACE)
+        .child(top_row)
+        .child(
+            view()
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded_md()
+                .bg(ui::WORKSPACE_SURFACE)
+                .child(
+                    text(summary)
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground)
+                        .truncate(),
+                ),
+        )
+        .child(footer)
+}
+
 pub(super) fn page(ui: &Ui, editor: &Editor) -> impl IntoElement + use<> {
-    let mut body = view().p_5().gap_3().min_w_0();
+    if let (Page::Server(_), Some(form)) = (&editor.page, &editor.draft) {
+        return server_page(ui, editor, form).into_element();
+    }
+    let mut body = view()
+        .px(px(28.0))
+        .py_5()
+        .gap(px(14.0))
+        .min_w_0();
     if let Some(error) = &editor.error {
         body = body.child(text(error.clone()).role(AccessibilityRole::Alert));
     }
@@ -722,131 +1262,387 @@ pub(super) fn page(ui: &Ui, editor: &Editor) -> impl IntoElement + use<> {
     }
     if let (Page::Preset(id), Some(form)) = (&editor.page, &editor.preset_draft) {
         body = body.child(preset_page(ui, editor, id, form));
-    } else if let (Page::Server(_), Some(form)) = (&editor.page, &editor.draft) {
-        body = body.child(server_page(ui, editor, form));
-    } else {
-        body = body.child(text("MCP Library").text_xl());
-        if let Some(registry) = editor.registry() {
-            let mut add = view().flex_row().flex_wrap().gap_2();
-            for (transport, label) in [
-                (Transport::Stdio, "Add stdio server"),
-                (Transport::Http, "Add HTTP server"),
-            ] {
-                let ui = ui.clone();
-                add = add.child(action(label, move || {
-                    ui.edit(|w| w.registry.add_server(transport))
-                }));
-            }
-            body = body.child(add);
-            if registry.servers.is_empty() {
-                body = body.child(text("No MCP servers yet"));
-            }
-            let mut servers: Vec<_> = registry.servers.iter().collect();
-            servers.sort_by_key(|(_, server)| server.name.as_deref());
-            for (id, server) in servers {
-                let name = label(server.name.as_deref(), "Unnamed server");
-                let delete = ui.clone();
-                let server_id = id.clone();
-                body = body.child(
-                    view()
-                        .key(id.clone())
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            nsh_base::button()
-                                .app_class(ui::PRESSABLE)
-                                .flex_1()
-                                .min_w_0()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .on_press(navigate(ui, Page::Server(id.clone())))
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(ui::transport_icon(server.connection.transport()))
-                                        .child(text(name.to_owned()).truncate()),
-                                ),
-                        )
-                        .child(ui::server_actions(name, editor.stale, move || {
-                            delete.edit(|w| {
-                                w.confirm_registry_delete(Delete::Server(server_id.clone()))
-                            });
-                        })),
+    } else if let Some(registry) = editor.registry() {
+        body = body.child(ui::breadcrumb("Library", "MCP"));
+        let total = registry.servers.len();
+        let preset_count = registry.presets.len();
+        let server_noun = if total == 1 { "server" } else { "servers" };
+        let preset_noun = if preset_count == 1 {
+            "preset"
+        } else {
+            "presets"
+        };
+        let add_http_ui = ui.clone();
+        let add_stdio_ui = ui.clone();
+        let header = view()
+            .flex_row()
+            .items_start()
+            .gap_3()
+            .child(
+                view()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        text("MCP Library")
+                            .text_size(px(24.0))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        text(format!(
+                            "{total} {server_noun} · {preset_count} {preset_noun} · shared by every project on this machine"
+                        ))
+                        .text_size(px(13.0))
+                        .text_color(|| theme().muted_foreground),
+                    ),
+            )
+            .child(
+                nsh_base::button()
+                    .app_class(ui::PRESSABLE)
+                    .h(px(34.0))
+                    .px(px(14.0))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(ui::WORKSPACE_BORDER)
+                    .bg(ui::LIBRARY_SURFACE)
+                    .on_press(move || add_http_ui.edit(|w| w.registry.add_server(Transport::Http)))
+                    .child(ui::transport_svg(Transport::Http, 14.0))
+                    .child(
+                        text("Add HTTP server")
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM),
+                    ),
+            )
+            .child(
+                nsh_base::button()
+                    .app_class(ui::PRESSABLE)
+                    .h(px(34.0))
+                    .px(px(14.0))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .rounded_md()
+                    .bg(ui::SAVE_SURFACE)
+                    .text_color(ui::SAVE_FOREGROUND)
+                    .on_press(move || {
+                        add_stdio_ui.edit(|w| w.registry.add_server(Transport::Stdio))
+                    })
+                    .child(ui::transport_svg(Transport::Stdio, 14.0))
+                    .child(
+                        text("Add stdio server")
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
+            );
+        body = body.child(header);
+        if let Some(probe_state) = &editor.probe {
+            body = body.child(probe_banner(probe_state));
+        }
+
+        let stdio_count = registry
+            .servers
+            .values()
+            .filter(|s| s.connection.transport() == Transport::Stdio)
+            .count();
+        let http_count = total - stdio_count;
+        let filter = ui.registry_filter;
+        let search_box = view()
+            .flex_1()
+            .max_w(px(280.0))
+            .h(px(34.0))
+            .px(px(10.0))
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .rounded_md()
+            .border_1()
+            .border_color(ui::WORKSPACE_BORDER)
+            .bg(ui::LIBRARY_SURFACE)
+            .child(ui::search_icon())
+            .child(
+                nsh_base::input()
+                    .flex_1()
+                    .min_w_0()
+                    .label("Search servers")
+                    .placeholder("Search servers")
+                    .bg(AdaptiveColor::TRANSPARENT)
+                    .text_size(px(13.0))
+                    .value(move || filter.get().query)
+                    .on_change(move |q: &str| {
+                        filter.update(|f| f.query = q.to_owned());
+                    }),
+            );
+
+        let chips = dynamic(move || {
+            let current = filter.get().transport;
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(filter_chip(
+                    format!("All · {total}"),
+                    current.is_none(),
+                    move || filter.update(|f| f.transport = None),
+                ))
+                .child(filter_chip(
+                    format!("Stdio · {stdio_count}"),
+                    current == Some(Transport::Stdio),
+                    move || filter.update(|f| f.transport = Some(Transport::Stdio)),
+                ))
+                .child(filter_chip(
+                    format!("HTTP · {http_count}"),
+                    current == Some(Transport::Http),
+                    move || filter.update(|f| f.transport = Some(Transport::Http)),
+                ))
+        });
+
+        body = body.child(
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(search_box)
+                .child(chips),
+        );
+
+        let mut servers: Vec<(String, Server, Vec<String>)> = registry
+            .servers
+            .iter()
+            .map(|(id, server)| {
+                let presets = preset_names_for(registry, id)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                (id.clone(), server.clone(), presets)
+            })
+            .collect();
+        servers.sort_by(|a, b| a.1.name.as_deref().cmp(&b.1.name.as_deref()));
+
+        let stale = editor.stale;
+        let card_ui = ui.clone();
+        body = body.child(dynamic(move || {
+            let current = filter.get();
+            let query = current.query.trim().to_lowercase();
+            let matching: Vec<_> = servers
+                .iter()
+                .filter(|(_, server, _)| {
+                    current
+                        .transport
+                        .is_none_or(|t| server.connection.transport() == t)
+                        && (query.is_empty()
+                            || label(server.name.as_deref(), "Unnamed server")
+                                .to_lowercase()
+                                .contains(&query)
+                            || server
+                                .description
+                                .as_deref()
+                                .is_some_and(|d| d.to_lowercase().contains(&query))
+                            || server_summary(server).to_lowercase().contains(&query))
+                })
+                .collect();
+            let mut grid = view().gap_3();
+            if servers.is_empty() {
+                return grid.child(
+                    text("No MCP servers yet")
+                        .text_sm()
+                        .text_color(|| theme().muted_foreground),
                 );
             }
-        }
+            if matching.is_empty() {
+                return grid.child(
+                    text("No matching MCP servers.")
+                        .text_sm()
+                        .text_color(|| theme().muted_foreground),
+                );
+            }
+            for pair in matching.chunks(2) {
+                let mut row = view().flex_row().gap_3();
+                for (id, server, presets) in pair {
+                    let preset_refs: Vec<&str> = presets.iter().map(String::as_str).collect();
+                    row = row.child(server_card(&card_ui, id, server, preset_refs, stale));
+                }
+                if pair.len() == 1 {
+                    row = row.child(view().flex_1().min_w_0());
+                }
+                grid = grid.child(row);
+            }
+            grid
+        }));
+    } else {
+        body = body.child(ui::breadcrumb("Library", "MCP")).child(
+            text("MCP Library")
+                .text_size(px(24.0))
+                .font_weight(FontWeight::SEMIBOLD),
+        );
     }
-    scroll().flex_1().child(body)
+    scroll().flex_1().child(body).into_element()
 }
 
 fn preset_page(ui: &Ui, editor: &Editor, id: &str, form: &PresetForm) -> impl IntoElement + use<> {
     let editable = !editor.stale && editor.snapshot.is_some();
     let name_ui = ui.clone();
     let description_ui = ui.clone();
-    let mut page = view()
+    let header = view()
+        .flex_row()
+        .items_center()
         .gap_3()
-        .child(text("Preset details").text_xl())
-        .child(ui::editor_field(
-            "Name",
-            form.name.clone(),
-            move |value| {
-                name_ui.edit_registry_text(|editor| {
-                    if let Some(form) = &mut editor.preset_draft {
-                        form.name = value.to_owned();
-                    }
-                });
-            },
-            blur_fields(ui),
-            commit_preset_fields(ui),
-        ))
-        .child(ui::editor_field(
-            "Description",
-            form.description.clone(),
-            move |value| {
-                description_ui.edit_registry_text(|editor| {
-                    if let Some(form) = &mut editor.preset_draft {
-                        form.description = value.to_owned();
-                    }
-                });
-            },
-            blur_fields(ui),
-            commit_preset_fields(ui),
-        ));
-    page = page.child(
-        view()
-            .flex_row()
-            .justify_between()
-            .child(text("Members").font_weight(FontWeight::SEMIBOLD))
-            .child(text("Enabled").text_sm()),
-    );
+        .child(ui::preset_header_tile())
+        .child(
+            view()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.0))
+                .child(ui::inline_header_input(
+                    "Name",
+                    form.name.clone(),
+                    "Preset name",
+                    true,
+                    move |value| {
+                        name_ui.edit_registry_text(|editor| {
+                            if let Some(form) = &mut editor.preset_draft {
+                                form.name = value.to_owned();
+                            }
+                        });
+                    },
+                    blur_fields(ui),
+                    commit_preset_fields(ui),
+                ))
+                .child(ui::inline_header_input(
+                    "Description",
+                    form.description.clone(),
+                    "Add a description",
+                    false,
+                    move |value| {
+                        description_ui.edit_registry_text(|editor| {
+                            if let Some(form) = &mut editor.preset_draft {
+                                form.description = value.to_owned();
+                            }
+                        });
+                    },
+                    blur_fields(ui),
+                    commit_preset_fields(ui),
+                )),
+        );
+
+    let (enabled_count, total_count) = editor
+        .registry()
+        .and_then(|registry| {
+            let preset = registry.presets.get(id)?;
+            let enabled = registry
+                .servers
+                .keys()
+                .filter(|server_id| preset.members.contains(*server_id))
+                .count();
+            Some((enabled, registry.servers.len()))
+        })
+        .unwrap_or((0, 0));
+
+    let mut members_card = view()
+        .rounded_lg()
+        .border_1()
+        .border_color(ui::WORKSPACE_BORDER)
+        .bg(ui::LIBRARY_SURFACE)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .px_4()
+                .py(px(14.0))
+                .border_b_1()
+                .border_color(ui::CARD_DIVIDER)
+                .child(
+                    text("Members")
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(
+                    view()
+                        .px_2()
+                        .py(px(2.0))
+                        .rounded_full()
+                        .bg(ui::STDIO_SURFACE)
+                        .child(
+                            text(format!("{enabled_count} of {total_count} enabled"))
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ui::STDIO_FOREGROUND),
+                        ),
+                )
+                .child(view().flex_1())
+                .child(
+                    text("Enabled")
+                        .text_size(px(12.0))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        );
+
     if let Some(registry) = editor.registry()
         && let Some(preset) = registry.presets.get(id)
     {
         if registry.servers.is_empty() {
-            page = page.child(text(
-                "Add a server in MCP Library to include it in this preset.",
-            ));
+            members_card = members_card.child(
+                view().p_4().child(
+                    text("Add a server in MCP Library to include it in this preset.")
+                        .text_sm()
+                        .text_color(|| theme().muted_foreground),
+                ),
+            );
         }
         let mut servers: Vec<_> = registry.servers.iter().collect();
         servers.sort_by_key(|(_, server)| server.name.as_deref());
-        for (server_id, server) in servers {
+        let len = servers.len();
+        for (idx, (server_id, server)) in servers.into_iter().enumerate() {
             let name = label(server.name.as_deref(), "Unnamed server");
             let enabled = preset.members.contains(server_id);
+            let transport = server.connection.transport();
             let event_ui = ui.clone();
             let preset_id = id.to_owned();
             let item_id = server_id.clone();
-            let row = view()
+            let mut row = view()
                 .flex_row()
                 .items_center()
                 .gap_3()
-                .px_2()
-                .child(ui::transport_icon(server.connection.transport()))
-                .child(text(name.to_owned()).flex_1());
-            page = page.child(if editable {
+                .px_4()
+                .py_3()
+                .bg(if enabled {
+                    ui::ROW_ENABLED_SURFACE
+                } else {
+                    ui::LIBRARY_SURFACE
+                })
+                .when(idx + 1 < len, |r| {
+                    r.border_b_1().border_color(ui::CARD_DIVIDER)
+                })
+                .child(ui::transport_tile(transport, 32.0, 16.0, enabled))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .child(
+                            text(name.to_owned())
+                                .text_size(px(13.5))
+                                .font_weight(if enabled {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .when(!enabled, |t| t.text_color(|| theme().muted_foreground))
+                                .truncate(),
+                        )
+                        .child(
+                            text(server_summary(server))
+                                .text_size(px(11.5))
+                                .text_color(|| theme().muted_foreground)
+                                .truncate(),
+                        ),
+                )
+                .child(ui::transport_badge(transport, enabled));
+            row = if editable {
                 row.child(ui::enable_switch(
                     "preset-member",
                     format!("Enable {name}"),
@@ -856,20 +1652,36 @@ fn preset_page(ui: &Ui, editor: &Editor, id: &str, form: &PresetForm) -> impl In
                     },
                 ))
             } else {
-                row.child(text(if enabled { "Enabled" } else { "Disabled" }))
-            });
+                row.child(text(if enabled { "Enabled" } else { "Disabled" }).text_sm())
+            };
+            members_card = members_card.child(row);
             if let Some((key, message)) = &editor.member_error
                 && key == server_id
             {
-                page = page.child(text(message.clone()).role(AccessibilityRole::Alert));
+                members_card = members_card.child(
+                    view()
+                        .px_4()
+                        .py_2()
+                        .child(text(message.clone()).role(AccessibilityRole::Alert)),
+                );
             }
         }
     }
-    page
+
+    let breadcrumb_name = if form.name.trim().is_empty() {
+        "Unnamed preset".to_owned()
+    } else {
+        form.name.clone()
+    };
+    view()
+        .gap(px(14.0))
+        .child(ui::breadcrumb("Presets", breadcrumb_name))
+        .child(header)
+        .child(members_card)
 }
 
 pub(super) fn preset_list(ui: &Ui, editor: &Editor, visible: bool) -> impl IntoElement + use<> {
-    let mut list = view().gap_1();
+    let mut list = view().gap(px(2.));
     if let Some(registry) = editor.registry() {
         let mut presets: Vec<_> = registry.presets.iter().collect();
         presets.sort_by_key(|(_, preset)| preset.name.as_deref());
@@ -883,25 +1695,48 @@ pub(super) fn preset_list(ui: &Ui, editor: &Editor, visible: bool) -> impl IntoE
                     .group()
                     .flex_row()
                     .items_center()
+                    .h_8()
+                    .pr_1()
                     .rounded_md()
                     .bg(if selected {
                         ui::SELECTED_PROJECT
                     } else {
                         ui::SIDEBAR_SURFACE
                     })
+                    .hover(move |style| {
+                        style.bg(if selected {
+                            ui::SELECTED_PROJECT
+                        } else {
+                            ui::SIDEBAR_HOVER
+                        })
+                    })
                     .child(
                         nsh_base::button()
                             .app_class(ui::SIDEBAR_PRESSABLE)
-                            .hover(|style| style.bg(ui::SIDEBAR_HOVER))
                             .flex_1()
                             .min_w_0()
-                            .items_start()
-                            .px_2()
-                            .py_1()
+                            .h_8()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .pl(px(6.))
+                            .pr_1()
                             .rounded_md()
+                            .text_color(ui::SIDEBAR_FOREGROUND)
                             .selected(selected)
                             .on_press(navigate(ui, Page::Preset(id.clone())))
-                            .child(text(name.to_owned())),
+                            .child(ui::sidebar_indicator(selected))
+                            .child(
+                                text(name.to_owned())
+                                    .flex_1()
+                                    .truncate()
+                                    .text_size(px(13.5))
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    }),
+                            ),
                     )
                     .child(ui::preset_trash(name.to_owned(), move || {
                         remove.edit(|w| {

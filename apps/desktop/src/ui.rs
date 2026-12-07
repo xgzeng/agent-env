@@ -33,16 +33,35 @@ pub(super) const SAVE_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0x394ab5, 0xab
 pub(super) const SAVE_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x151d43);
 pub(super) const PENDING_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x364797, 0xb7c7ff);
 
-const WARNING_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x8a4b0f, 0xf8c66d);
+pub(super) const STDIO_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xe9ecfb, 0x252f52);
+pub(super) const STDIO_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x394ab5, 0xabbaff);
+pub(super) const HTTP_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xe3f3f6, 0x18343d);
+pub(super) const HTTP_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x0e6f80, 0x76d6e6);
+pub(super) const PRESET_BADGE_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xf0e8ff, 0x31234a);
+pub(super) const PRESET_BADGE_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x5e3c8b, 0xd8bbff);
+pub(super) const TERMINAL_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0x0f1626, 0x0b101c);
+pub(super) const TERMINAL_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0xe4e9f6, 0xe4e9f6);
+pub(super) const TERMINAL_PROMPT: AdaptiveColor = AdaptiveColor::rgb(0x7f93ff, 0x8ea2ff);
+pub(super) const ROW_ENABLED_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xfafbff, 0x1d2538);
+pub(super) const CARD_DIVIDER: AdaptiveColor = AdaptiveColor::rgb(0xeef0f6, 0x263147);
+pub(super) const CHIP_ACTIVE_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0x1e2941, 0xabbaff);
+pub(super) const CHIP_ACTIVE_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x151d43);
+pub(super) const MUTED_TILE_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xeef0f6, 0x242e42);
+pub(super) const MUTED_TILE_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x7a8497, 0x8a95ab);
+pub(super) const SKILL_BADGE_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xe3f6ee, 0x16382f);
+pub(super) const WARNING_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xfffbeb, 0x2b2316);
+pub(super) const WARNING_BORDER: AdaptiveColor = AdaptiveColor::rgb(0xfde68a, 0x59421d);
+pub(super) const WARNING_BADGE_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xfef3c7, 0x3d2e14);
+pub(super) const PRESET_DISABLED_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xf4f5f9, 0x1f2738);
+pub(super) const SUCCESS_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xe3f6ee, 0x16382f);
+pub(super) const SUCCESS_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x11614e, 0x8ee7cb);
+pub(super) const ERROR_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xfdecea, 0x3b1c1c);
+pub(super) const ERROR_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0xb42318, 0xfca5a5);
+
+pub(super) const WARNING_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x8a4b0f, 0xf8c66d);
 
 const SKILL_ENABLED: AdaptiveColor = AdaptiveColor::rgb(0x11614e, 0x8ee7cb);
-const SKILL_DISABLED: AdaptiveColor = AdaptiveColor::rgb(0x536962, 0x91aaa2);
-const SKILL_PRESET_ENABLED: AdaptiveColor = AdaptiveColor::rgb(0x325228, 0xa9df98);
-const SKILL_PRESET_DISABLED: AdaptiveColor = AdaptiveColor::rgb(0x586b52, 0x9daea0);
 const MCP_SERVER_ENABLED: AdaptiveColor = AdaptiveColor::rgb(0x235491, 0xadcaff);
-const MCP_SERVER_DISABLED: AdaptiveColor = AdaptiveColor::rgb(0x54657e, 0x979fb6);
-const MCP_PRESET_ENABLED: AdaptiveColor = AdaptiveColor::rgb(0x5e3c8b, 0xd8bbff);
-const MCP_PRESET_DISABLED: AdaptiveColor = AdaptiveColor::rgb(0x685d78, 0xada0bf);
 
 const TRASH_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
     fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -59,11 +78,14 @@ pub(super) fn library_warning(id: &str, status: String) -> impl IntoElement + us
         .test_id(id)
         .role(AccessibilityRole::Image)
         .label(status.clone())
-        .w_6()
-        .h_6()
-        .flex_shrink_0()
+        .flex_row()
         .items_center()
-        .justify_center()
+        .gap_1()
+        .px_2()
+        .py(px(2.0))
+        .rounded_full()
+        .bg(WARNING_BADGE_SURFACE)
+        .flex_shrink_0()
         .text_color(WARNING_FOREGROUND)
         .tooltip(
             tooltip()
@@ -73,9 +95,90 @@ pub(super) fn library_warning(id: &str, status: String) -> impl IntoElement + us
                 .border_color(WORKSPACE_BORDER)
                 .px_2()
                 .py_1()
-                .child(text(status).text_sm()),
+                .child(text(status.clone()).text_sm()),
         )
-        .child(svg(ImageSrc::svg_markup(WARNING_ICON)).w_4().h_4())
+        .child(svg(ImageSrc::svg_markup(WARNING_ICON)).w_3().h_3())
+        .child(
+            text(status)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+}
+
+pub(super) fn info_hint(tip: &'static str) -> impl IntoElement {
+    view()
+        .w(px(15.0))
+        .h(px(15.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(WORKSPACE_BORDER)
+        .text_color(|| theme().muted_foreground)
+        .role(AccessibilityRole::Image)
+        .label(tip)
+        .tooltip(
+            tooltip()
+                .rounded_md()
+                .bg(LIBRARY_SURFACE)
+                .border_1()
+                .border_color(WORKSPACE_BORDER)
+                .px_2()
+                .py_1()
+                .child(text(tip).text_sm()),
+        )
+        .child(
+            text("?")
+                .text_size(px(10.0))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+}
+
+pub(super) fn sidebar_indicator(active: bool) -> impl IntoElement {
+    view()
+        .w(px(3.0))
+        .h_4()
+        .flex_shrink_0()
+        .rounded_sm()
+        .bg(if active {
+            SIDEBAR_INDICATOR
+        } else {
+            AdaptiveColor::TRANSPARENT
+        })
+}
+
+pub(super) fn sidebar_section_title(title: &str) -> impl IntoElement {
+    text(title.to_uppercase())
+        .text_size(px(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(SIDEBAR_SECONDARY)
+}
+
+pub(super) fn sidebar_add_button(
+    label: &'static str,
+    reference: Option<ElementRef>,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let mut btn = button()
+        .app_class(SIDEBAR_PRESSABLE)
+        .hover(|style| style.bg(SELECTED_PROJECT))
+        .accessibility_label(label)
+        .w_6()
+        .h_6()
+        .flex_shrink_0()
+        .justify_center()
+        .items_center()
+        .rounded_sm()
+        .bg(SIDEBAR_HOVER)
+        .text_color(SIDEBAR_FOREGROUND)
+        .on_press(on_press)
+        .tooltip(tooltip().child(text(label)))
+        .child(svg(ImageSrc::svg_markup(PLUS_ICON)).w(px(14.0)).h(px(14.0)));
+    if let Some(reference) = reference {
+        btn = btn.element_ref(&reference);
+    }
+    btn
 }
 
 pub(super) fn remove_project_button(
@@ -86,6 +189,7 @@ pub(super) fn remove_project_button(
         .flex_shrink_0()
         .opacity(0.0)
         .group_hover(|s| s.opacity(1.0))
+        .group_focus_within(|s| s.opacity(1.0))
         .child(
             button()
                 .focusable(false)
@@ -102,7 +206,7 @@ pub(super) fn remove_project_button(
                 })
                 .active(|s| s.opacity(0.75))
                 .on_press(on_press)
-                .child(svg(ImageSrc::svg_markup(TRASH_ICON)).w_4().h_4()),
+                .child(svg(ImageSrc::svg_markup(TRASH_ICON)).w(px(14.0)).h(px(14.0))),
         )
 }
 
@@ -123,39 +227,57 @@ pub(super) fn project_mark() -> impl IntoElement {
         )
 }
 
-pub(super) fn library_item_name(name: String, kind: Kind, enabled: bool) -> impl IntoElement {
-    let color = library_item_color(kind, enabled);
-    view()
-        .self_start()
-        .max_w(percentage(1.0))
-        .px_1()
-        .rounded_sm()
-        .when(enabled, |name| name.bg(color.opacity(0.12)))
-        .child(
-            text(name)
-                .truncate()
-                .text_color(color)
-                .font_weight(if enabled {
-                    FontWeight::BOLD
-                } else if kind.member_kind().is_some() {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                }),
-        )
+pub(super) fn library_item_title(name: String, is_preset: bool, enabled: bool) -> impl IntoElement {
+    text(name)
+        .truncate()
+        .text_size(if is_preset { px(13.5) } else { px(13.0) })
+        .font_weight(if enabled {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .when(!enabled, |t| t.text_color(|| theme().muted_foreground))
 }
 
-fn library_item_color(kind: Kind, enabled: bool) -> AdaptiveColor {
-    match (kind, enabled) {
-        (Kind::Skill, true) => SKILL_ENABLED,
-        (Kind::Skill, false) => SKILL_DISABLED,
-        (Kind::SkillPreset, true) => SKILL_PRESET_ENABLED,
-        (Kind::SkillPreset, false) => SKILL_PRESET_DISABLED,
-        (Kind::McpServer, true) => MCP_SERVER_ENABLED,
-        (Kind::McpServer, false) => MCP_SERVER_DISABLED,
-        (Kind::McpPreset, true) => MCP_PRESET_ENABLED,
-        (Kind::McpPreset, false) => MCP_PRESET_DISABLED,
-    }
+pub(super) fn library_kind_badge(kind: Kind, enabled: bool) -> impl IntoElement {
+    let (short, full, bg, fg) = match (kind, enabled) {
+        (Kind::SkillPreset | Kind::McpPreset, true) => {
+            ("P", "Preset", PRESET_BADGE_SURFACE, PRESET_BADGE_FOREGROUND)
+        }
+        (Kind::Skill, true) => ("S", "Skill", SKILL_BADGE_SURFACE, SKILL_ENABLED),
+        (Kind::McpServer, true) => ("M", "MCP server", STDIO_SURFACE, MCP_SERVER_ENABLED),
+        (Kind::SkillPreset | Kind::McpPreset, false) => {
+            ("P", "Preset", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND)
+        }
+        (Kind::Skill, false) => ("S", "Skill", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+        (Kind::McpServer, false) => ("M", "MCP server", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+    };
+    view()
+        .w(px(22.0))
+        .h(px(22.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .bg(bg)
+        .role(AccessibilityRole::Image)
+        .label(full)
+        .tooltip(
+            tooltip()
+                .rounded_md()
+                .bg(LIBRARY_SURFACE)
+                .border_1()
+                .border_color(WORKSPACE_BORDER)
+                .px_2()
+                .py_1()
+                .child(text(full).text_sm()),
+        )
+        .child(
+            text(short)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(fg),
+        )
 }
 
 pub(super) fn library_disclosure(expanded: bool) -> impl IntoElement {
@@ -195,8 +317,8 @@ pub(super) fn agent_toggle<F: Fn(&bool) + 'static>(
         .checked(enabled)
         .on_change(on_change)
         .app_class(PRESSABLE)
-        .w_10()
-        .h_10()
+        .w_9()
+        .h_9()
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -237,15 +359,18 @@ fn agent_mark(agent: &AgentInfo, enabled: bool) -> impl IntoElement + use<> {
         }
     };
     let tile = view()
-        .w_8()
-        .h_8()
+        .w(px(30.0))
+        .h(px(30.0))
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded_sm()
-        .when(!enabled, |tile| tile.grayscale(1.0).opacity(0.65));
+        .rounded_md()
+        .border_1()
+        .border_color(CARD_DIVIDER)
+        .when(!enabled, |tile| tile.grayscale(1.0).opacity(0.6));
     if let Some(logo) = logo {
-        tile.bg(VENDOR_ICON_SURFACE).child(image(logo).w_6().h_6())
+        tile.bg(VENDOR_ICON_SURFACE)
+            .child(image(logo).w_5().h_5())
     } else {
         let initial: String = agent
             .display_name
@@ -256,7 +381,7 @@ fn agent_mark(agent: &AgentInfo, enabled: bool) -> impl IntoElement + use<> {
             .collect();
         tile.bg(PRESET_SURFACE).child(
             text(initial)
-                .text_base()
+                .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(PENDING_FOREGROUND),
         )
@@ -320,32 +445,86 @@ pub(super) fn enable_switch<F: Fn(&bool) + 'static>(
         .thumb_class("size-4 rounded-full bg-background transition-transform checked:translate-x-4")
 }
 
-pub(super) fn editor_field(
-    label: impl Into<String>,
+pub(super) fn inline_row_field(
+    label: &'static str,
     value: String,
+    placeholder: &'static str,
+    leading_icon: Option<Transport>,
     change: impl Fn(&str) + 'static,
-    blur: impl Fn() + 'static,
-    commit: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let label = label.into();
-    view()
+    let live_value = signal(value);
+    let input = nsh_base::input()
+        .label(label)
+        .placeholder(placeholder)
+        .value(move || live_value.get())
+        .on_change(move |value: &str| {
+            live_value.set(value.to_owned());
+            change(value);
+        })
         .flex_1()
         .min_w_0()
-        .gap_1()
-        .child(text(label.clone()).text_sm())
-        .child(editor_input(label, value, change, blur, commit))
+        .text_size(px(12.5));
+
+    let control = if let Some(transport) = leading_icon {
+        view()
+            .flex_1()
+            .min_w_0()
+            .h_9()
+            .px_3()
+            .gap_2()
+            .flex_row()
+            .items_center()
+            .rounded_md()
+            .border_1()
+            .border_color(WORKSPACE_BORDER)
+            .bg(LIBRARY_SURFACE)
+            .child(
+                view()
+                    .flex_shrink_0()
+                    .text_color(HTTP_FOREGROUND)
+                    .child(transport_svg(transport, 14.0)),
+            )
+            .child(input.bg(AdaptiveColor::TRANSPARENT))
+            .into_element()
+    } else {
+        input
+            .h_9()
+            .px_3()
+            .rounded_md()
+            .bg(LIBRARY_SURFACE)
+            .border_1()
+            .border_color(WORKSPACE_BORDER)
+            .focus(|style| style.border_color(SAVE_SURFACE))
+            .into_element()
+    };
+
+    view()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .child(
+            text(label)
+                .w(px(104.0))
+                .flex_shrink_0()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM),
+        )
+        .child(control)
 }
 
-pub(super) fn editor_input(
-    label: String,
+pub(super) fn inline_header_input(
+    label: impl Into<String>,
     value: String,
+    placeholder: &'static str,
+    title: bool,
     change: impl Fn(&str) + 'static,
     blur: impl Fn() + 'static,
     commit: impl Fn() + 'static,
 ) -> impl IntoElement {
     let live_value = signal(value);
-    nsh_base::input()
-        .label(label)
+    let mut field = nsh_base::input()
+        .label(label.into())
+        .placeholder(placeholder)
         .value(move || live_value.get())
         .on_change(move |value: &str| {
             live_value.set(value.to_owned());
@@ -354,12 +533,97 @@ pub(super) fn editor_input(
         .on_blur(blur)
         .submit_behavior(SubmitBehavior::Submit)
         .on_submit(move |_: &str| commit())
-        .h_9()
-        .px_3()
+        .px_2()
         .rounded_md()
         .border_1()
-        .border_color(|| theme().input)
-        .focus(|style| style.border_color(|| theme().ring))
+        .border_color(AdaptiveColor::TRANSPARENT)
+        .bg(AdaptiveColor::TRANSPARENT)
+        .hover(|style| style.border_color(WORKSPACE_BORDER))
+        .focus(|style| style.border_color(SAVE_SURFACE).bg(LIBRARY_SURFACE));
+    if title {
+        field = field
+            .h(px(34.0))
+            .text_size(px(22.0))
+            .font_weight(FontWeight::SEMIBOLD);
+    } else {
+        field = field
+            .h(px(26.0))
+            .text_size(px(13.0))
+            .text_color(|| theme().muted_foreground);
+    }
+    field
+}
+
+pub(super) fn command_input(
+    label: impl Into<String>,
+    value: String,
+    change: impl Fn(&str) + 'static,
+) -> impl IntoElement {
+    let live_value = signal(value);
+    view()
+        .h(px(38.0))
+        .px_3()
+        .gap_2()
+        .flex_row()
+        .items_center()
+        .rounded_md()
+        .border_1()
+        .border_color(WORKSPACE_BORDER)
+        .bg(TERMINAL_SURFACE)
+        .child(
+            text("$")
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(TERMINAL_PROMPT),
+        )
+        .child(
+            nsh_base::input()
+                .label(label.into())
+                .flex_1()
+                .min_w_0()
+                .value(move || live_value.get())
+                .on_change(move |value: &str| {
+                    live_value.set(value.to_owned());
+                    change(value);
+                })
+                .bg(AdaptiveColor::TRANSPARENT)
+                .text_color(TERMINAL_FOREGROUND)
+                .text_size(px(12.5)),
+        )
+}
+
+pub(super) fn mapping_input(
+    label: String,
+    value: String,
+    placeholder: &'static str,
+    is_new_row: bool,
+    change: impl Fn(&str) + 'static,
+) -> impl IntoElement {
+    let live_value = signal(value);
+    nsh_base::input()
+        .label(label)
+        .placeholder(placeholder)
+        .value(move || live_value.get())
+        .on_change(move |value: &str| {
+            live_value.set(value.to_owned());
+            change(value);
+        })
+        .h(px(34.0))
+        .px(px(10.0))
+        .rounded_md()
+        .border_1()
+        .border_color(if is_new_row {
+            WORKSPACE_BORDER
+        } else {
+            WORKSPACE_BORDER
+        })
+        .bg(if is_new_row {
+            ROW_ENABLED_SURFACE
+        } else {
+            LIBRARY_SURFACE
+        })
+        .text_size(px(12.5))
+        .focus(|style| style.border_color(SAVE_SURFACE).bg(LIBRARY_SURFACE))
 }
 
 const SERVER_ACTIONS_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
@@ -369,6 +633,8 @@ const SERVER_ACTIONS_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" vie
 pub(super) fn server_actions(
     name: &str,
     disabled: bool,
+    edit: impl Fn() + 'static,
+    check: impl Fn() + 'static,
     delete: impl Fn() + 'static,
 ) -> impl IntoElement {
     let label = format!("Actions for {name}");
@@ -390,12 +656,31 @@ pub(super) fn server_actions(
                 .app_class(PRESSABLE)
                 .accessibility_label(label)
                 .disabled(disabled)
-                .w_8()
-                .h_8()
+                .w_7()
+                .h_7()
                 .items_center()
                 .justify_center()
-                .rounded_sm()
+                .rounded_md()
+                .text_color(|| theme().muted_foreground)
                 .child(svg(ImageSrc::svg_markup(SERVER_ACTIONS_ICON)).w_4().h_4()),
+        )
+        .child(
+            nsh_base::menu_item()
+                .app_class(PRESSABLE)
+                .px_3()
+                .py_1()
+                .rounded_sm()
+                .on_select(edit)
+                .child(text("Edit").text_sm()),
+        )
+        .child(
+            nsh_base::menu_item()
+                .app_class(PRESSABLE)
+                .px_3()
+                .py_1()
+                .rounded_sm()
+                .on_select(check)
+                .child(text("Check").text_sm()),
         )
         .child(
             nsh_base::menu_item()
@@ -405,7 +690,7 @@ pub(super) fn server_actions(
                 .py_1()
                 .rounded_sm()
                 .on_select(delete)
-                .child(text("Delete")),
+                .child(text("Delete").text_sm()),
         )
 }
 
@@ -414,10 +699,24 @@ pub(super) fn add_mapping(ready: Signal<bool>, add: impl Fn() + 'static) -> impl
         .app_class(PRESSABLE)
         .accessibility_label("Add mapping")
         .disabled(move || !ready.get())
-        .opacity(move || if ready.get() { 1.0 } else { 0.45_f32 })
+        .bg(move || {
+            if ready.get() {
+                SAVE_SURFACE
+            } else {
+                MUTED_TILE_SURFACE
+            }
+        })
+        .text_color(move || {
+            if ready.get() {
+                SAVE_FOREGROUND
+            } else {
+                MUTED_TILE_FOREGROUND
+            }
+        })
+        .opacity(move || if ready.get() { 1.0 } else { 0.6_f32 })
         .w_8()
-        .h_9()
-        .rounded_sm()
+        .h(px(34.0))
+        .rounded_md()
         .items_center()
         .justify_center()
         .tooltip(
@@ -429,7 +728,7 @@ pub(super) fn add_mapping(ready: Signal<bool>, add: impl Fn() + 'static) -> impl
                 .child(text("Add mapping")),
         )
         .on_press(add)
-        .child(svg(ImageSrc::svg_markup(PLUS_ICON)).w_4().h_4())
+        .child(svg(ImageSrc::svg_markup(PLUS_ICON)).w(px(15.0)).h(px(15.0)))
 }
 
 pub(super) fn remove_mapping(index: usize, remove: impl Fn() + 'static) -> impl IntoElement {
@@ -437,45 +736,234 @@ pub(super) fn remove_mapping(index: usize, remove: impl Fn() + 'static) -> impl 
         .app_class(PRESSABLE)
         .accessibility_label(format!("Remove mapping {}", index + 1))
         .w_8()
-        .h_9()
-        .rounded_sm()
+        .h(px(34.0))
+        .rounded_md()
+        .text_color(|| theme().muted_foreground)
         .items_center()
         .justify_center()
         .on_press(remove)
-        .child(svg(ImageSrc::svg_markup(TRASH_ICON)).w_4().h_4())
+        .child(
+            svg(ImageSrc::svg_markup(TRASH_ICON))
+                .w(px(15.0))
+                .h(px(15.0)),
+        )
 }
 
-pub(super) fn transport_icon(transport: Transport) -> impl IntoElement {
-    const STDIO: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
-        fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>
-    </svg>"#;
-    const HTTP: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
-        fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-        <circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>
-    </svg>"#;
-    let (label, icon) = match transport {
-        Transport::Stdio => ("Stdio", STDIO),
-        Transport::Http => ("Streamable HTTP", HTTP),
+const STDIO_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/>
+</svg>"#;
+
+const HTTP_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+    <circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>
+</svg>"#;
+
+const LAYERS_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>
+</svg>"#;
+
+const CHEVRON_LEFT_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m15 18-6-6 6-6"/>
+</svg>"#;
+
+const ARROW_RIGHT_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 12h14m-6-6 6 6-6 6"/>
+</svg>"#;
+
+const SEARCH_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+    <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+</svg>"#;
+
+pub(super) fn transport_svg(transport: Transport, size_px: f32) -> impl IntoElement {
+    let icon = match transport {
+        Transport::Stdio => STDIO_ICON,
+        Transport::Http => HTTP_ICON,
+    };
+    svg(ImageSrc::svg_markup(icon))
+        .w(px(size_px))
+        .h(px(size_px))
+}
+
+pub(super) fn transport_tile(
+    transport: Transport,
+    box_px: f32,
+    icon_px: f32,
+    active: bool,
+) -> impl IntoElement {
+    let (label, bg, fg) = match (transport, active) {
+        (Transport::Stdio, true) => ("Stdio", STDIO_SURFACE, STDIO_FOREGROUND),
+        (Transport::Http, true) => ("Streamable HTTP", HTTP_SURFACE, HTTP_FOREGROUND),
+        (Transport::Stdio, false) => ("Stdio", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+        (Transport::Http, false) => ("Streamable HTTP", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
     };
     view()
-        .w_5()
-        .h_5()
+        .w(px(box_px))
+        .h(px(box_px))
         .flex_shrink_0()
         .items_center()
         .justify_center()
+        .rounded_lg()
+        .bg(bg)
+        .text_color(fg)
         .role(AccessibilityRole::Image)
         .label(label)
-        .text_color(|| theme().muted_foreground)
-        .tooltip(
-            tooltip()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .bg(|| theme().popover)
-                .child(text(label)),
+        .child(transport_svg(transport, icon_px))
+}
+
+pub(super) fn transport_badge(transport: Transport, active: bool) -> impl IntoElement {
+    let (label, bg, fg) = match (transport, active) {
+        (Transport::Stdio, true) => ("STDIO", STDIO_SURFACE, STDIO_FOREGROUND),
+        (Transport::Http, true) => ("HTTP", HTTP_SURFACE, HTTP_FOREGROUND),
+        (Transport::Stdio, false) => ("STDIO", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+        (Transport::Http, false) => ("HTTP", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+    };
+    view()
+        .flex_shrink_0()
+        .px_2()
+        .py(px(2.0))
+        .rounded_full()
+        .bg(bg)
+        .child(
+            text(label)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg),
         )
-        .child(svg(ImageSrc::svg_markup(icon)).w_4().h_4())
+}
+
+pub(super) fn preset_header_tile() -> impl IntoElement {
+    view()
+        .w_10()
+        .h_10()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_lg()
+        .bg(PRESET_BADGE_SURFACE)
+        .text_color(PRESET_BADGE_FOREGROUND)
+        .child(svg(ImageSrc::svg_markup(LAYERS_ICON)).w_5().h_5())
+}
+
+pub(super) fn back_chevron() -> impl IntoElement {
+    svg(ImageSrc::svg_markup(CHEVRON_LEFT_ICON))
+        .w(px(14.0))
+        .h(px(14.0))
+}
+
+pub(super) fn breadcrumb(section: &str, current: impl Into<String>) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            text(section.to_uppercase())
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            text("/")
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            text(current.into())
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .truncate(),
+        )
+}
+
+pub(super) fn breadcrumb_subpage(
+    section: &str,
+    parent: impl Into<String>,
+    parent_accessibility_label: &'static str,
+    on_back: impl Fn() + 'static,
+    current: impl Into<String>,
+) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            text(section.to_uppercase())
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            text("/")
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            button()
+                .app_class(PRESSABLE)
+                .accessibility_label(parent_accessibility_label)
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_1()
+                .py(px(2.0))
+                .rounded_sm()
+                .text_color(STDIO_FOREGROUND)
+                .on_press(on_back)
+                .child(back_chevron())
+                .child(
+                    text(parent.into())
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate(),
+                ),
+        )
+        .child(
+            text("/")
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            text(current.into())
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .truncate(),
+        )
+}
+
+pub(super) fn mapping_arrow() -> impl IntoElement {
+    view()
+        .w_4()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .text_color(|| theme().muted_foreground)
+        .child(
+            svg(ImageSrc::svg_markup(ARROW_RIGHT_ICON))
+                .w(px(15.0))
+                .h(px(15.0)),
+        )
+}
+
+pub(super) fn search_icon() -> impl IntoElement {
+    view()
+        .flex_shrink_0()
+        .text_color(|| theme().muted_foreground)
+        .child(svg(ImageSrc::svg_markup(SEARCH_ICON)).w(px(14.0)).h(px(14.0)))
+}
+
+pub(super) fn warning_icon() -> impl IntoElement {
+    view()
+        .flex_shrink_0()
+        .text_color(WARNING_FOREGROUND)
+        .child(
+            svg(ImageSrc::svg_markup(WARNING_ICON))
+                .w(px(15.0))
+                .h(px(15.0)),
+        )
 }
 
 const PLUS_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
@@ -483,31 +971,14 @@ const PLUS_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
     <path d="M12 5v14M5 12h14"/>
 </svg>"#;
 
-pub(super) fn preset_plus(
-    reference: ElementRef,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
-    button()
-        .element_ref(&reference)
-        .app_class(SIDEBAR_PRESSABLE)
-        .hover(|style| style.bg(SIDEBAR_HOVER))
-        .accessibility_label("Add preset")
-        .w_7()
-        .h_7()
-        .justify_center()
-        .items_center()
-        .rounded_sm()
-        .bg(SIDEBAR_HOVER)
-        .text_color(SIDEBAR_FOREGROUND)
-        .on_press(on_press)
-        .tooltip(tooltip().child(text("Add preset")))
-        .child(svg(ImageSrc::svg_markup(PLUS_ICON)).w_4().h_4())
-}
-
 pub(super) fn preset_trash(name: String, on_press: impl Fn() + 'static) -> impl IntoElement {
     button()
         .app_class(SIDEBAR_PRESSABLE)
-        .hover(|style| style.bg(SIDEBAR_HOVER))
+        .hover(|style| {
+            style
+                .bg(SIDEBAR_FOREGROUND.opacity(0.12))
+                .text_color(SIDEBAR_FOREGROUND)
+        })
         .accessibility_label(format!("Delete preset {name}"))
         .w_6()
         .h_6()
@@ -515,11 +986,11 @@ pub(super) fn preset_trash(name: String, on_press: impl Fn() + 'static) -> impl 
         .justify_center()
         .items_center()
         .rounded_sm()
-        .text_color(SIDEBAR_FOREGROUND)
+        .text_color(SIDEBAR_SECONDARY)
         .opacity(0.0)
         .group_hover(|style| style.opacity(1.0))
         .group_focus_within(|style| style.opacity(1.0))
         .focus(|style| style.opacity(1.0))
         .on_press(on_press)
-        .child(svg(ImageSrc::svg_markup(TRASH_ICON)).w_4().h_4())
+        .child(svg(ImageSrc::svg_markup(TRASH_ICON)).w(px(14.0)).h(px(14.0)))
 }

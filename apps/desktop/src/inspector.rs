@@ -1,55 +1,49 @@
 //! On-demand details for the current project and Library selection.
-use agent_env::git::GitAwareness;
 use agent_env::library::{Kind, TargetStatus};
 use agent_env::mcp::registry::Connection;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{Project, Ui, action};
+use super::{Project, Ui, folder_name, ui};
 
 #[derive(Clone)]
 pub(super) enum Detail {
     Item(Kind, String),
     PresetPair(String, String),
-    Git,
-}
-
-fn git_status(status: &GitAwareness) -> String {
-    match status {
-        GitAwareness::NotARepo => "Outside a Git worktree".into(),
-        GitAwareness::NoManagedSkills => "No managed paths".into(),
-        GitAwareness::Ignored => "Managed paths are ignored".into(),
-        GitAwareness::Tracked => "Managed paths are tracked".into(),
-        GitAwareness::UntrackedOrMixed { untracked, tracked } => {
-            format!("{tracked} tracked, {untracked} untracked")
-        }
-    }
 }
 
 pub(super) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + use<> {
     let back = ui.clone();
+    let current = match detail {
+        Detail::PresetPair(name, _) => name.clone(),
+        Detail::Item(kind, id) => {
+            if matches!(kind, Kind::McpServer | Kind::McpPreset) {
+                p.mcp_label(*kind, id).to_owned()
+            } else {
+                p.library()
+                    .get(kind)
+                    .and_then(|group| group.get(id))
+                    .map(|row| row.label.clone())
+                    .unwrap_or_else(|| id.clone())
+            }
+        }
+    };
     let mut body = view()
         .gap_2()
         .p_5()
-        .child(action("Back to project", move || {
-            back.edit(|w| w.detail = None)
-        }));
+        .child(ui::breadcrumb_subpage(
+            "Projects",
+            folder_name(&p.root),
+            "Back to project",
+            move || back.edit(|w| w.detail = None),
+            current,
+        ));
     let heading = |name: &str| {
         text(name.to_owned())
             .text_size(px(20.))
             .font_weight(FontWeight::SEMIBOLD)
     };
     match detail {
-        Detail::Git => {
-            body = body
-                .child(heading("Git tracking"))
-                .child(text(git_status(&p.plan.initial_state.git_awareness)))
-                .child(text(if p.plan.target_manifest.gitignore {
-                    "Managed .gitignore enabled"
-                } else {
-                    "Managed .gitignore disabled"
-                }));
-        }
         Detail::PresetPair(name, mcp_id) => {
             body = body.child(heading(name));
             let rows = p.library();
