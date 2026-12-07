@@ -4,3 +4,8 @@
 [tasks.app]
 description = "Build and run the desktop app on Linux or macOS"
 run = "cargo run --release --locked -p agent-env-desktop"
+
+[tasks.cli]
+description = "Build and run the CLI/TUI on Linux or macOS"
+raw = true
+run = "cargo run --release --locked -p agent-env --"
