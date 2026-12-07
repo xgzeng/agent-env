@@ -3,11 +3,11 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{
-    AtFlags, FlockOperation, Mode, OFlags, fchmod, flock, linkat, open, openat, renameat, unlinkat,
+    AtFlags, FlockOperation, Mode, OFlags, flock, linkat, open, openat, renameat, unlinkat,
 };
 use uuid::Uuid;
 
@@ -166,8 +166,7 @@ impl Snapshot {
         let result = (|| {
             temp.write_all(&bytes)?;
             if let Some(revision) = &self.revision {
-                fchmod(&temp, Mode::from_bits_truncate(revision.mode & 0o777))
-                    .map_err(io::Error::from)?;
+                temp.set_permissions(fs::Permissions::from_mode(revision.mode & 0o777))?;
             }
             temp.sync_all()?;
             let metadata = temp.metadata()?;
