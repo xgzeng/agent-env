@@ -45,6 +45,8 @@ export async function checkRegistry(repo: string) {
   expect(app.texts()).not.toContain("Delete server");
   await replace("label:Name", "Discarded name");
   await app.press("text:Cancel");
+  await app.waitFor("text:Unsaved changes");
+  await app.press("text:Discard");
   expect(app.texts()).not.toContain("Discarded name");
   await app.press("label:Actions for New server");
   await app.press("role:menuitem[Delete]");

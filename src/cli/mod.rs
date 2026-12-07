@@ -117,6 +117,19 @@ pub enum Command {
     /// Clear a conflicted MCP ownership record while preserving its native entry.
     Relinquish { agent: String, id: String },
 
+    /// Probe MCP servers with a live initialize handshake and tool discovery.
+    Check {
+        /// Registry server ID(s) to check (defaults to the project's enabled MCP servers).
+        #[arg(value_name = "ID", conflicts_with = "all")]
+        servers: Vec<String>,
+        /// Check every MCP server defined in the per-user registry.
+        #[arg(long)]
+        all: bool,
+        /// Per-server timeout in seconds.
+        #[arg(long, default_value_t = 10, value_name = "SECONDS")]
+        timeout: u64,
+    },
+
     /// Inspect or toggle skill and MCP presets for this project.
     Preset {
         #[command(flatten)]
@@ -210,6 +223,15 @@ pub fn run() -> anyhow::Result<()> {
         .exit();
     }
     let cwd = env::current_dir()?;
+    if let Some(Command::Check {
+        servers,
+        all,
+        timeout,
+    }) = cli.command
+    {
+        let timeout = std::time::Duration::from_secs(timeout.max(1));
+        return check_mcp(cli.project.as_deref(), &cwd, &servers, all, timeout);
+    }
     let project_root = resolve_project_root(cli.project.as_deref(), &cwd)?;
     let catalog = if cli.command.as_ref().is_some_and(Command::mcp_only) {
         load_agents_catalog(cli.skills_manager_cli.as_deref())?
@@ -369,6 +391,7 @@ pub fn run() -> anyhow::Result<()> {
         Command::Relinquish { agent, id } => {
             relinquish_mcp(&project_root, &catalog, &agent, &id, mcp_approval)
         }
+        Command::Check { .. } => unreachable!("handled before loading Skills Manager catalog"),
         Command::Agents {
             action: AgentsCommand::Disable { agents },
         } => exec_and_print(
@@ -574,6 +597,82 @@ fn sync_mcp(
     }
     if outcome.completed.is_empty() {
         println!("MCP is already in sync.");
+    }
+    Ok(())
+}
+
+fn check_mcp(
+    project: Option<&Path>,
+    cwd: &Path,
+    server_ids: &[String],
+    all: bool,
+    timeout: std::time::Duration,
+) -> anyhow::Result<()> {
+    let path = mcp_commands::registry_path()?;
+    let Some(reg) = registry::load(&path)? else {
+        return Err(anyhow!("MCP registry is missing at '{}'", path.display()));
+    };
+
+    let targets: Vec<String> = if all {
+        if reg.servers.is_empty() {
+            println!("No MCP servers configured in registry.");
+            return Ok(());
+        }
+        reg.servers.keys().cloned().collect()
+    } else if !server_ids.is_empty() {
+        server_ids.to_vec()
+    } else {
+        let project_root = resolve_project_root(project, cwd)?;
+        let manifest = Manifest::load(&project_root)?;
+        let selection = reg.selection(&manifest.mcp);
+        if selection.enabled_servers.is_empty() {
+            println!("No MCP servers enabled for this project. Pass server IDs or --all.");
+            return Ok(());
+        }
+        selection.enabled_servers.into_iter().collect()
+    };
+
+    let mut to_probe: Vec<(&str, &registry::Server)> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    for id in &targets {
+        if let Some(server) = reg.servers.get(id) {
+            to_probe.push((id.as_str(), server));
+        } else {
+            missing.push(id.clone());
+        }
+    }
+
+    let mut results = crate::mcp::probe::check_servers(&to_probe, timeout)
+        .into_iter()
+        .collect::<std::collections::HashMap<_, _>>();
+
+    let mut failed = 0usize;
+    for id in &targets {
+        if let Some(outcome) = results.remove(id) {
+            let label = reg
+                .servers
+                .get(id)
+                .and_then(|s| s.name.as_deref())
+                .filter(|n| !n.is_empty() && *n != id)
+                .map(|n| format!("[{id}] {n}"))
+                .unwrap_or_else(|| format!("[{id}]"));
+            if outcome.ok {
+                println!("OK   {label}: {}", outcome.message);
+            } else {
+                failed += 1;
+                println!("FAIL {label}: {}", outcome.message);
+            }
+        } else if missing.contains(id) {
+            failed += 1;
+            println!("FAIL [{id}]: unknown MCP server in registry");
+        }
+    }
+
+    if failed > 0 {
+        return Err(anyhow!(
+            "{failed} of {} MCP server check(s) failed.",
+            targets.len()
+        ));
     }
     Ok(())
 }

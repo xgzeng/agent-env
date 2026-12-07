@@ -206,7 +206,11 @@ pub(super) fn remove_project_button(
                 })
                 .active(|s| s.opacity(0.75))
                 .on_press(on_press)
-                .child(svg(ImageSrc::svg_markup(TRASH_ICON)).w(px(14.0)).h(px(14.0))),
+                .child(
+                    svg(ImageSrc::svg_markup(TRASH_ICON))
+                        .w(px(14.0))
+                        .h(px(14.0)),
+                ),
         )
 }
 
@@ -369,8 +373,7 @@ fn agent_mark(agent: &AgentInfo, enabled: bool) -> impl IntoElement + use<> {
         .border_color(CARD_DIVIDER)
         .when(!enabled, |tile| tile.grayscale(1.0).opacity(0.6));
     if let Some(logo) = logo {
-        tile.bg(VENDOR_ICON_SURFACE)
-            .child(image(logo).w_5().h_5())
+        tile.bg(VENDOR_ICON_SURFACE).child(image(logo).w_5().h_5())
     } else {
         let initial: String = agent
             .display_name
@@ -612,11 +615,7 @@ pub(super) fn mapping_input(
         .px(px(10.0))
         .rounded_md()
         .border_1()
-        .border_color(if is_new_row {
-            WORKSPACE_BORDER
-        } else {
-            WORKSPACE_BORDER
-        })
+        .border_color(WORKSPACE_BORDER)
         .bg(if is_new_row {
             ROW_ENABLED_SURFACE
         } else {
@@ -952,18 +951,19 @@ pub(super) fn search_icon() -> impl IntoElement {
     view()
         .flex_shrink_0()
         .text_color(|| theme().muted_foreground)
-        .child(svg(ImageSrc::svg_markup(SEARCH_ICON)).w(px(14.0)).h(px(14.0)))
+        .child(
+            svg(ImageSrc::svg_markup(SEARCH_ICON))
+                .w(px(14.0))
+                .h(px(14.0)),
+        )
 }
 
 pub(super) fn warning_icon() -> impl IntoElement {
-    view()
-        .flex_shrink_0()
-        .text_color(WARNING_FOREGROUND)
-        .child(
-            svg(ImageSrc::svg_markup(WARNING_ICON))
-                .w(px(15.0))
-                .h(px(15.0)),
-        )
+    view().flex_shrink_0().text_color(WARNING_FOREGROUND).child(
+        svg(ImageSrc::svg_markup(WARNING_ICON))
+            .w(px(15.0))
+            .h(px(15.0)),
+    )
 }
 
 const PLUS_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
@@ -992,5 +992,9 @@ pub(super) fn preset_trash(name: String, on_press: impl Fn() + 'static) -> impl 
         .group_focus_within(|style| style.opacity(1.0))
         .focus(|style| style.opacity(1.0))
         .on_press(on_press)
-        .child(svg(ImageSrc::svg_markup(TRASH_ICON)).w(px(14.0)).h(px(14.0)))
+        .child(
+            svg(ImageSrc::svg_markup(TRASH_ICON))
+                .w(px(14.0))
+                .h(px(14.0)),
+        )
 }

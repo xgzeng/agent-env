@@ -744,3 +744,11 @@ cargo build --locked
 python3 tests/live/mcp_compat.py --interactive --agent-env target/debug/agent-env \
   --codex /path/to/codex --claude /path/to/claude
 ```
+
+### 9.5 Live MCP Server Connection Probes (`src/mcp/probe.rs`)
+
+Both the CLI (`agent-env check`) and the desktop app (`Check` action in MCP Library and the server editor) share `agent_env::mcp::probe`, built on the official Rust MCP SDK (`rmcp`):
+
+- **Stdio (`Connection::Stdio`)**: Resolves configured `env` mappings from the host environment in memory, spawns the server via `rmcp::transport::TokioChildProcess` with captured `stderr`, performs the MCP `initialize` / `notifications/initialized` handshake, queries `tools/list` when the server advertises tool capabilities, and gracefully shuts down the child.
+- **Streamable HTTP (`Connection::Http`)**: Resolves `bearer_token_env_var` and `header_env` in memory (marking custom header values sensitive), connects via `rmcp::transport::StreamableHttpClientTransport` (`reqwest` with `rustls`), completes the MCP handshake and optional `tools/list`, and cancels the session cleanly.
+- **Batch execution**: `check_servers` probes multiple servers concurrently under a per-server timeout (default `10s`) and returns results in deterministic input order. Missing environment variables fail fast before launching processes or opening network connections, and secret values are never persisted or printed.

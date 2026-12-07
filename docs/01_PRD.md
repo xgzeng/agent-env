@@ -48,7 +48,7 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
 
 ### Explicit Non-Goals (Current Baseline)
 - **External global state**: Skills Manager owns the skill catalog and its global deployments. Agent-env writes its own per-user MCP registry and manages configuration scoped to individual projects.
-- **Never storing or resolving secret values**: `agent-env` never reads secret values from the environment into generated files, logs, previews, or state journals, nor does it launch MCP servers, perform OAuth flows, or bypass client workspace trust/approval prompts.
+- **Never persisting or logging secret values**: `agent-env` never writes secret values into generated files, logs, previews, or state journals, nor does it perform OAuth flows or bypass client workspace trust/approval prompts. Explicit live connection checks (`agent-env check` and the desktop `Check` action) resolve mapped environment variables strictly in memory for the `rmcp` client handshake and never persist or print their values.
 - **No scripting/CI JSON contract**: human-readable CLI output only (no `--json` output contract).
 - **No per-item × per-agent matrix**: enabled project skills and enabled MCP servers apply uniformly across all eligible active project agents (`[agents] disabled` operates at the agent level).
 - **Platform boundaries**: Windows support is deferred; Antigravity IDE workspace MCP support and Antigravity CLI verification on macOS are planned for follow-up releases.
@@ -60,7 +60,7 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
 ### 3.1 Skills Manager Companion Contract (Skills & Global Agent Enablement)
 - **Prerequisite**: Requires an initialized local Skills Manager installation (`skills-manager-cli >= 1.44.0` under `~/.skills-manager/`, overridable via `--skills-manager-cli` or `SKILLS_MANAGER_CLI`).
 - **Fail-fast when uninitialized**: If Skills Manager is missing or uninitialized, `agent-env` exits immediately without creating any files or directories under `~/.skills-manager/`, printing an actionable message referencing `skillsmanager.dev`.
-- **Source of truth for skills & agents**: Central skill paths (including custom `repo set-path` locations), agent directory mappings, global skill deployments, global agent enablement, and skill presets are read live from Skills Manager. MCP-scoped commands and `agent-env relinquish` load only Skills Manager's agent catalog.
+- **Source of truth for skills & agents**: Central skill paths (including custom `repo set-path` locations), agent directory mappings, global skill deployments, global agent enablement, and skill presets are read live from Skills Manager. MCP-scoped commands and `agent-env relinquish` load only Skills Manager's agent catalog; `agent-env check` reads only the MCP registry (and the project manifest when no IDs or `--all` are passed) without requiring Skills Manager.
 
 ### 3.2 Per-User MCP Registry (`mcp.toml`)
 - **Location**: `$XDG_CONFIG_HOME/agent-env/mcp.toml` (when `XDG_CONFIG_HOME` is an absolute path) or `~/.config/agent-env/mcp.toml`.

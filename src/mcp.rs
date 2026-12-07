@@ -7,6 +7,7 @@ pub mod exec;
 pub mod journal;
 pub mod paths;
 pub mod plan;
+pub mod probe;
 pub mod registry;
 mod strict_json;
 

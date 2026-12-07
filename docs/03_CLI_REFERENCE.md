@@ -26,9 +26,11 @@ Use `agent-env --help` for the command list, `agent-env help <command>` or
 the binary version. `-h` is shorthand for `--help`.
 
 Project commands require an initialized Skills Manager installation under
-`$HOME/.skills-manager`. Skills and skill presets use exact catalog names. MCP
-servers and presets use registry IDs. Shared commands accept `--skill` or
-`--mcp` to select one catalog. Use at most one scope flag per command.
+`$HOME/.skills-manager` (`check` is an exception and reads only the MCP
+registry and, when checking project selections, `.agent-env.toml`). Skills and
+skill presets use exact catalog names. MCP servers and presets use registry IDs.
+Shared commands accept `--skill` or `--mcp` to select one catalog. Use at most
+one scope flag per command.
 
 The registry path is
 `$XDG_CONFIG_HOME/agent-env/mcp.toml` when `XDG_CONFIG_HOME` is absolute,
@@ -173,6 +175,28 @@ On macOS, native MCP deployment, removal, and recovery are enabled for Codex
 and Claude Code. Linux also supports Antigravity CLI. Unsupported mappings
 block Sync before it writes the manifest, ownership ledger, or native config.
 [Client compatibility](02_DESIGN.md#94-target-verification-and-open-design-work)
+
+### check
+
+```text
+agent-env check [--timeout <SECONDS>]
+agent-env check --all [--timeout <SECONDS>]
+agent-env check <ID>... [--timeout <SECONDS>]
+```
+
+Run a live MCP client handshake (`initialize` and `tools/list` when advertised)
+against configured MCP servers using the official `rmcp` client SDK:
+
+- With no arguments, checks every MCP server effectively enabled in the
+  resolved project's `.agent-env.toml`.
+- With `--all`, checks every server defined in the per-user MCP registry.
+- With `<ID>...`, checks the specified registry server IDs.
+
+`--timeout <SECONDS>` sets the per-server timeout (default `10`). Multiple
+servers are probed concurrently and reported in order with server info, tool
+count, and latency. Mapped environment variables are resolved in memory for the
+handshake and never printed or written to disk. Exits nonzero if any checked
+server fails or is missing from the registry.
 
 ### relinquish
 

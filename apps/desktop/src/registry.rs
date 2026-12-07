@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use agent_env::mcp::commands;
+use agent_env::mcp::probe;
 use agent_env::mcp::registry::{
     Connection, Registry, RegistryError, Server, Transport,
     editor::{Edit, Error, Snapshot},
@@ -12,7 +13,7 @@ use agent_env::mcp::registry::{
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{Destination, Ui, action, probe, ui};
+use super::{Destination, Ui, action, ui};
 
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Filter {
@@ -347,17 +348,26 @@ impl Editor {
         }
     }
 
-    fn save_server(&mut self) {
+    pub fn save_server(&mut self) -> bool {
         let (Page::Server(id), Some(form)) = (&self.page, &self.draft) else {
-            return;
+            return false;
         };
         let id = id.clone();
         match form.server() {
             Ok(server) => match self.save(Edit::Server(Some(&id), server)) {
-                Ok(_) => self.open(Page::Library),
-                Err(error) => self.error = Some(error),
+                Ok(_) => {
+                    self.open(Page::Library);
+                    true
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                    false
+                }
             },
-            Err(error) => self.error = Some(error),
+            Err(error) => {
+                self.error = Some(error);
+                false
+            }
         }
     }
 
@@ -528,15 +538,12 @@ fn blur_fields(ui: &Ui) -> impl Fn() + 'static {
     }
 }
 
-fn poll_probe(
-    ui: Ui,
-    run_id: u64,
-    slot: Arc<Mutex<Option<probe::ProbeOutcome>>>,
-) {
-    set_timeout(std::time::Duration::from_millis(50), move || {
+fn poll_probe(ui: Ui, run_id: u64, slot: Arc<Mutex<Option<probe::ProbeOutcome>>>) {
+    let poll_ui = ui.clone();
+    ui.set_timeout(std::time::Duration::from_millis(50), move || {
         let done = slot.lock().ok().and_then(|mut guard| guard.take());
         if let Some(outcome) = done {
-            ui.edit(|w| {
+            poll_ui.edit(|w| {
                 if let Some(state) = &mut w.registry.probe
                     && state.run_id == run_id
                 {
@@ -545,7 +552,7 @@ fn poll_probe(
                 }
             });
         } else {
-            let still_active = ui
+            let still_active = poll_ui
                 .workspace
                 .borrow()
                 .registry
@@ -553,7 +560,7 @@ fn poll_probe(
                 .as_ref()
                 .is_some_and(|s| s.run_id == run_id && s.running);
             if still_active {
-                poll_probe(ui, run_id, slot);
+                poll_probe(poll_ui, run_id, slot);
             }
         }
     });
@@ -574,7 +581,7 @@ fn start_probe(ui: &Ui, server_name: String, server: Server) {
     let slot: Arc<Mutex<Option<probe::ProbeOutcome>>> = Arc::new(Mutex::new(None));
     let worker_slot = Arc::clone(&slot);
     std::thread::spawn(move || {
-        let outcome = probe::check_server(&server);
+        let outcome = probe::check_server(&server, probe::DEFAULT_TIMEOUT);
         if let Ok(mut guard) = worker_slot.lock() {
             *guard = Some(outcome);
         }
@@ -582,7 +589,124 @@ fn start_probe(ui: &Ui, server_name: String, server: Server) {
     poll_probe(ui.clone(), run_id, slot);
 }
 
-fn probe_banner(state: &ProbeState) -> impl IntoElement + use<> {
+fn probe_banner(
+    state: &ProbeState,
+    current_name: Option<&str>,
+    apply_name_ui: Option<Ui>,
+) -> impl IntoElement + use<> {
+    let entry_name = current_name
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| state.server_name.trim());
+
+    if !state.running
+        && let Some(outcome) = &state.outcome
+        && outcome.ok
+    {
+        let reported = outcome
+            .server_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        let matches_entry = reported.is_some_and(|r| !entry_name.is_empty() && r == entry_name);
+        let version = outcome
+            .server_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let tools_part = match outcome.tool_count {
+            Some(1) => " · 1 tool".to_owned(),
+            Some(n) => format!(" · {n} tools"),
+            None => String::new(),
+        };
+
+        if matches_entry {
+            let version_part = version.map(|v| format!(" · {v}")).unwrap_or_default();
+            let label = format!(
+                "{entry_name} · Connected{version_part}{tools_part} ({} ms)",
+                outcome.elapsed.as_millis()
+            );
+            return view()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(ui::SUCCESS_SURFACE)
+                .role(AccessibilityRole::Alert)
+                .child(
+                    text(label)
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ui::SUCCESS_FOREGROUND),
+                );
+        }
+
+        if let Some(reported) = reported
+            && let Some(ui) = apply_name_ui
+        {
+            let prefix = if entry_name.is_empty() {
+                "Connected · ".to_owned()
+            } else {
+                format!("{entry_name} · Connected · ")
+            };
+            let version_part = version.map(|v| format!(" {v}")).unwrap_or_default();
+            let suffix = format!(
+                "{version_part}{tools_part} ({} ms)",
+                outcome.elapsed.as_millis()
+            );
+            let reported_owned = reported.to_owned();
+            let reported_for_click = reported_owned.clone();
+            return view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(ui::SUCCESS_SURFACE)
+                .role(AccessibilityRole::Alert)
+                .child(
+                    text(prefix)
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ui::SUCCESS_FOREGROUND),
+                )
+                .child(
+                    nsh_base::button()
+                        .app_class(ui::PRESSABLE)
+                        .px(px(4.0))
+                        .py(px(1.0))
+                        .rounded_sm()
+                        .border_b_1()
+                        .border_color(ui::SUCCESS_FOREGROUND)
+                        .tooltip(nsh_base::tooltip().child(text("Use as server name")))
+                        .accessibility_label(format!("Use {reported_owned} as server name"))
+                        .on_press(move || {
+                            let name = reported_for_click.clone();
+                            ui.edit(move |w| {
+                                if let Some(draft) = &mut w.registry.draft {
+                                    draft.name = name.clone();
+                                }
+                                if let Some(probe_state) = &mut w.registry.probe {
+                                    probe_state.server_name = name;
+                                }
+                            });
+                        })
+                        .child(
+                            text(reported_owned)
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ui::SUCCESS_FOREGROUND),
+                        ),
+                )
+                .child(
+                    text(suffix)
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ui::SUCCESS_FOREGROUND),
+                );
+        }
+    }
+
     let (bg, fg, label) = if state.running {
         (
             ui::PENDING_SURFACE,
@@ -590,10 +714,10 @@ fn probe_banner(state: &ProbeState) -> impl IntoElement + use<> {
             format!("Checking {}…", state.server_name),
         )
     } else if let Some(outcome) = &state.outcome {
-        let prefix = if state.server_name.is_empty() {
+        let prefix = if entry_name.is_empty() {
             String::new()
         } else {
-            format!("{} · ", state.server_name)
+            format!("{entry_name} · ")
         };
         if outcome.ok {
             (
@@ -698,25 +822,19 @@ fn mapping_rows(ui: &Ui, items: &[(String, String)], http: bool) -> impl IntoEle
             .gap_2()
             .pb_1()
             .child(
-                table_head()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        text(destination_label)
-                            .text_size(px(11.5))
-                            .text_color(|| theme().muted_foreground),
-                    ),
+                table_head().flex_1().min_w_0().child(
+                    text(destination_label)
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                ),
             )
             .child(view().w_4().flex_shrink_0())
             .child(
-                table_head()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        text("Source variable")
-                            .text_size(px(11.5))
-                            .text_color(|| theme().muted_foreground),
-                    ),
+                table_head().flex_1().min_w_0().child(
+                    text("Source variable")
+                        .text_size(px(11.5))
+                        .text_color(|| theme().muted_foreground),
+                ),
             )
             .child(view().w_8().flex_shrink_0()),
     );
@@ -806,7 +924,11 @@ fn mapping_rows(ui: &Ui, items: &[(String, String)], http: bool) -> impl IntoEle
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(text(title).text_size(px(12.5)).font_weight(FontWeight::MEDIUM))
+                .child(
+                    text(title)
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM),
+                )
                 .child(
                     text(hint)
                         .text_size(px(12.0))
@@ -925,12 +1047,7 @@ fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl IntoElement 
             .child(mapping_rows(ui, &form.env, false));
     }
 
-    let mut content = view()
-        .px(px(28.0))
-        .pt_5()
-        .pb_5()
-        .gap(px(14.0))
-        .min_w_0();
+    let mut content = view().px(px(28.0)).pt_5().pb_5().gap(px(14.0)).min_w_0();
     if let Some(error) = &editor.error {
         content = content.child(text(error.clone()).role(AccessibilityRole::Alert));
     }
@@ -944,7 +1061,11 @@ fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl IntoElement 
     }
     content = content.child(breadcrumb).child(header);
     if let Some(probe_state) = &editor.probe {
-        content = content.child(probe_banner(probe_state));
+        content = content.child(probe_banner(
+            probe_state,
+            Some(&form.name),
+            Some(ui.clone()),
+        ));
     }
     content = content.child(card);
 
@@ -980,8 +1101,12 @@ fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl IntoElement 
                 .border_1()
                 .border_color(ui::WORKSPACE_BORDER)
                 .bg(ui::LIBRARY_SURFACE)
-                .on_press(move || cancel.edit(|w| w.registry.open(Page::Library)))
-                .child(text("Cancel").text_size(px(13.0)).font_weight(FontWeight::MEDIUM)),
+                .on_press(move || cancel.edit(|w| w.request(Destination::Registry(Page::Library))))
+                .child(
+                    text("Cancel")
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM),
+                ),
         )
         .child(
             nsh_base::button()
@@ -1017,10 +1142,10 @@ fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl IntoElement 
                                     run_id: w.registry.probe_seq,
                                     server_name: name,
                                     running: false,
-                                    outcome: Some(probe::ProbeOutcome {
-                                        ok: false,
-                                        message: err,
-                                    }),
+                                    outcome: Some(probe::ProbeOutcome::failed(
+                                        err,
+                                        std::time::Duration::ZERO,
+                                    )),
                                 });
                             }),
                         }
@@ -1043,8 +1168,16 @@ fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl IntoElement 
                 .rounded_md()
                 .bg(ui::SAVE_SURFACE)
                 .text_color(ui::SAVE_FOREGROUND)
-                .on_press(move || save.edit(|w| w.registry.save_server()))
-                .child(text("Save").text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD)),
+                .on_press(move || {
+                    save.edit(|w| {
+                        w.registry.save_server();
+                    })
+                })
+                .child(
+                    text("Save")
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD),
+                ),
         );
 
     view()
@@ -1060,11 +1193,7 @@ fn navigate(ui: &Ui, page: Page) -> impl Fn() + 'static {
     move || ui.edit(|w| w.request(Destination::Registry(page.clone())))
 }
 
-fn filter_chip(
-    label: String,
-    active: bool,
-    on_press: impl Fn() + 'static,
-) -> impl IntoElement {
+fn filter_chip(label: String, active: bool, on_press: impl Fn() + 'static) -> impl IntoElement {
     nsh_base::button()
         .app_class(ui::PRESSABLE)
         .h_7()
@@ -1091,15 +1220,11 @@ fn filter_chip(
             }
         })
         .on_press(on_press)
-        .child(
-            text(label)
-                .text_size(px(12.0))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                }),
-        )
+        .child(text(label).text_size(px(12.0)).font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        }))
 }
 
 fn server_card(
@@ -1126,11 +1251,7 @@ fn server_card(
     let delete_ui = ui.clone();
     let delete_id = id.to_owned();
 
-    let mut footer = view()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0));
+    let mut footer = view().flex_row().flex_wrap().items_center().gap(px(6.0));
     if presets.is_empty() {
         footer = footer.child(
             text("Not in any preset")
@@ -1244,11 +1365,7 @@ pub(super) fn page(ui: &Ui, editor: &Editor) -> impl IntoElement + use<> {
     if let (Page::Server(_), Some(form)) = (&editor.page, &editor.draft) {
         return server_page(ui, editor, form).into_element();
     }
-    let mut body = view()
-        .px(px(28.0))
-        .py_5()
-        .gap(px(14.0))
-        .min_w_0();
+    let mut body = view().px(px(28.0)).py_5().gap(px(14.0)).min_w_0();
     if let Some(error) = &editor.error {
         body = body.child(text(error.clone()).role(AccessibilityRole::Alert));
     }
@@ -1339,7 +1456,7 @@ pub(super) fn page(ui: &Ui, editor: &Editor) -> impl IntoElement + use<> {
             );
         body = body.child(header);
         if let Some(probe_state) = &editor.probe {
-            body = body.child(probe_banner(probe_state));
+            body = body.child(probe_banner(probe_state, None, None));
         }
 
         let stdio_count = registry

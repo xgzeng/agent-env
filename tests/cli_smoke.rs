@@ -79,12 +79,20 @@ fn cli_smoke_covers_subcommands_shared_dir_notes_and_class_a_vs_b_errors() {
 
     // init
     let out = run(&["init"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(proj.join(".agent-env.toml").is_file());
 
     // enable alpha
     let out = run(&["enable", "alpha"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(proj.join(".agents/skills/alpha/SKILL.md").is_file());
     assert!(proj.join(".codex/skills/alpha").is_symlink());
     assert!(proj.join(".trae/skills/alpha").is_symlink());
@@ -113,7 +121,11 @@ fn cli_smoke_covers_subcommands_shared_dir_notes_and_class_a_vs_b_errors() {
 
     // agents disable trae (shared with trae_cn) -> note printed & .trae/skills preserved
     let ad = run(&["agents", "disable", "trae"]);
-    assert!(ad.status.success(), "{}", String::from_utf8_lossy(&ad.stderr));
+    assert!(
+        ad.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ad.stderr)
+    );
     let ad_out = String::from_utf8_lossy(&ad.stdout);
     assert!(ad_out.contains("shared dir .trae/skills still linked via trae_cn"));
     assert!(proj.join(".trae/skills/alpha").is_symlink());
@@ -142,17 +154,31 @@ fn cli_smoke_covers_subcommands_shared_dir_notes_and_class_a_vs_b_errors() {
     let missing = run(&["enable", "does-not-exist"]);
     assert!(!missing.status.success());
     let missing_err = String::from_utf8_lossy(&missing.stderr);
-    assert!(!missing_err.contains("--force"), "unexpected --force hint: {missing_err}");
+    assert!(
+        !missing_err.contains("--force"),
+        "unexpected --force hint: {missing_err}"
+    );
 
     // Class B blocker: local edit -> disable fails mentioning --force; --force succeeds
-    fs::write(proj.join(".agents/skills/alpha/SKILL.md"), "# Modified locally\n").unwrap();
+    fs::write(
+        proj.join(".agents/skills/alpha/SKILL.md"),
+        "# Modified locally\n",
+    )
+    .unwrap();
     let dis_blocked = run(&["disable", "alpha"]);
     assert!(!dis_blocked.status.success());
     let dis_err = String::from_utf8_lossy(&dis_blocked.stderr);
-    assert!(dis_err.contains("--force"), "expected --force hint: {dis_err}");
+    assert!(
+        dis_err.contains("--force"),
+        "expected --force hint: {dis_err}"
+    );
 
     let dis_forced = run(&["--force", "disable", "alpha"]);
-    assert!(dis_forced.status.success(), "{}", String::from_utf8_lossy(&dis_forced.stderr));
+    assert!(
+        dis_forced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dis_forced.stderr)
+    );
     assert!(!proj.join(".agents/skills/alpha").exists());
 }
 
@@ -709,7 +735,10 @@ env = { CHILD_TOKEN = "SOURCE_TOKEN" }
     let native = project.join(".codex/config.toml");
     assert!(!native.exists());
     assert!(!project.join(".agent-env.lock").exists());
-    assert_eq!(fs::read(project.join(".agent-env.toml")).unwrap(), manifest_before);
+    assert_eq!(
+        fs::read(project.join(".agent-env.toml")).unwrap(),
+        manifest_before
+    );
 
     fs::write(&registry, initial.replace("CHILD_TOKEN", "SOURCE_TOKEN")).unwrap();
     let lock = ProjectLock::try_acquire(&project, &[]).unwrap();
@@ -1094,4 +1123,106 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
         }
     }
     assert!(run(&["sync"], true).contains("no changes"));
+}
+
+#[test]
+fn cli_check_probes_mcp_servers() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let config_dir = home.join(".config/agent-env");
+    let proj = tmp.path().join("project");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::create_dir_all(&proj).unwrap();
+
+    let mock_script = tmp.path().join("mock-mcp-server.sh");
+    fs::write(
+        &mock_script,
+        concat!(
+            "#!/bin/sh\n",
+            "read line\n",
+            r#"printf '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"cli-mock","version":"2.0.0"}}}\n'"#,
+            "\n",
+            "read notif\n",
+            "read req\n",
+            r#"printf '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"ping","description":"Ping","inputSchema":{"type":"object"}}]}}\n'"#,
+            "\n",
+            "read done\n",
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&mock_script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let registry_toml = format!(
+        r#"version = 1
+
+[servers.good]
+name = "Good Server"
+[servers.good.connection]
+transport = "stdio"
+command = "{}"
+
+[servers.broken]
+name = "Broken Server"
+[servers.broken.connection]
+transport = "stdio"
+command = "true"
+[servers.broken.connection.env]
+API_KEY = "AGENT_ENV_CLI_CHECK_MISSING_ENV_999"
+"#,
+        mock_script.display()
+    );
+    fs::write(config_dir.join("mcp.toml"), registry_toml).unwrap();
+    fs::write(
+        proj.join(".agent-env.toml"),
+        "version = 2\n[mcp.servers]\nenabled = [\"good\"]\n",
+    )
+    .unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(bin())
+            .env("HOME", &home)
+            .env_remove("XDG_CONFIG_HOME")
+            .arg("--project")
+            .arg(&proj)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // Default checks project's enabled MCP servers (does not require Skills Manager)
+    let ok = run(&["check"]);
+    assert!(
+        ok.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&ok.stdout),
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let ok_out = String::from_utf8_lossy(&ok.stdout);
+    assert!(ok_out.contains("OK   [good] Good Server"), "{ok_out}");
+    assert!(ok_out.contains("cli-mock 2.0.0"), "{ok_out}");
+    assert!(ok_out.contains("1 tool"), "{ok_out}");
+
+    // Explicit ID check
+    let explicit = run(&["check", "good", "--timeout", "5"]);
+    assert!(explicit.status.success());
+
+    // --all includes broken server and exits nonzero
+    let all = run(&["check", "--all"]);
+    assert!(!all.status.success());
+    let all_out = String::from_utf8_lossy(&all.stdout);
+    assert!(all_out.contains("OK   [good] Good Server"), "{all_out}");
+    assert!(all_out.contains("FAIL [broken] Broken Server"), "{all_out}");
+    assert!(
+        all_out.contains("AGENT_ENV_CLI_CHECK_MISSING_ENV_999"),
+        "{all_out}"
+    );
+
+    // Unknown server ID exits nonzero
+    let unknown = run(&["check", "nope"]);
+    assert!(!unknown.status.success());
+    assert!(
+        String::from_utf8_lossy(&unknown.stdout).contains("FAIL [nope]"),
+        "{}",
+        String::from_utf8_lossy(&unknown.stdout)
+    );
 }
