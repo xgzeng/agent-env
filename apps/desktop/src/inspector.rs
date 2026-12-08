@@ -28,16 +28,14 @@ pub(super) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + 
             }
         }
     };
-    let mut body = view()
-        .gap_2()
-        .p_5()
-        .child(ui::breadcrumb_subpage(
-            "Projects",
-            folder_name(&p.root),
-            "Back to project",
-            move || back.edit(|w| w.detail = None),
-            current,
-        ));
+    let mut body = view().gap_2().p_5().child(ui::breadcrumb_subpage(
+        ui,
+        "Projects",
+        folder_name(&p.root),
+        "Back to project",
+        move || back.edit(|w| w.detail = None),
+        current,
+    ));
     let heading = |name: &str| {
         text(name.to_owned())
             .text_size(px(20.))
@@ -214,7 +212,7 @@ pub(super) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + 
                             for (field, value) in doc.frontmatter {
                                 body = body.child(text(format!("{field} · {value}")));
                             }
-                            body = body.child(text(doc.body));
+                            body = body.child(ui::markdown_view(doc.body));
                         } else {
                             body = body.child(text("SKILL.md unavailable"));
                         }

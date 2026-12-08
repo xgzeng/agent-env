@@ -41,18 +41,15 @@ pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
     ));
 
     out.push_str("\nPresets:\n");
-    if manifest.presets.enabled.is_empty() {
+    let enabled_presets: Vec<&str> = manifest.presets.enabled_keys().collect();
+    if enabled_presets.is_empty() {
         out.push_str("  (none enabled)\n");
     } else {
-        for p in &manifest.presets.enabled {
+        for p in enabled_presets {
             if state.missing_presets.contains(p) {
                 out.push_str(&format!("  [!] {p} (Missing Preset)\n"));
-            } else {
-                let members = state
-                    .preset_members
-                    .get(p)
-                    .map(|m| m.len())
-                    .unwrap_or(0);
+            } else if state.resolved_presets.contains(p) {
+                let members = state.preset_members.get(p).map(|m| m.len()).unwrap_or(0);
                 let active = state
                     .preset_members
                     .get(p)
@@ -180,7 +177,7 @@ pub fn format_skill_list(
 pub fn format_preset_list(state: &ProjectState, catalog: &Catalog, manifest: &Manifest) -> String {
     let mut out = String::new();
     for preset in &catalog.presets {
-        let enabled = manifest.presets.enabled.contains(&preset.name);
+        let enabled = manifest.presets.is_enabled(&preset.name);
         let mark = if enabled { "[x]" } else { "[ ]" };
         let members = state.preset_members.get(&preset.name);
         let total = members.map(|m| m.len()).unwrap_or(0);
@@ -192,11 +189,7 @@ pub fn format_preset_list(state: &ProjectState, catalog: &Catalog, manifest: &Ma
             })
             .unwrap_or(0);
         let overridden = members
-            .map(|m| {
-                m.iter()
-                    .filter(|s| manifest.skills.disabled.contains(*s))
-                    .count()
-            })
+            .map(|m| m.iter().filter(|s| manifest.skills.is_disabled(s)).count())
             .unwrap_or(0);
         let override_note = if overridden > 0 {
             format!(" · {overridden} overridden")
@@ -476,7 +469,10 @@ pub fn format_confirmable_blockers(blockers: &[ConfirmableBlocker]) -> String {
 }
 
 /// Renders a [`CommitOutcome`] to stdout/stderr or returns an error exit message.
-pub fn render_outcome(outcome: &CommitOutcome, state_after: Option<&ProjectState>) -> Result<String, String> {
+pub fn render_outcome(
+    outcome: &CommitOutcome,
+    state_after: Option<&ProjectState>,
+) -> Result<String, String> {
     match outcome {
         CommitOutcome::Applied(summary) => Ok(format_summary(summary, state_after)),
         CommitOutcome::HardBlocked(blockers) => Err(format_hard_blockers(blockers)),

@@ -156,7 +156,12 @@ impl ProjectState {
             if skill.status.is_effectively_enabled()
                 || matches!(skill.status, SkillStatus::Stale { .. })
             {
-                paths.insert(self.project_root.join(".agents").join("skills").join(&skill.name));
+                paths.insert(
+                    self.project_root
+                        .join(".agents")
+                        .join("skills")
+                        .join(&skill.name),
+                );
                 for link in &skill.desired_links {
                     paths.insert(self.project_root.join(link));
                 }
@@ -175,6 +180,24 @@ pub fn evaluate_project(
     catalog: &Catalog,
     manifest: &Manifest,
     ledger: &StateLedger,
+) -> Result<ProjectState, AppError> {
+    evaluate_project_with_known_mcp_presets(
+        project_root,
+        catalog,
+        manifest,
+        ledger,
+        &BTreeSet::new(),
+    )
+}
+
+/// Evaluates project skill state while recognizing `known_mcp_presets` so MCP-only presets
+/// stored in the unified `[presets]` table are not classified as missing skill presets.
+pub fn evaluate_project_with_known_mcp_presets(
+    project_root: &Path,
+    catalog: &Catalog,
+    manifest: &Manifest,
+    ledger: &StateLedger,
+    known_mcp_presets: &BTreeSet<String>,
 ) -> Result<ProjectState, AppError> {
     // 1. Preset resolution & membership map
     let mut preset_members: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -200,11 +223,11 @@ pub fn evaluate_project(
 
     let mut resolved_presets = BTreeSet::new();
     let mut missing_presets = BTreeSet::new();
-    for p in &manifest.presets.enabled {
+    for p in manifest.presets.enabled_keys() {
         if catalog.find_preset(p).is_some() {
-            resolved_presets.insert(p.clone());
-        } else {
-            missing_presets.insert(p.clone());
+            resolved_presets.insert(p.to_owned());
+        } else if !known_mcp_presets.contains(p) {
+            missing_presets.insert(p.to_owned());
         }
     }
     let any_missing_preset = !missing_presets.is_empty();
@@ -223,16 +246,15 @@ pub fn evaluate_project(
             }
         }
     }
-    for explicit in &manifest.skills.enabled {
-        effective_enabled.insert(explicit.clone());
+    for explicit in manifest.skills.enabled_keys() {
+        effective_enabled.insert(explicit.to_owned());
     }
-    for disabled in &manifest.skills.disabled {
+    for disabled in manifest.skills.disabled_keys() {
         effective_enabled.remove(disabled);
     }
 
     // 3. Eligible non-canonical agents & active_target_dirs (including shared-directory tracking)
-    let disabled_agents: BTreeSet<&str> =
-        manifest.agents.disabled.iter().map(String::as_str).collect();
+    let disabled_agents: BTreeSet<&str> = manifest.agents.disabled_keys().collect();
 
     let mut eligible_agents: Vec<(&AgentInfo, String)> = Vec::new();
     let mut active_by_dir: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -306,8 +328,8 @@ pub fn evaluate_project(
     for s in &effective_enabled {
         skill_names.insert(s.clone());
     }
-    for s in &manifest.skills.disabled {
-        skill_names.insert(s.clone());
+    for s in manifest.skills.disabled_keys() {
+        skill_names.insert(s.to_owned());
     }
     for s in ledger.deployed.keys() {
         skill_names.insert(s.clone());
@@ -426,7 +448,7 @@ pub fn evaluate_project(
 
         let covered = covering_presets.contains_key(&name);
         let is_disabled_override =
-            !in_eff && manifest.skills.disabled.contains(&name) && (covered || any_missing_preset);
+            !in_eff && manifest.skills.is_disabled(&name) && (covered || any_missing_preset);
 
         let status = if in_eff && !in_lib {
             SkillStatus::MissingFromLibrary
@@ -573,7 +595,13 @@ mod tests {
 
     use super::{RepairReason, SkillProvenance, SkillStatus, evaluate_project};
 
-    fn make_skill(lib_root: &Path, name: &str, body: &str, presets: &[&str], deployed_to: &[&str]) -> SkillInfo {
+    fn make_skill(
+        lib_root: &Path,
+        name: &str,
+        body: &str,
+        presets: &[&str],
+        deployed_to: &[&str],
+    ) -> SkillInfo {
         let dir = lib_root.join(name);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("SKILL.md"), body).unwrap();
@@ -669,19 +697,22 @@ mod tests {
         };
 
         let mut manifest = Manifest::default();
-        manifest.presets.enabled = vec!["Rust".into(), "GhostPreset".into()];
-        manifest.skills.enabled = vec![
-            "s-missing-from-lib".into(),
-            "s-missing-dir".into(),
-            "s-adopt".into(),
-            "s-ledger-repair".into(),
-            "s-link-repair".into(),
-            "s-conflict".into(),
-            "s-outdated".into(),
-            "s-modified".into(),
-        ];
-        manifest.skills.disabled = vec!["s-override".into()];
-        manifest.agents.disabled = vec!["trae".into()]; // trae_cn still keeps .trae/skills active!
+        manifest.presets.enable("Rust");
+        manifest.presets.enable("GhostPreset");
+        for skill in [
+            "s-missing-from-lib",
+            "s-missing-dir",
+            "s-adopt",
+            "s-ledger-repair",
+            "s-link-repair",
+            "s-conflict",
+            "s-outdated",
+            "s-modified",
+        ] {
+            manifest.skills.enable(skill);
+        }
+        manifest.skills.disable("s-override");
+        manifest.agents.disable("trae"); // trae_cn still keeps .trae/skills active!
 
         let mut ledger = StateLedger::default();
         let active_links = |name: &str| {
@@ -693,10 +724,8 @@ mod tests {
         let create_links = |name: &str| {
             for dir in [".codex/skills", ".trae/skills"] {
                 let link_path = proj.join(dir).join(name);
-                let target = relative_symlink_target(
-                    &link_path,
-                    &proj.join(".agents/skills").join(name),
-                );
+                let target =
+                    relative_symlink_target(&link_path, &proj.join(".agents/skills").join(name));
                 symlink(target, link_path).unwrap();
             }
         };

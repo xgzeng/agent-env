@@ -58,7 +58,11 @@ impl TestWorkspace {
         let project = tmp.path().join("project");
         let central_lib = tmp.path().join("central-lib");
         fs::create_dir_all(home.join(".skills-manager/bin")).unwrap();
-        fs::write(home.join(".skills-manager/skills-manager.db"), b"fixture-db").unwrap();
+        fs::write(
+            home.join(".skills-manager/skills-manager.db"),
+            b"fixture-db",
+        )
+        .unwrap();
         fs::create_dir_all(&project).unwrap();
         fs::create_dir_all(&central_lib).unwrap();
         let cli_script = tmp.path().join("fixture-skills-manager-cli");

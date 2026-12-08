@@ -57,7 +57,7 @@ pub(super) fn handle_mouse_event(
                         .saturating_add_signed(delta)
                         .min(limit);
                 }
-                (MainTab::Catalog, ViewMode::List) => app.move_selection(isize::from(delta)),
+                (MainTab::Project, ViewMode::List) => app.move_selection(isize::from(delta)),
                 (MainTab::Settings, ViewMode::List) => {
                     app.settings_cursor = app
                         .settings_cursor
@@ -69,8 +69,8 @@ pub(super) fn handle_mouse_event(
         return targets.main.contains(position);
     }
 
-    if targets.catalog_tab.contains(position) {
-        select_tab(app, MainTab::Catalog);
+    if targets.project_tab.contains(position) {
+        select_tab(app, MainTab::Project);
     } else if targets.settings_tab.contains(position) {
         select_tab(app, MainTab::Settings);
     } else if targets.status_filter_button.contains(position) {
@@ -79,7 +79,7 @@ pub(super) fn handle_mouse_event(
         app.focus_search();
     } else if let Some(index) = targets.rows.row_at(position) {
         match app.tab {
-            MainTab::Catalog
+            MainTab::Project
                 if app
                     .filtered_items
                     .get(index)
@@ -116,8 +116,8 @@ fn select_tab(app: &mut AppState, tab: MainTab) {
 
 fn switch_tab(app: &mut AppState) {
     let tab = match app.tab {
-        MainTab::Catalog => MainTab::Settings,
-        MainTab::Settings => MainTab::Catalog,
+        MainTab::Project => MainTab::Settings,
+        MainTab::Settings => MainTab::Project,
     };
     select_tab(app, tab);
 }
@@ -137,7 +137,7 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
         )
     {
         let tab = match key.code {
-            KeyCode::Char('1') => Some(MainTab::Catalog),
+            KeyCode::Char('1') => Some(MainTab::Project),
             KeyCode::Char('2') => Some(MainTab::Settings),
             _ => None,
         };
@@ -321,7 +321,7 @@ fn handle_navigation(app: &mut AppState, key: KeyEvent) {
 
     if key.code == KeyCode::Enter {
         let has_preview_target = match app.tab {
-            MainTab::Catalog => app.selected_item().is_some(),
+            MainTab::Project => app.selected_item().is_some(),
             MainTab::Settings => app.selected_agent().is_some(),
         };
         if has_preview_target {
@@ -334,7 +334,7 @@ fn handle_navigation(app: &mut AppState, key: KeyEvent) {
     if app.tab == MainTab::Settings {
         let last = app.state.agents.len();
         match key.code {
-            KeyCode::Esc => app.tab = MainTab::Catalog,
+            KeyCode::Esc => app.tab = MainTab::Project,
             KeyCode::Char('j' | 'l') | KeyCode::Down | KeyCode::Right => {
                 app.settings_cursor = app.settings_cursor.saturating_add(1).min(last);
             }
@@ -387,7 +387,30 @@ fn toggle_selected(app: &mut AppState) {
                 app.apply_change(intent);
             }
         }
-        MainTab::Catalog => {
+        MainTab::Project => {
+            if let Some(ListItem::Preset {
+                name,
+                mcp_id: Some(mcp_id),
+                ..
+            }) = app.selected_item().cloned()
+            {
+                let skill_row = app
+                    .library
+                    .get(&Kind::SkillPreset)
+                    .and_then(|items| items.get(&name));
+                let mcp_row = app
+                    .library
+                    .get(&Kind::McpPreset)
+                    .and_then(|items| items.get(&mcp_id));
+                if let (Some(s), Some(m)) = (skill_row, mcp_row)
+                    && s.editable
+                    && m.editable
+                {
+                    let both_enabled = s.draft.enabled && m.draft.enabled;
+                    app.apply_preset_pair(name, mcp_id, Some(!both_enabled));
+                }
+                return;
+            }
             let (kind, id) = match app.selected_item().cloned() {
                 Some(ListItem::Preset { name, .. }) => (Kind::SkillPreset, name),
                 Some(ListItem::Skill { name, .. }) => (Kind::Skill, name),

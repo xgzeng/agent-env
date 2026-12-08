@@ -77,7 +77,7 @@ def terminal(repo, env, binary, keys):
     output = bytearray()
     try:
         deadline = time.monotonic() + 20
-        while b"Catalog" not in output:
+        while b"1 Project" not in output:
             if time.monotonic() > deadline or proc.poll() is not None:
                 raise RuntimeError(output.decode(errors="replace")[-2000:])
             if select.select([master],[],[],0.2)[0]:
@@ -106,11 +106,11 @@ def snapshot(repo, phase, source):
     for name in names:
         assert os.readlink(links/name) == f"../../.agents/skills/{name}"
         assert (links/name/"SKILL.md").read_bytes() == (source/name/"SKILL.md").read_bytes()
-    servers = manifest["mcp"].get("servers",{})
-    assert set(servers.get("enabled", [])) == ({"lookup","extra"} if phase == 4 else {"lookup"} if phase >= 2 else set())
-    assert set(servers.get("disabled", [])) == ({"lookup"} if phase == 1 else set())
+    mcps = manifest.get("mcps", {})
+    assert {k for k, v in mcps.items() if v is True} == ({"lookup","extra"} if phase == 4 else {"lookup"} if phase >= 2 else set())
+    assert {k for k, v in mcps.items() if v is False} == ({"lookup"} if phase == 1 else set())
     if phase == 4:
-        assert manifest["agents"]["disabled"] == ["cursor"] and not manifest["gitignore"]
+        assert manifest.get("agents") == {"cursor": False} and not manifest["gitignore"]
     ignore = repo / ".gitignore"
     return manifest, ignore.read_bytes() if ignore.exists() else None
 
@@ -160,11 +160,11 @@ def run(release):
     with tempfile.TemporaryDirectory() as tmp:
         env, (gui, tui), source, registry = create_fixture(Path(tmp).resolve())
         before = source_hashes(source,registry)
-        # Selectable TUI rows: kit, keep, lookup, shared, other, shared, loose-skill, servers,
-        # extra, lookup, loose-server.
+        # Selectable TUI rows: kit, keep, lookup, shared, other, shared, servers, extra, lookup,
+        # loose-skill, loose-server.
         def toggle(index):
             return "g" + "j" * index + " "
-        operations = [[0,7,2,9], [2,9], [0,7], [7,8,8,1]]
+        operations = [[0,6,2,8], [2,8], [0,6], [6,7,7,1]]
         with tempfile.NamedTemporaryFile(mode="w+",dir=DESKTOP,suffix=".test.tsx") as entry:
             def gui_phase(repo, phase, other=None):
                 entry.seek(0)

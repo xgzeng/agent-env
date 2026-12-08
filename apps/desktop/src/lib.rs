@@ -5,6 +5,7 @@ mod library;
 use inspector::Detail;
 mod project;
 mod registry;
+mod skills;
 mod ui;
 
 use std::cell::RefCell;
@@ -36,6 +37,7 @@ fn native(registry: &mut Registry) {
 enum Destination {
     Project(PathBuf),
     Registry(registry::Page),
+    Skills(skills::Page),
     AddPreset,
     Close,
     Quit,
@@ -56,6 +58,8 @@ struct Workspace {
     detail: Option<Detail>,
     registry: registry::Editor,
     registry_active: bool,
+    skills: skills::Viewer,
+    skills_active: bool,
     registry_prompt: Option<RegistryPrompt>,
     registry_text_revision: u64,
 }
@@ -85,16 +89,30 @@ impl Workspace {
                 self.project = None;
                 self.detail = None;
                 self.message.clear();
+                self.skills_active = false;
                 self.registry_active = true;
                 self.registry.open(page);
+            }
+            Destination::Skills(page) => {
+                if !self.skills_active || self.skills.catalog().is_none() {
+                    self.skills.reload();
+                }
+                self.project = None;
+                self.detail = None;
+                self.message.clear();
+                self.registry_active = false;
+                self.skills_active = true;
+                self.skills.open(page);
             }
             Destination::AddPreset => {
                 if self.registry.add_preset() {
                     self.project = None;
                     self.detail = None;
                     self.message.clear();
+                    self.skills_active = false;
                     self.registry_active = true;
                 } else if self.project.is_none() {
+                    self.skills_active = false;
                     self.registry_active = true;
                 } else {
                     self.message = self
@@ -163,6 +181,7 @@ impl Workspace {
                 self.recent.insert(index, project.root.clone());
                 self.project = Some(project);
                 self.registry_active = false;
+                self.skills_active = false;
                 self.registry.open(registry::Page::Library);
                 self.detail = None;
                 self.message = save_recent_projects(&self.recent).err().unwrap_or_default();
@@ -207,13 +226,20 @@ fn save_recent_projects(recent: &[PathBuf]) -> Result<(), String> {
 struct Ui {
     workspace: Rc<RefCell<Workspace>>,
     revision: Signal<u64>,
+    sidebar_visible: Signal<bool>,
     browse: Signal<library::Browse>,
     registry_filter: Signal<registry::Filter>,
+    skills_filter: Signal<skills::Filter>,
     add_preset: ElementRef,
     owner: Owner,
 }
 
 impl Ui {
+    fn toggle_sidebar(&self) {
+        let next = !self.sidebar_visible.get_untracked();
+        self.sidebar_visible.set(next);
+        let _ = Storage::set_item("sidebar_visible", if next { "true" } else { "false" });
+    }
     fn set_timeout(&self, delay: std::time::Duration, f: impl FnOnce() + 'static) {
         self.owner.run(|| {
             set_timeout(delay, f);
@@ -313,75 +339,70 @@ fn sidebar(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
         recent = recent.child(recent_project_row(ui, path, active));
     }
     let catalog = state.registry.registry();
+    let skills_catalog = state.skills.catalog();
     let server_count = catalog.map(|catalog| catalog.servers.len());
-    let preset_rows = catalog.map_or(0, |catalog| catalog.presets.len());
-    let preset_height = px(34.0 * preset_rows as f32);
+    let skill_count = skills_catalog.map(|catalog| catalog.skills.len());
+    let presets = registry::unified_presets(skills_catalog, catalog);
+    let preset_height = px(34.0 * presets.len() as f32);
     let recent_height = px(34.0 * state.recent.len() as f32);
-    let mcp = ui.clone();
-    let library_active =
-        state.registry_active && !matches!(state.registry.page, registry::Page::Preset(_));
-    let mut library = button()
-        .app_class(ui::SIDEBAR_PRESSABLE)
-        .selected(library_active)
-        .h_8()
-        .hover(move |style| {
-            style.bg(if library_active {
-                SELECTED_PROJECT
-            } else {
-                SIDEBAR_HOVER
-            })
-        })
-        .rounded_md()
-        .pl(px(6.))
-        .pr_2()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .text_color(SIDEBAR_FOREGROUND)
-        .accessibility_label("MCP Library")
-        .bg(if library_active {
-            SELECTED_PROJECT
-        } else {
-            SIDEBAR_SURFACE
-        })
-        .on_press(move || mcp.edit(|w| w.request(Destination::Registry(registry::Page::Library))))
-        .child(ui::sidebar_indicator(library_active))
-        .child(
-            text("MCP")
-                .flex_1()
-                .truncate()
-                .text_size(px(13.5))
-                .font_weight(if library_active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                }),
+
+    let skills_active = state.skills_active
+        && matches!(
+            state.skills.page,
+            skills::Page::Library
+                | skills::Page::Skill {
+                    origin: skills::Origin::Library,
+                    ..
+                }
         );
-    if let Some(count) = server_count {
-        let noun = if count == 1 { "server" } else { "servers" };
-        library = library
-            .accessibility_description(format!("{count} {noun}"))
-            .child(
-                text(count.to_string())
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(SIDEBAR_SECONDARY)
-                    .text_right(),
-            );
-    }
+    let skills_row = sidebar_library_row(
+        "Skills",
+        "Skill Library",
+        Some("sidebar-skill-library"),
+        skills_active,
+        skill_count,
+        ("skill", "skills"),
+        {
+            let ui = ui.clone();
+            move || ui.edit(|w| w.request(Destination::Skills(skills::Page::Library)))
+        },
+    );
+
+    let mcp_active =
+        state.registry_active && !matches!(state.registry.page, registry::Page::Preset(_));
+    let mcp_row = sidebar_library_row(
+        "MCP",
+        "MCP Library",
+        None,
+        mcp_active,
+        server_count,
+        ("server", "servers"),
+        {
+            let ui = ui.clone();
+            move || ui.edit(|w| w.request(Destination::Registry(registry::Page::Library)))
+        },
+    );
+
+    let hide_ui = ui.clone();
     side.child(
         view()
-            .gap(px(6.))
+            .gap(px(2.))
             .child(
                 view()
                     .flex_row()
                     .flex_shrink_0()
                     .items_center()
+                    .justify_between()
                     .min_h_6()
                     .px_1()
-                    .child(ui::sidebar_section_title("Library")),
+                    .mb_1()
+                    .child(ui::sidebar_section_title("Library"))
+                    .child(ui::sidebar_toggle_button(true, true, move || {
+                        hide_ui.toggle_sidebar();
+                    })),
             )
-            .child(library),
+            .child(skills_row)
+            .child(mcp_row),
     )
     .child(view().h(px(1.0)).bg(SIDEBAR_HOVER))
     .child(
@@ -404,8 +425,12 @@ fn sidebar(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
             .flex_shrink(1.0)
             .child(registry::preset_list(
                 ui,
+                &presets,
                 &state.registry,
                 state.registry_active,
+                &state.skills,
+                state.skills_active,
+                skills_catalog.is_some(),
             )),
     )
     .child(view().h(px(1.0)).bg(SIDEBAR_HOVER))
@@ -417,6 +442,70 @@ fn sidebar(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
             .flex_shrink(1.0)
             .child(recent),
     )
+}
+
+fn sidebar_library_row(
+    title: &'static str,
+    accessibility_label: &'static str,
+    test_id: Option<&'static str>,
+    active: bool,
+    count: Option<usize>,
+    nouns: (&'static str, &'static str),
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let mut row = button()
+        .app_class(ui::SIDEBAR_PRESSABLE)
+        .selected(active)
+        .h_8()
+        .hover(move |style| {
+            style.bg(if active {
+                SELECTED_PROJECT
+            } else {
+                SIDEBAR_HOVER
+            })
+        })
+        .rounded_md()
+        .pl(px(6.))
+        .pr_2()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .text_color(SIDEBAR_FOREGROUND)
+        .accessibility_label(accessibility_label)
+        .bg(if active {
+            SELECTED_PROJECT
+        } else {
+            SIDEBAR_SURFACE
+        })
+        .on_press(on_press)
+        .child(ui::sidebar_indicator(active))
+        .child(
+            text(title)
+                .flex_1()
+                .truncate()
+                .text_size(px(13.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                }),
+        );
+    if let Some(id) = test_id {
+        row = row.test_id(id);
+    }
+    if let Some(count) = count {
+        let noun = if count == 1 { nouns.0 } else { nouns.1 };
+        row = row
+            .accessibility_description(format!("{count} {noun}"))
+            .child(
+                text(count.to_string())
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(SIDEBAR_SECONDARY)
+                    .text_right(),
+            );
+    }
+    row
 }
 
 fn recent_project_row(ui: &Ui, path: &Path, active: bool) -> impl IntoElement + use<> {
@@ -596,7 +685,7 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
         .px(px(28.0))
         .py_5()
         .gap(px(14.0))
-        .child(ui::breadcrumb("Projects", folder_name(&p.root)))
+        .child(ui::breadcrumb(ui, "Projects", folder_name(&p.root)))
         .child(header);
     for warning in &p.plan.warnings {
         body = body.child(text(warning.clone()));
@@ -664,7 +753,8 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
 
 fn workspace(ui: &Ui) -> impl IntoElement + use<> {
     let state = ui.workspace.borrow();
-    let mut right = view().flex_1().bg(WORKSPACE_SURFACE);
+    let sidebar_visible = ui.sidebar_visible.get();
+    let mut right = view().flex_1().min_w_0().bg(WORKSPACE_SURFACE);
     if !state.message.is_empty() {
         right = right.child(
             text(state.project.as_ref().map_or_else(
@@ -675,7 +765,9 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
         );
     }
     if state.registry_active {
-        right = right.child(registry::page(ui, &state.registry));
+        right = right.child(registry::page(ui, &state.registry, state.skills.catalog()));
+    } else if state.skills_active {
+        right = right.child(skills::page(ui, &state.skills, state.registry.registry()));
     } else if let Some(project) = &state.project {
         if let Some(detail) = &state.detail {
             right = right.child(inspector::page(ui, project, detail));
@@ -683,10 +775,27 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
             right = right.child(project_page(ui, project));
         }
     } else {
-        right = right
-            .items_center()
-            .justify_center()
-            .child(text("Open a project to view its Library."));
+        if !sidebar_visible {
+            let show_ui = ui.clone();
+            right = right.child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .flex_shrink_0()
+                    .px(px(28.0))
+                    .pt_5()
+                    .child(ui::sidebar_toggle_button(false, false, move || {
+                        show_ui.toggle_sidebar();
+                    })),
+            );
+        }
+        right = right.child(
+            view()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(text("Open a project to view its Library.")),
+        );
     }
     if let Some(confirmation) = &state.prompt {
         let title = "Apply over local changes?";
@@ -845,13 +954,24 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
         );
     }
 
-    view()
+    let key_ui = ui.clone();
+    let mut root = view()
         .flex_row()
         .flex_1()
         .bg(move || theme().background)
         .text_color(move || theme().foreground)
-        .child(sidebar(ui, &state))
-        .child(right)
+        .on_key_down(move |event: &KeyEvent| {
+            let shortcut = (event.modifiers.ctrl || event.modifiers.cmd)
+                && !event.modifiers.alt
+                && !event.modifiers.shift;
+            if shortcut && !event.repeat && event.key.eq_ignore_ascii_case("b") {
+                key_ui.toggle_sidebar();
+            }
+        });
+    if sidebar_visible {
+        root = root.child(sidebar(ui, &state));
+    }
+    root.child(right)
 }
 
 /// Root window for the native desktop app.
@@ -865,8 +985,15 @@ pub fn App() -> impl IntoElement + use<> {
             ..Workspace::default()
         })),
         revision: signal(0),
+        sidebar_visible: signal(
+            Storage::get_item("sidebar_visible")
+                .as_deref()
+                .map(|v| v != "false")
+                .unwrap_or(true),
+        ),
         browse: signal(library::Browse::default()),
         registry_filter: signal(registry::Filter::default()),
+        skills_filter: signal(skills::Filter::default()),
         add_preset: element_ref(),
         owner: Owner::current(),
     };

@@ -10,12 +10,12 @@ use crate::skills_manager::Catalog;
 
 use super::adapters::{NativeConfig, NativeEntry, render_with_capabilities};
 use super::capabilities::Capabilities;
+use super::eligible_agents;
 use super::journal::{
     EntryState, Fingerprint, Ownership, PendingFile, Recovery, State, Transition,
 };
 use super::paths::{Target, read_project_file};
 use super::registry::{self, Registry};
-use super::{eligible_agents, resolve_selection};
 
 /// Native file or ownership action shown to users during preview and review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -248,11 +248,11 @@ impl Snapshot {
         self.plan_scoped(path, manifest, catalog, None)
     }
 
-    pub(crate) fn cleanup_scope(&self, manifest: &Manifest) -> BTreeSet<String> {
+    pub(crate) fn cleanup_scope(&self, manifest: &Manifest, catalog: &Catalog) -> BTreeSet<String> {
         let Some(registry) = self.registry.registry() else {
             return BTreeSet::new();
         };
-        let selection = registry.selection(&manifest.mcp);
+        let selection = registry.selection(manifest, catalog);
         self.state
             .0
             .owned
@@ -348,13 +348,7 @@ fn plan_scoped_from(
     };
     plan.state_snapshot = snapshot;
     let needs_registry = scope.is_some()
-        || !manifest.mcp.presets.enabled.is_empty()
-        || manifest
-            .mcp
-            .servers
-            .enabled
-            .iter()
-            .any(|id| !manifest.mcp.servers.disabled.contains(id))
+        || manifest.mcps.has_enabled()
         || state.owned.values().any(|owned| !owned.is_empty())
         || !state.pending.is_empty();
     let empty = Registry::default();
@@ -377,13 +371,8 @@ fn plan_scoped_from(
             return plan;
         }
     };
-    let server_ids = registry.servers.keys().cloned().collect();
-    let presets = registry
-        .presets
-        .iter()
-        .map(|(id, preset)| (id.clone(), preset.members.clone()))
-        .collect();
-    let selection = resolve_selection(&manifest.mcp, &presets, &server_ids);
+    let server_ids: BTreeSet<String> = registry.servers.keys().cloned().collect();
+    let selection = registry.selection(manifest, catalog);
     plan.warnings.extend(
         selection
             .missing_presets
@@ -433,7 +422,7 @@ fn plan_scoped_from(
             selected: &selection.enabled_servers,
             known_selected: &known_selected,
             unresolved_preset: !selection.missing_presets.is_empty(),
-            disabled: &manifest.mcp.servers.disabled,
+            disabled: &selection.disabled_servers,
         };
         match read(target)
             .and_then(|source| plan_file(inputs, source.as_deref(), &mut plan.blockers))
@@ -455,7 +444,7 @@ struct FileInputs<'a> {
     selected: &'a BTreeSet<String>,
     known_selected: &'a BTreeSet<String>,
     unresolved_preset: bool,
-    disabled: &'a [String],
+    disabled: &'a BTreeSet<String>,
 }
 
 fn plan_file(
@@ -708,7 +697,9 @@ bearer_token_env_var = "FIXTURE_TOKEN"
             (&["local", "remote"][..], true, true),
         ] {
             let mut manifest = Manifest::default();
-            manifest.mcp.servers.enabled = selected.iter().map(|id| (*id).into()).collect();
+            for id in selected {
+                manifest.mcps.enable(*id);
+            }
             let result = plan_from(
                 &path,
                 &registry,

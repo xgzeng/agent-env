@@ -26,25 +26,105 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// Human-readable manifest key for a preset (`name` when non-empty, else registry `id`).
+    #[must_use]
+    pub fn preset_key<'a>(&'a self, id: &'a str) -> &'a str {
+        self.presets
+            .get(id)
+            .and_then(|preset| preset.name.as_deref())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(id)
+    }
+
+    /// Human-readable manifest key for a server (`name` when non-empty, else registry `id`).
+    #[must_use]
+    pub fn server_key<'a>(&'a self, id: &'a str) -> &'a str {
+        self.servers
+            .get(id)
+            .and_then(|server| server.name.as_deref())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(id)
+    }
+
+    /// Human-readable manifest keys for all presets defined in this registry.
+    #[must_use]
+    pub fn preset_keys(&self) -> BTreeSet<String> {
+        self.presets
+            .keys()
+            .map(|id| self.preset_key(id).to_owned())
+            .collect()
+    }
+
+    /// Resolves a preset reference (either its human-readable name or registry ID) to its registry ID.
+    #[must_use]
+    pub fn resolve_preset_id<'a>(&'a self, key: &str) -> Option<&'a str> {
+        self.presets
+            .iter()
+            .find(|(id, _)| self.preset_key(id) == key)
+            .map(|(id, _)| id.as_str())
+            .or_else(|| {
+                self.presets
+                    .contains_key(key)
+                    .then(|| self.presets.get_key_value(key).unwrap().0.as_str())
+            })
+    }
+
+    /// Resolves a server reference (either its human-readable name or registry ID) to its registry ID.
+    #[must_use]
+    pub fn resolve_server_id<'a>(&'a self, key: &str) -> Option<&'a str> {
+        self.servers
+            .iter()
+            .find(|(id, _)| self.server_key(id) == key)
+            .map(|(id, _)| id.as_str())
+            .or_else(|| {
+                self.servers
+                    .contains_key(key)
+                    .then(|| self.servers.get_key_value(key).unwrap().0.as_str())
+            })
+    }
+
     /// Resolves project server selections against the definitions currently available.
     #[must_use]
-    pub fn selection(&self, config: &crate::config::McpConfig) -> super::McpSelection {
-        let presets = self
-            .presets
-            .iter()
-            .map(|(id, preset)| (id.clone(), preset.members.clone()))
-            .collect();
-        let servers = self.servers.keys().cloned().collect();
-        super::resolve_selection(config, &presets, &servers)
+    pub fn selection(
+        &self,
+        manifest: &crate::config::Manifest,
+        catalog: &crate::skills_manager::Catalog,
+    ) -> super::McpSelection {
+        let mut presets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (id, preset) in &self.presets {
+            let key = self.preset_key(id).to_owned();
+            presets
+                .entry(key)
+                .or_default()
+                .extend(preset.members.iter().cloned());
+        }
+        let servers: BTreeSet<String> = self.servers.keys().cloned().collect();
+        let mut server_key_to_id = BTreeMap::new();
+        for id in self.servers.keys() {
+            server_key_to_id.insert(id.clone(), id.clone());
+            server_key_to_id.insert(self.server_key(id).to_owned(), id.clone());
+        }
+        let skill_presets = catalog.presets.iter().map(|p| p.name.clone()).collect();
+        super::resolve_selection(
+            &manifest.presets,
+            &manifest.mcps,
+            &presets,
+            &servers,
+            &server_key_to_id,
+            &skill_presets,
+        )
     }
 
     /// Enabled selections of the requested kind with no registry definition.
     pub fn missing_enabled(
         &self,
-        config: &crate::config::McpConfig,
+        manifest: &crate::config::Manifest,
+        catalog: &crate::skills_manager::Catalog,
         kind: crate::library::Kind,
     ) -> BTreeSet<String> {
-        let selection = self.selection(config);
+        let selection = self.selection(manifest, catalog);
         match kind {
             crate::library::Kind::McpServer => selection
                 .missing_servers

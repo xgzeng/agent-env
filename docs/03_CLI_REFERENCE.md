@@ -160,7 +160,7 @@ agent-env agents reset
 
 `agents list` shows project targeting, directory mappings, and shared-directory
 notes. Use the listed agent keys with `enable` and `disable`. The commands
-remove or add those keys in `[agents].disabled` for this project. `reset` clears
+remove or add those keys in `[agents]` (`<agent> = false`) for this project. `reset` clears
 all project exclusions. Eligible agents are installed locally, enabled
 globally in Skills Manager, and have a non-canonical skills directory or a
 known MCP target. For Antigravity CLI, an executable `agy` in an absolute

@@ -1,5 +1,6 @@
 //! Project root resolution and `.agent-env.toml` manifest codec.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,84 +15,176 @@ use crate::fs_ops::{
 /// Filename of the project selection manifest.
 pub const MANIFEST_FILE_NAME: &str = ".agent-env.toml";
 /// Highest manifest schema version this binary can read.
-pub const CURRENT_MANIFEST_VERSION: u32 = 2;
+pub const CURRENT_MANIFEST_VERSION: u32 = 1;
 
-const LEGACY_MANIFEST_VERSION: u32 = 1;
-const MCP_MANIFEST_VERSION: u32 = 2;
+const MANIFEST_HEADER: &str = "# Project-level presets, skill & MCP overrides, and agent exclusions for agent-env.\n# Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.\n";
 
-const MANIFEST_HEADER: &str = "# Project-level presets, skill overrides & agent exclusions for agent-env.\n# Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.\n";
-
-/// Enabled preset names for skills or stable preset IDs for MCP.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PresetsConfig {
-    #[serde(default)]
-    pub enabled: Vec<String>,
+/// A single item toggle in `.agent-env.toml`.
+///
+/// Accepts either boolean shorthand (`foo = true`) or a table
+/// (`foo = { enabled = true }` / `[section.foo]\nenabled = true`) on load,
+/// and serializes canonically as a boolean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToggleEntry {
+    pub enabled: bool,
 }
 
-/// `[skills]` section of `.agent-env.toml`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkillsConfig {
-    #[serde(default)]
-    pub enabled: Vec<String>,
-    #[serde(default)]
-    pub disabled: Vec<String>,
+impl ToggleEntry {
+    pub const ENABLED: Self = Self { enabled: true };
+    pub const DISABLED: Self = Self { enabled: false };
 }
 
-/// `[agents]` section of `.agent-env.toml`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentsConfig {
-    #[serde(default)]
-    pub disabled: Vec<String>,
+impl From<bool> for ToggleEntry {
+    fn from(enabled: bool) -> Self {
+        Self { enabled }
+    }
 }
 
-/// Direct server selections and overrides in `[mcp.servers]`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct McpServersConfig {
-    /// Server IDs explicitly selected by the project.
-    #[serde(default)]
-    pub enabled: Vec<String>,
-    /// Server IDs excluded regardless of direct or preset selection.
-    #[serde(default)]
-    pub disabled: Vec<String>,
+impl Serialize for ToggleEntry {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_bool(self.enabled)
+    }
 }
 
-/// Project MCP selections stored by stable ID.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct McpConfig {
-    /// Enabled preset IDs in `[mcp.presets]`.
-    #[serde(default)]
-    pub presets: PresetsConfig,
-    /// Server selections in `[mcp.servers]`.
-    #[serde(default)]
-    pub servers: McpServersConfig,
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawToggleTable {
+    enabled: bool,
 }
 
-impl McpConfig {
-    /// Returns whether the project has no stored MCP selections or overrides.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawToggleEntry {
+    Bool(bool),
+    Table(RawToggleTable),
+}
+
+impl<'de> Deserialize<'de> for ToggleEntry {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        match RawToggleEntry::deserialize(deserializer)? {
+            RawToggleEntry::Bool(enabled) => Ok(Self { enabled }),
+            RawToggleEntry::Table(table) => Ok(Self {
+                enabled: table.enabled,
+            }),
+        }
+    }
+}
+
+/// Key-value table mapping item names or IDs to enabled/disabled state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ToggleMap(pub BTreeMap<String, ToggleEntry>);
+
+impl ToggleMap {
+    /// Returns whether the table has no entries.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.presets.enabled.is_empty()
-            && self.servers.enabled.is_empty()
-            && self.servers.disabled.is_empty()
+        self.0.is_empty()
+    }
+
+    /// Returns whether at least one entry is enabled (`true`).
+    #[must_use]
+    pub fn has_enabled(&self) -> bool {
+        self.0.values().any(|entry| entry.enabled)
+    }
+
+    /// Returns the stored toggle state for `key`, if present.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<bool> {
+        self.0.get(key).map(|entry| entry.enabled)
+    }
+
+    /// Returns `true` iff `key` is explicitly set to `true`.
+    #[must_use]
+    pub fn is_enabled(&self, key: &str) -> bool {
+        self.get(key) == Some(true)
+    }
+
+    /// Returns `true` iff `key` is explicitly set to `false`.
+    #[must_use]
+    pub fn is_disabled(&self, key: &str) -> bool {
+        self.get(key) == Some(false)
+    }
+
+    /// Returns `true` iff `key` has any explicit entry (`true` or `false`).
+    #[must_use]
+    pub fn contains(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
+    /// Sets `key = true`.
+    pub fn enable(&mut self, key: impl Into<String>) {
+        self.0.insert(key.into(), ToggleEntry::ENABLED);
+    }
+
+    /// Sets `key = false`.
+    pub fn disable(&mut self, key: impl Into<String>) {
+        self.0.insert(key.into(), ToggleEntry::DISABLED);
+    }
+
+    /// Removes any explicit entry for `key`.
+    pub fn remove(&mut self, key: &str) -> Option<bool> {
+        self.0.remove(key).map(|entry| entry.enabled)
+    }
+
+    /// Removes all entries.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Retains only entries for which `f(key, enabled)` returns `true`.
+    pub fn retain(&mut self, mut f: impl FnMut(&str, bool) -> bool) {
+        self.0.retain(|key, entry| f(key.as_str(), entry.enabled));
+    }
+
+    /// Iterates over all keys set to `true` in deterministic sorted order.
+    pub fn enabled_keys(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .filter(|(_, entry)| entry.enabled)
+            .map(|(key, _)| key.as_str())
+    }
+
+    /// Iterates over all keys set to `false` in deterministic sorted order.
+    pub fn disabled_keys(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .filter(|(_, entry)| !entry.enabled)
+            .map(|(key, _)| key.as_str())
+    }
+
+    /// Iterates over all keys in deterministic sorted order.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
     }
 }
 
 /// Declarative project manifest stored at `<project-root>/.agent-env.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Manifest {
     #[serde(default = "default_version")]
     pub version: u32,
     #[serde(default = "default_gitignore")]
     pub gitignore: bool,
-    #[serde(default)]
-    pub presets: PresetsConfig,
-    #[serde(default)]
-    pub skills: SkillsConfig,
-    #[serde(default)]
-    pub agents: AgentsConfig,
-    /// MCP selections, omitted when empty.
-    #[serde(default, skip_serializing_if = "McpConfig::is_empty")]
-    pub mcp: McpConfig,
+    /// Enabled presets shared across Skills and MCP.
+    #[serde(default, skip_serializing_if = "ToggleMap::is_empty")]
+    pub presets: ToggleMap,
+    /// Explicit skill selections (`true`) and overrides (`false`).
+    #[serde(default, skip_serializing_if = "ToggleMap::is_empty")]
+    pub skills: ToggleMap,
+    /// Explicit MCP server selections (`true`) and overrides (`false`).
+    #[serde(default, skip_serializing_if = "ToggleMap::is_empty")]
+    pub mcps: ToggleMap,
+    /// Project-level agent exclusions (`false`).
+    #[serde(default, skip_serializing_if = "ToggleMap::is_empty")]
+    pub agents: ToggleMap,
 }
 
 impl Default for Manifest {
@@ -99,16 +192,16 @@ impl Default for Manifest {
         Self {
             version: default_version(),
             gitignore: true,
-            presets: PresetsConfig::default(),
-            skills: SkillsConfig::default(),
-            agents: AgentsConfig::default(),
-            mcp: McpConfig::default(),
+            presets: ToggleMap::default(),
+            skills: ToggleMap::default(),
+            mcps: ToggleMap::default(),
+            agents: ToggleMap::default(),
         }
     }
 }
 
 fn default_version() -> u32 {
-    LEGACY_MANIFEST_VERSION
+    CURRENT_MANIFEST_VERSION
 }
 
 fn default_gitignore() -> bool {
@@ -125,8 +218,8 @@ impl Manifest {
     ///
     /// # Errors
     ///
-    /// Rejects unreadable or malformed manifests, unsupported schema versions, and
-    /// MCP selections in v1 manifests. Unknown selection IDs are preserved.
+    /// Rejects unreadable or malformed manifests, unknown top-level fields, and
+    /// unsupported schema versions. Unknown selection keys inside tables are preserved.
     pub fn load(project_root: &Path) -> Result<Self, AppError> {
         let path = Self::path_in(project_root);
         let raw = match fs::read_to_string(&path) {
@@ -152,26 +245,14 @@ impl Manifest {
                 max_supported: CURRENT_MANIFEST_VERSION,
             });
         }
-        if manifest.version < MCP_MANIFEST_VERSION && !manifest.mcp.is_empty() {
-            return Err(AppError::McpSelectionsRequireVersionTwo { path });
-        }
 
         Ok(manifest)
     }
 
-    /// Sorts and deduplicates IDs and upgrades v1 when MCP selections are present.
-    pub fn normalize(&mut self) {
-        sort_dedup(&mut self.presets.enabled);
-        sort_dedup(&mut self.skills.enabled);
-        sort_dedup(&mut self.skills.disabled);
-        sort_dedup(&mut self.agents.disabled);
-        sort_dedup(&mut self.mcp.presets.enabled);
-        sort_dedup(&mut self.mcp.servers.enabled);
-        sort_dedup(&mut self.mcp.servers.disabled);
-        if self.version == LEGACY_MANIFEST_VERSION && !self.mcp.is_empty() {
-            self.version = MCP_MANIFEST_VERSION;
-        }
-    }
+    /// Normalizes the manifest in place before comparison or serialization.
+    ///
+    /// `ToggleMap` uses `BTreeMap`, so keys are already deduplicated and sorted.
+    pub fn normalize(&mut self) {}
 
     /// Serializes a normalized copy of this manifest to deterministic TOML text.
     pub fn to_toml_string(&self) -> Result<String, AppError> {
@@ -189,11 +270,6 @@ impl Manifest {
         let content = self.to_toml_string()?;
         atomic_write_bytes(&path, content.as_bytes())
     }
-}
-
-fn sort_dedup(vec: &mut Vec<String>) {
-    vec.sort();
-    vec.dedup();
 }
 
 /// Uses an explicit `--project` path or defaults to the current working directory.
@@ -279,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_defaults_normalization_roundtrip_and_version_check() {
+    fn manifest_defaults_roundtrip_and_version_check() {
         let tmp = TempDir::new().unwrap();
         let proj = tmp.path().join("proj");
         fs::create_dir_all(&proj).unwrap();
@@ -290,29 +366,55 @@ mod tests {
         assert_eq!(empty.version, 1);
         assert_eq!(snapshot_hash(&Manifest::path_in(&proj)).unwrap(), None);
 
-        // Unsorted duplicates normalize deterministically on save and preserve unknown items
-        let mut m = Manifest {
-            version: 1,
-            gitignore: true,
-            ..Manifest::default()
-        };
-        m.presets.enabled = vec!["Rust".into(), "Alpha".into(), "Rust".into()];
-        m.skills.enabled = vec!["zeta".into(), "unknown-skill".into(), "alpha".into()];
-        m.skills.disabled = vec!["b".into(), "a".into(), "b".into()];
-        m.agents.disabled = vec!["cursor".into(), "codex".into(), "cursor".into()];
+        // Deterministic sorted keys and preservation of unknown items
+        let mut m = Manifest::default();
+        m.presets.enable("Rust");
+        m.presets.enable("Alpha");
+        m.skills.enable("zeta");
+        m.skills.enable("unknown-skill");
+        m.skills.enable("alpha");
+        m.skills.disable("b");
+        m.skills.disable("a");
+        m.mcps.enable("local-search");
+        m.mcps.disable("remote-search");
+        m.agents.disable("cursor");
+        m.agents.disable("codex");
 
         m.save(&proj, &[]).unwrap();
-        let h1 = snapshot_hash(&Manifest::path_in(&proj)).unwrap();
-        assert!(h1.is_some());
+        let raw = fs::read_to_string(Manifest::path_in(&proj)).unwrap();
+        assert!(raw.contains("[presets]\nAlpha = true\nRust = true"));
+        assert!(raw.contains(
+            "[skills]\na = false\nalpha = true\nb = false\nunknown-skill = true\nzeta = true"
+        ));
+        assert!(raw.contains("[mcps]\nlocal-search = true\nremote-search = false"));
+        assert!(raw.contains("[agents]\ncodex = false\ncursor = false"));
 
         let reloaded = Manifest::load(&proj).unwrap();
-        assert_eq!(reloaded.presets.enabled, vec!["Alpha", "Rust"]);
+        assert_eq!(reloaded, m);
         assert_eq!(
-            reloaded.skills.enabled,
+            reloaded.presets.enabled_keys().collect::<Vec<_>>(),
+            vec!["Alpha", "Rust"]
+        );
+        assert_eq!(
+            reloaded.skills.enabled_keys().collect::<Vec<_>>(),
             vec!["alpha", "unknown-skill", "zeta"]
         );
-        assert_eq!(reloaded.skills.disabled, vec!["a", "b"]);
-        assert_eq!(reloaded.agents.disabled, vec!["codex", "cursor"]);
+        assert_eq!(
+            reloaded.skills.disabled_keys().collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
+        assert_eq!(
+            reloaded.mcps.enabled_keys().collect::<Vec<_>>(),
+            vec!["local-search"]
+        );
+        assert_eq!(
+            reloaded.mcps.disabled_keys().collect::<Vec<_>>(),
+            vec!["remote-search"]
+        );
+        assert_eq!(
+            reloaded.agents.disabled_keys().collect::<Vec<_>>(),
+            vec!["codex", "cursor"]
+        );
         assert!(reloaded.gitignore);
 
         // Unsupported version fails fast
@@ -322,64 +424,100 @@ mod tests {
             err,
             AppError::UnsupportedVersion {
                 found: 99,
-                max_supported: 2,
+                max_supported: 1,
                 ..
             }
         ));
     }
 
     #[test]
-    fn versionless_skill_manifest_stays_v1_and_omits_mcp_tables() {
+    fn manifest_accepts_both_boolean_and_table_entries() {
         let tmp = TempDir::new().unwrap();
         let path = Manifest::path_in(tmp.path());
-        fs::write(&path, "[skills]\nenabled = ['rust']\n").unwrap();
+        fs::write(
+            &path,
+            r#"
+version = 1
 
-        let mut manifest = Manifest::load(tmp.path()).unwrap();
-        manifest.skills.enabled.push("review".into());
+[presets]
+Rust = true
+search = { enabled = true }
+
+[presets.extra]
+enabled = false
+
+[skills]
+alpha = true
+beta = { enabled = false }
+
+[skills.gamma]
+enabled = true
+
+[mcps]
+local = { enabled = true }
+remote = false
+
+[agents]
+codex = { enabled = false }
+cursor = true
+"#,
+        )
+        .unwrap();
+
+        let manifest = Manifest::load(tmp.path()).unwrap();
+        assert!(manifest.presets.is_enabled("Rust"));
+        assert!(manifest.presets.is_enabled("search"));
+        assert!(manifest.presets.is_disabled("extra"));
+        assert!(manifest.skills.is_enabled("alpha"));
+        assert!(manifest.skills.is_disabled("beta"));
+        assert!(manifest.skills.is_enabled("gamma"));
+        assert!(manifest.mcps.is_enabled("local"));
+        assert!(manifest.mcps.is_disabled("remote"));
+        assert!(manifest.agents.is_disabled("codex"));
+        assert!(!manifest.agents.is_disabled("cursor"));
+
+        // Re-saving writes canonical boolean form
         manifest.save(tmp.path(), &[]).unwrap();
-
-        let saved = fs::read_to_string(path).unwrap();
-        assert!(saved.contains("version = 1"));
-        assert!(!saved.contains("[mcp"));
-        assert_eq!(
-            Manifest::load(tmp.path()).unwrap().skills.enabled,
-            ["review", "rust"]
-        );
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("search = true"));
+        assert!(saved.contains("beta = false"));
+        assert!(saved.contains("gamma = true"));
+        assert!(saved.contains("local = true"));
+        assert!(saved.contains("codex = false"));
+        assert_eq!(Manifest::load(tmp.path()).unwrap(), manifest);
     }
 
     #[test]
-    fn first_mcp_selection_upgrades_and_empty_cleanup_retains_v2() {
+    fn manifest_omits_empty_sections_and_rejects_legacy_or_invalid_fields() {
         let tmp = TempDir::new().unwrap();
+        let path = Manifest::path_in(tmp.path());
+
         let mut manifest = Manifest::default();
-        manifest.mcp.presets.enabled = vec!["tools".into(), "tools".into()];
-        manifest.mcp.servers.enabled = vec!["zeta".into(), "alpha".into(), "zeta".into()];
-        manifest.mcp.servers.disabled = vec!["missing".into(), "missing".into()];
+        manifest.skills.enable("rust");
         manifest.save(tmp.path(), &[]).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("version = 1"));
+        assert!(saved.contains("[skills]\nrust = true"));
+        assert!(!saved.contains("[presets]"));
+        assert!(!saved.contains("[mcps]"));
+        assert!(!saved.contains("[agents]"));
 
-        let mut saved = Manifest::load(tmp.path()).unwrap();
-        assert_eq!(saved.version, 2);
-        assert_eq!(saved.mcp.presets.enabled, ["tools"]);
-        assert_eq!(saved.mcp.servers.enabled, ["alpha", "zeta"]);
-        assert_eq!(saved.mcp.servers.disabled, ["missing"]);
+        // Legacy [mcp] section is rejected
+        fs::write(&path, "version = 1\n[mcp.servers]\nfoo = true\n").unwrap();
+        assert!(matches!(
+            Manifest::load(tmp.path()),
+            Err(AppError::ConfigParse { .. })
+        ));
 
-        saved.mcp = Default::default();
-        saved.save(tmp.path(), &[]).unwrap();
-        assert_eq!(Manifest::load(tmp.path()).unwrap(), saved);
-    }
-
-    #[test]
-    fn v1_rejects_nonempty_mcp_selections() {
-        let tmp = TempDir::new().unwrap();
-        for version in ["", "version = 1\n"] {
-            fs::write(
-                Manifest::path_in(tmp.path()),
-                format!("{version}[mcp.servers]\ndisabled = ['missing']\n"),
-            )
-            .unwrap();
-            assert!(matches!(
-                Manifest::load(tmp.path()),
-                Err(AppError::McpSelectionsRequireVersionTwo { .. })
-            ));
-        }
+        // Unknown fields inside table entry are rejected
+        fs::write(
+            &path,
+            "version = 1\n[skills]\nfoo = { enabled = true, extra = 1 }\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            Manifest::load(tmp.path()),
+            Err(AppError::ConfigParse { .. })
+        ));
     }
 }

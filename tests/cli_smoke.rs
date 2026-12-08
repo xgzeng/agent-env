@@ -240,9 +240,9 @@ fn skill_command_preserves_v2_mcp_selections() {
     fs::create_dir(&project).unwrap();
 
     let mut manifest = Manifest::default();
-    manifest.mcp.presets.enabled.push("tools".into());
-    manifest.mcp.servers.enabled.push("shared-server".into());
-    manifest.mcp.servers.disabled.push("missing-server".into());
+    manifest.presets.enable("tools");
+    manifest.mcps.enable("shared-server");
+    manifest.mcps.disable("missing-server");
     manifest.save(&project, &[]).unwrap();
 
     let output = Command::new(bin())
@@ -261,9 +261,10 @@ fn skill_command_preserves_v2_mcp_selections() {
     );
 
     let saved = Manifest::load(&project).unwrap();
-    assert_eq!(saved.version, 2);
-    assert_eq!(saved.skills.enabled, ["alpha"]);
-    assert_eq!(saved.mcp, manifest.mcp);
+    assert_eq!(saved.version, 1);
+    assert_eq!(saved.skills.enabled_keys().collect::<Vec<_>>(), ["alpha"]);
+    assert_eq!(saved.presets, manifest.presets);
+    assert_eq!(saved.mcps, manifest.mcps);
     assert_eq!(McpState::load(&project, &[]).unwrap(), McpState::default());
 }
 
@@ -491,17 +492,23 @@ command = "fixture-extra"
     assert!(!run(&["enable", "alpha", "missing"]).status.success());
     assert!(!Manifest::path_in(&project).exists());
     ok(&["enable", "--mcp", "alpha"]);
-    assert!(load().skills.enabled.is_empty());
-    assert_eq!(load().mcp.servers.enabled, ["alpha"]);
+    assert!(load().skills.is_empty());
+    assert_eq!(load().mcps.enabled_keys().collect::<Vec<_>>(), ["alpha"]);
     ok(&["disable", "--mcp", "alpha"]);
     ok(&["enable", "--skill", "alpha"]);
-    assert_eq!(load().skills.enabled, ["alpha"]);
-    assert_eq!(load().mcp.servers.disabled, ["alpha"]);
+    assert_eq!(load().skills.enabled_keys().collect::<Vec<_>>(), ["alpha"]);
+    assert_eq!(load().mcps.disabled_keys().collect::<Vec<_>>(), ["alpha"]);
 
     ok(&["enable", "alpha", "beta", "extra"]);
-    assert_eq!(load().skills.enabled, ["alpha", "beta"]);
-    assert_eq!(load().mcp.servers.enabled, ["alpha", "extra"]);
-    assert!(load().mcp.servers.disabled.is_empty());
+    assert_eq!(
+        load().skills.enabled_keys().collect::<Vec<_>>(),
+        ["alpha", "beta"]
+    );
+    assert_eq!(
+        load().mcps.enabled_keys().collect::<Vec<_>>(),
+        ["alpha", "extra"]
+    );
+    assert!(load().mcps.disabled_keys().next().is_none());
     let local = project.join(".agents/skills/alpha/SKILL.md");
     assert!(local.is_file());
     assert!(!project.join(".codex/config.toml").exists());
@@ -511,20 +518,22 @@ command = "fixture-extra"
     assert!(!run(&["disable", "alpha"]).status.success());
     assert_eq!(load(), before);
     ok(&["--force", "disable", "--skill", "alpha"]);
-    assert_eq!(load().skills.enabled, ["beta"]);
-    assert_eq!(load().mcp.servers.enabled, ["alpha", "extra"]);
+    assert_eq!(load().skills.enabled_keys().collect::<Vec<_>>(), ["beta"]);
+    assert_eq!(
+        load().mcps.enabled_keys().collect::<Vec<_>>(),
+        ["alpha", "extra"]
+    );
     ok(&["enable", "--skill", "alpha"]);
     ok(&["disable", "--mcp", "alpha"]);
     assert!(local.is_file());
-    assert_eq!(load().mcp.servers.disabled, ["alpha"]);
+    assert_eq!(load().mcps.disabled_keys().collect::<Vec<_>>(), ["alpha"]);
     ok(&["enable", "--mcp", "alpha"]);
     ok(&["disable", "alpha"]);
     assert!(!local.is_file());
-    assert_eq!(load().mcp.servers.disabled, ["alpha"]);
+    assert_eq!(load().mcps.disabled_keys().collect::<Vec<_>>(), ["alpha"]);
 
     ok(&["preset", "enable", "Core"]);
-    assert_eq!(load().presets.enabled, ["Core"]);
-    assert_eq!(load().mcp.presets.enabled, ["Core"]);
+    assert_eq!(load().presets.enabled_keys().collect::<Vec<_>>(), ["Core"]);
     let report = ok(&["preset", "list"]);
     assert!(report.contains("Skill presets:") && report.contains("MCP preset [Core]"));
     assert!(!ok(&["preset", "list", "--skill"]).contains("MCP preset [Core]"));
@@ -535,12 +544,11 @@ command = "fixture-extra"
             .success()
     );
     ok(&["preset", "disable", "Core"]);
-    assert!(load().presets.enabled.is_empty());
-    assert!(load().mcp.presets.enabled.is_empty());
+    assert!(load().presets.is_empty());
 
     fs::remove_file(&registry).unwrap();
     ok(&["disable", "extra"]);
-    assert!(load().mcp.servers.enabled.is_empty());
+    assert!(!load().mcps.has_enabled());
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -594,11 +602,17 @@ command = "local-tool"
     run(&one, &["preset", "enable", "--mcp", "tools", "uncertain"]);
     run(&two, &["enable", "--mcp", "search"]);
     let one_manifest = Manifest::load(&one).unwrap();
-    assert_eq!(one_manifest.mcp.presets.enabled, ["tools", "uncertain"]);
-    assert!(one_manifest.mcp.servers.enabled.is_empty());
+    assert_eq!(
+        one_manifest.presets.enabled_keys().collect::<Vec<_>>(),
+        ["tools", "uncertain"]
+    );
+    assert!(one_manifest.mcps.is_empty());
     let two_manifest = Manifest::load(&two).unwrap();
-    assert!(two_manifest.mcp.presets.enabled.is_empty());
-    assert_eq!(two_manifest.mcp.servers.enabled, ["search"]);
+    assert!(two_manifest.presets.is_empty());
+    assert_eq!(
+        two_manifest.mcps.enabled_keys().collect::<Vec<_>>(),
+        ["Original display name"]
+    );
     let one_preview = run(&one, &["sync", "--mcp", "--dry-run"]);
     assert!(one_preview.contains("'local'") && one_preview.contains("'search'"));
     run(&one, &["sync"]);
@@ -641,14 +655,7 @@ command = "local-tool"
     fs::write(&registry, format!("version = 1\n{changed_definition}")).unwrap();
     assert!(run(&one, &["sync", "--mcp"]).contains("missing MCP preset 'tools'"));
     assert_eq!(fs::read_to_string(&one_native).unwrap(), changed_native);
-    assert!(
-        Manifest::load(&one)
-            .unwrap()
-            .mcp
-            .servers
-            .disabled
-            .contains(&"local".to_string())
-    );
+    assert!(Manifest::load(&one).unwrap().mcps.is_disabled("local"));
 
     // Removing a definition keeps the verified deployment until explicit disable.
     fs::write(
@@ -718,7 +725,7 @@ env = { CHILD_TOKEN = "SOURCE_TOKEN" }
             .unwrap()
     };
     let mut manifest = Manifest::default();
-    manifest.mcp.presets.enabled.push("pair".into());
+    manifest.presets.enable("pair");
     manifest.save(&project, &[]).unwrap();
     let files_before = fs::read_dir(&project).unwrap().count();
     let manifest_before = fs::read(project.join(".agent-env.toml")).unwrap();
@@ -939,8 +946,12 @@ fn canonical_agents_stage_mcp_removal_and_respect_global_eligibility() {
             .contains("mcp_servers.alpha")
     );
     assert_eq!(
-        Manifest::load(&project).unwrap().mcp.presets.enabled,
-        ["core"]
+        Manifest::load(&project)
+            .unwrap()
+            .presets
+            .enabled_keys()
+            .collect::<Vec<_>>(),
+        ["Core"]
     );
 }
 
@@ -1002,7 +1013,7 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
         .save(&ProjectLock::try_acquire(&project, &[]).unwrap(), &[])
         .unwrap();
     let mut manifest = Manifest::default();
-    manifest.mcp.servers.enabled.push("example".into());
+    manifest.mcps.enable("example");
     manifest.save(&project, &[]).unwrap();
 
     let run = |args: &[&str], expected| {
@@ -1174,7 +1185,7 @@ API_KEY = "AGENT_ENV_CLI_CHECK_MISSING_ENV_999"
     fs::write(config_dir.join("mcp.toml"), registry_toml).unwrap();
     fs::write(
         proj.join(".agent-env.toml"),
-        "version = 2\n[mcp.servers]\nenabled = [\"good\"]\n",
+        "version = 1\n[mcps]\ngood = true\n",
     )
     .unwrap();
 

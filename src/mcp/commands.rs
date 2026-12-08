@@ -96,17 +96,22 @@ fn change_selections(
     changes: &[SelectionChange],
     registry_path: &Path,
 ) -> Result<(), AppError> {
-    let registry = if changes.iter().any(|change| {
+    let requires_registry = changes.iter().any(|change| {
         matches!(
             change,
             SelectionChange::EnableServer(_) | SelectionChange::EnablePreset(_)
         )
-    }) {
+    });
+    let registry = if requires_registry {
         registry::load(registry_path)?
     } else {
-        None
+        registry::load(registry_path).ok().flatten()
     };
     change_selections_from_registry(manifest, changes, registry.as_ref(), registry_path)
+}
+
+fn valid_selection_key(key: &str) -> bool {
+    !key.trim().is_empty() && !key.chars().any(char::is_control)
 }
 
 pub(crate) fn change_selections_from_registry(
@@ -115,68 +120,90 @@ pub(crate) fn change_selections_from_registry(
     registry: Option<&registry::Registry>,
     registry_path: &Path,
 ) -> Result<(), AppError> {
+    let mut resolved = Vec::with_capacity(changes.len());
     for change in changes {
-        let id = match change {
+        let key = match change {
             SelectionChange::EnableServer(id)
             | SelectionChange::DisableServer(id)
             | SelectionChange::EnablePreset(id)
             | SelectionChange::DisablePreset(id) => id,
         };
-        if !valid_id(id) {
+        if !valid_selection_key(key) {
             return Err(AppError::McpApply {
-                reason: "invalid MCP selection ID".into(),
+                reason: "invalid MCP selection name".into(),
             });
         }
-        let exists = match (change, registry) {
-            (SelectionChange::EnableServer(id), Some(registry)) => {
-                registry.servers.contains_key(id)
+        let manifest_key = match (change, registry) {
+            (SelectionChange::EnableServer(key), Some(registry)) => {
+                let Some(id) = registry.resolve_server_id(key) else {
+                    return Err(AppError::McpApply {
+                        reason: format!("unknown MCP selection '{key}'"),
+                    });
+                };
+                registry.server_key(id).to_owned()
             }
-            (SelectionChange::EnablePreset(id), Some(registry)) => {
-                registry.presets.contains_key(id)
+            (SelectionChange::EnablePreset(key), Some(registry)) => {
+                let Some(id) = registry.resolve_preset_id(key) else {
+                    return Err(AppError::McpApply {
+                        reason: format!("unknown MCP selection '{key}'"),
+                    });
+                };
+                registry.preset_key(id).to_owned()
             }
             (SelectionChange::EnableServer(_) | SelectionChange::EnablePreset(_), None) => {
                 return Err(AppError::McpApply {
                     reason: format!("MCP registry is missing at '{}'", registry_path.display()),
                 });
             }
-            _ => true,
+            (SelectionChange::DisableServer(key), Some(registry)) => registry
+                .resolve_server_id(key)
+                .map_or_else(|| key.clone(), |id| registry.server_key(id).to_owned()),
+            (SelectionChange::DisablePreset(key), Some(registry)) => registry
+                .resolve_preset_id(key)
+                .map_or_else(|| key.clone(), |id| registry.preset_key(id).to_owned()),
+            (SelectionChange::DisableServer(key) | SelectionChange::DisablePreset(key), None) => {
+                key.clone()
+            }
         };
-        if !exists {
-            return Err(AppError::McpApply {
-                reason: format!("unknown MCP selection '{id}'"),
-            });
-        }
+        resolved.push((change, manifest_key));
     }
-    for change in changes {
-        apply_selection(manifest, change);
+    for (change, manifest_key) in resolved {
+        match change {
+            SelectionChange::EnableServer(raw) => {
+                if raw != &manifest_key {
+                    manifest.mcps.remove(raw);
+                }
+                manifest.mcps.enable(manifest_key);
+            }
+            SelectionChange::DisableServer(raw) => {
+                if raw != &manifest_key {
+                    manifest.mcps.remove(raw);
+                }
+                manifest.mcps.disable(manifest_key);
+            }
+            SelectionChange::EnablePreset(raw) => {
+                if raw != &manifest_key {
+                    manifest.presets.remove(raw);
+                }
+                manifest.presets.enable(manifest_key);
+            }
+            SelectionChange::DisablePreset(raw) => {
+                manifest.presets.remove(raw);
+                manifest.presets.remove(&manifest_key);
+            }
+        }
     }
     Ok(())
 }
 
 pub(crate) fn apply_selection(manifest: &mut Manifest, change: &SelectionChange) {
     match change {
-        SelectionChange::EnableServer(id) => {
-            manifest
-                .mcp
-                .servers
-                .disabled
-                .retain(|existing| existing != id);
-            manifest.mcp.servers.enabled.push(id.clone());
+        SelectionChange::EnableServer(id) => manifest.mcps.enable(id.clone()),
+        SelectionChange::DisableServer(id) => manifest.mcps.disable(id.clone()),
+        SelectionChange::EnablePreset(id) => manifest.presets.enable(id.clone()),
+        SelectionChange::DisablePreset(id) => {
+            manifest.presets.remove(id);
         }
-        SelectionChange::DisableServer(id) => {
-            manifest
-                .mcp
-                .servers
-                .enabled
-                .retain(|existing| existing != id);
-            manifest.mcp.servers.disabled.push(id.clone());
-        }
-        SelectionChange::EnablePreset(id) => manifest.mcp.presets.enabled.push(id.clone()),
-        SelectionChange::DisablePreset(id) => manifest
-            .mcp
-            .presets
-            .enabled
-            .retain(|existing| existing != id),
     }
 }
 
@@ -403,14 +430,15 @@ pub enum RegistryListing {
 pub fn registry_listing(
     registry: &registry::Registry,
     manifest: &Manifest,
+    catalog: &Catalog,
     listing: RegistryListing,
 ) -> String {
-    let selection = registry.selection(&manifest.mcp);
+    let selection = registry.selection(manifest, catalog);
     let mut text = String::new();
     use std::fmt::Write;
     if matches!(listing, RegistryListing::All) {
         for (id, server) in &registry.servers {
-            let status = if manifest.mcp.servers.disabled.contains(id) {
+            let status = if selection.disabled_servers.contains(id) {
                 "Disabled override"
             } else if selection.enabled_servers.contains(id) {
                 "Enabled"
@@ -426,7 +454,7 @@ pub fn registry_listing(
         }
     }
     for (id, preset) in &registry.presets {
-        let status = if manifest.mcp.presets.enabled.contains(id) {
+        let status = if manifest.presets.is_enabled(registry.preset_key(id)) {
             "Enabled"
         } else {
             "Available"

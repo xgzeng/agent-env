@@ -16,7 +16,7 @@ pub use plan::{
 };
 pub use state::{
     AgentState, EvaluatedSkill, ProjectState, RepairReason, SkillProvenance, SkillStatus,
-    evaluate_project,
+    evaluate_project, evaluate_project_with_known_mcp_presets,
 };
 
 /// Plans and commits a single mutation intent in one call.

@@ -29,7 +29,7 @@ fn sync_dry_run_previews_changes_without_writing() {
     assert!(String::from_utf8_lossy(&empty.stdout).contains("No changes planned."));
     assert_eq!(fs::read_dir(&ws.project).unwrap().count(), 0);
 
-    let manifest = b"[skills]\nenabled = [\"review\"]\n";
+    let manifest = b"[skills]\nreview = true\n";
     let manifest_path = Manifest::path_in(&ws.project);
     fs::write(&manifest_path, manifest).unwrap();
     let preview = ws.run_cli(&["sync", "--dry-run"]);
@@ -73,7 +73,7 @@ fn sync_dry_run_previews_changes_without_writing() {
 
     // Simulate removing a skill from the manifest in Git, then preview cleanup.
     fs::write(&local, "# Central\n").unwrap();
-    fs::write(&manifest_path, "[skills]\nenabled = []\n").unwrap();
+    fs::write(&manifest_path, "[skills]\n").unwrap();
     let stale = ws.run_cli(&["sync", "--dry-run"]);
     assert!(stale.status.success());
     let stdout = String::from_utf8_lossy(&stale.stdout);
@@ -96,11 +96,7 @@ fn sync_dry_run_reports_hard_blockers_even_with_force() {
     ws.write_catalog_cli(&catalog);
     let external = TempDir::new().unwrap();
     symlink(external.path(), ws.project.join(".codex")).unwrap();
-    fs::write(
-        Manifest::path_in(&ws.project),
-        "[skills]\nenabled = [\"review\"]\n",
-    )
-    .unwrap();
+    fs::write(Manifest::path_in(&ws.project), "[skills]\nreview = true\n").unwrap();
 
     let preview = ws.run_cli(&["sync", "--dry-run", "--force"]);
     assert!(!preview.status.success());
@@ -135,7 +131,11 @@ fn acceptance_2_missing_preset_safeguards() {
     };
     m.save(&ws.project, &[]).unwrap();
 
-    assert!(ws.run_cli(&["preset", "enable", "Rust", "Jeffrey"]).status.success());
+    assert!(
+        ws.run_cli(&["preset", "enable", "Rust", "Jeffrey"])
+            .status
+            .success()
+    );
     assert!(ws.run_cli(&["disable", "rust-review"]).status.success());
 
     let local_skill = ws.project.join(".agents/skills/my-local-skill");
@@ -153,18 +153,30 @@ fn acceptance_2_missing_preset_safeguards() {
     // Run sync + preset disable Jeffrey
     let sync_out = ws.run_cli(&["sync"]);
     assert!(sync_out.status.success());
-    assert!(ws.run_cli(&["preset", "disable", "Jeffrey"]).status.success());
+    assert!(
+        ws.run_cli(&["preset", "disable", "Jeffrey"])
+            .status
+            .success()
+    );
 
     // (a) Missing Preset reported & deployed Rust skills (plus deferred jeff-skill while Rust is missing) preserved
     let st_out = ws.run_cli(&["status"]);
     assert!(String::from_utf8_lossy(&st_out.stdout).contains("Missing Preset(s): Rust"));
-    assert!(ws.project.join(".agents/skills/rust-best-practices").is_dir());
-    assert!(ws.project.join(".codex/skills/rust-best-practices").is_symlink());
+    assert!(
+        ws.project
+            .join(".agents/skills/rust-best-practices")
+            .is_dir()
+    );
+    assert!(
+        ws.project
+            .join(".codex/skills/rust-best-practices")
+            .is_symlink()
+    );
     assert!(ws.project.join(".agents/skills/jeff-skill").is_dir());
 
     // (b) rust-review remains preserved in [skills] disabled
     let manifest = Manifest::load(&ws.project).unwrap();
-    assert!(manifest.skills.disabled.contains(&"rust-review".to_string()));
+    assert!(manifest.skills.is_disabled("rust-review"));
 
     // (c) .gitignore retains entries for preserved copies, symlinks, state ledger, and lock file;
     // git status reports zero newly untracked managed files (ignore .gitignore & .agent-env.toml check separately).
@@ -174,21 +186,31 @@ fn acceptance_2_missing_preset_safeguards() {
     assert!(gi.contains("/.agent-env.lock"));
 
     let porcelain = common::git_status_porcelain(&ws.project);
-    assert!(!porcelain.contains("rust-best-practices"), "porcelain: {porcelain}");
+    assert!(
+        !porcelain.contains("rust-best-practices"),
+        "porcelain: {porcelain}"
+    );
     assert!(
         !porcelain.contains(".agent-env.lock"),
         "porcelain: {porcelain}"
     );
 
     // While Rust is still missing, explicit `disable rust-best-practices` removes it and records override
-    assert!(ws.run_cli(&["disable", "rust-best-practices"]).status.success());
-    assert!(!ws.project.join(".agents/skills/rust-best-practices").exists());
+    assert!(
+        ws.run_cli(&["disable", "rust-best-practices"])
+            .status
+            .success()
+    );
+    assert!(
+        !ws.project
+            .join(".agents/skills/rust-best-practices")
+            .exists()
+    );
     assert!(
         Manifest::load(&ws.project)
             .unwrap()
             .skills
-            .disabled
-            .contains(&"rust-best-practices".to_string())
+            .is_disabled("rust-best-practices")
     );
 
     // Restore Rust WITHOUT rust-review (upstream dropped rust-review) + add a clean dropped member
@@ -209,13 +231,22 @@ fn acceptance_2_missing_preset_safeguards() {
         &StateLedger::load(&ws.project).unwrap(),
     )
     .unwrap();
-    assert_eq!(state.skills["rust-review"].status, SkillStatus::DisabledOverride);
+    assert_eq!(
+        state.skills["rust-review"].status,
+        SkillStatus::DisabledOverride
+    );
     assert_eq!(
         state.skills["rust-best-practices"].status,
         SkillStatus::DisabledOverride
     );
-    assert_eq!(state.skills["my-local-skill"].status, SkillStatus::Unmanaged);
-    assert_eq!(state.skills["rust-extra"].status, SkillStatus::EnabledInSync);
+    assert_eq!(
+        state.skills["my-local-skill"].status,
+        SkillStatus::Unmanaged
+    );
+    assert_eq!(
+        state.skills["rust-extra"].status,
+        SkillStatus::EnabledInSync
+    );
     assert!(!ws.project.join(".agents/skills/jeff-skill").exists());
 
     // Upstream drops rust-extra -> clean member cleaned up on sync
@@ -270,7 +301,10 @@ fn acceptance_3_embedded_git_protection() {
 
     let forced_upd = ws.run_cli(&["--force", "sync", "--update"]);
     assert!(forced_upd.status.success());
-    assert_eq!(fs::read_to_string(skill_dir.join("SKILL.md")).unwrap(), "# V2\n");
+    assert_eq!(
+        fs::read_to_string(skill_dir.join("SKILL.md")).unwrap(),
+        "# V2\n"
+    );
     assert!(!skill_dir.join(".git").exists());
 }
 
@@ -287,7 +321,7 @@ fn acceptance_7_unmanaged_collision_vs_fresh_clone_adoption() {
 
     // Pre-populate manifest with `review` enabled
     let mut m = Manifest::default();
-    m.skills.enabled = vec!["review".into()];
+    m.skills.enable("review");
     m.save(&ws.project, &[]).unwrap();
 
     // (a) Differing unrecorded copy -> Conflict (Unmanaged) refuses until --force
@@ -302,9 +336,18 @@ fn acceptance_7_unmanaged_collision_vs_fresh_clone_adoption() {
     // (b) Byte-identical unrecorded copy (fresh clone) -> adopts cleanly without --force
     fs::write(local_dir.join("SKILL.md"), "# Central\n").unwrap();
     let adopted = ws.run_cli(&["sync"]);
-    assert!(adopted.status.success(), "{}", String::from_utf8_lossy(&adopted.stderr));
+    assert!(
+        adopted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&adopted.stderr)
+    );
     assert!(ws.project.join(".codex/skills/review").is_symlink());
-    assert!(StateLedger::load(&ws.project).unwrap().deployed.contains_key("review"));
+    assert!(
+        StateLedger::load(&ws.project)
+            .unwrap()
+            .deployed
+            .contains_key("review")
+    );
 }
 
 #[test]
@@ -384,7 +427,7 @@ fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() 
     assert!(ws.run_cli(&["preset", "enable", "P"]).status.success());
     assert!(ws.run_cli(&["enable", "s"]).status.success());
     let m1 = Manifest::load(&ws.project).unwrap();
-    assert!(m1.skills.enabled.is_empty());
+    assert!(m1.skills.is_empty());
 
     assert!(ws.run_cli(&["preset", "disable", "P"]).status.success());
     assert!(!ws.project.join(".agents/skills/s").exists());
@@ -392,7 +435,7 @@ fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() 
     // (b) User disabled s under P, then upstream removes s from P -> stale override
     assert!(ws.run_cli(&["preset", "enable", "P"]).status.success());
     assert!(ws.run_cli(&["disable", "s"]).status.success());
-    assert!(Manifest::load(&ws.project).unwrap().skills.disabled.contains(&"s".to_string()));
+    assert!(Manifest::load(&ws.project).unwrap().skills.is_disabled("s"));
 
     let catalog_without_p_member = Catalog {
         agents: ws.default_agents(),
@@ -403,8 +446,8 @@ fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() 
 
     assert!(ws.run_cli(&["enable", "s"]).status.success());
     let m2 = Manifest::load(&ws.project).unwrap();
-    assert!(!m2.skills.disabled.contains(&"s".to_string()));
-    assert!(m2.skills.enabled.contains(&"s".to_string()));
+    assert!(!m2.skills.is_disabled("s"));
+    assert!(m2.skills.is_enabled("s"));
     assert!(ws.project.join(".agents/skills/s").is_dir());
 }
 
@@ -448,7 +491,10 @@ fn acceptance_11_all_or_nothing_preflight_and_tui_cancel() {
     let forced = ws.run_cli(&["--force", "preset", "enable", "P"]);
     assert!(forced.status.success());
     assert!(ws.project.join(".agents/skills/s1").is_dir());
-    assert_eq!(fs::read_to_string(conflict.join("SKILL.md")).unwrap(), "# S2\n");
+    assert_eq!(
+        fs::read_to_string(conflict.join("SKILL.md")).unwrap(),
+        "# S2\n"
+    );
 }
 
 #[test]
@@ -537,13 +583,18 @@ fn acceptance_12_obsolete_links_shared_dirs_and_final_skill_gitignore_cleanlines
     let dis1 = ws.run_cli(&["agents", "disable", "trae"]);
     assert!(dis1.status.success());
     assert!(
-        String::from_utf8_lossy(&dis1.stdout).contains("shared dir .trae/skills still linked via trae_cn")
+        String::from_utf8_lossy(&dis1.stdout)
+            .contains("shared dir .trae/skills still linked via trae_cn")
     );
     assert!(ws.project.join(".trae/skills/alpha").is_symlink());
 
     // Add unmanaged file in .trae/skills to confirm it remains intact when both are disabled
     fs::write(ws.project.join(".trae/skills/local.txt"), "user").unwrap();
-    assert!(ws.run_cli(&["agents", "disable", "trae_cn"]).status.success());
+    assert!(
+        ws.run_cli(&["agents", "disable", "trae_cn"])
+            .status
+            .success()
+    );
     assert!(!ws.project.join(".trae/skills/alpha").exists());
     assert!(ws.project.join(".trae/skills/local.txt").is_file());
     assert!(ws.project.join(".trae/skills").is_dir());

@@ -191,10 +191,6 @@ pub enum AppError {
         max_supported: u32,
     },
 
-    /// A v1 manifest contains MCP selections that require v2.
-    #[error("MCP selections in '{}' require manifest version = 2", path.display())]
-    McpSelectionsRequireVersionTwo { path: PathBuf },
-
     /// Native MCP configuration or its private project metadata is unsafe to access.
     #[error("unsafe MCP path '{}': {reason}", path.display())]
     UnsafeMcpPath { path: PathBuf, reason: &'static str },

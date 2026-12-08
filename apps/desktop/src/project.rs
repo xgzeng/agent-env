@@ -86,7 +86,7 @@ impl Project {
         MutationIntent::ReconcilePresetPair {
             skill_name,
             mcp_id,
-            enabled,
+            enabled: Some(enabled),
             registry_path: self.registry_path.clone(),
         }
     }
@@ -171,7 +171,7 @@ impl Project {
 
     pub fn missing_enabled(&self, kind: library::Kind) -> std::collections::BTreeSet<String> {
         self.registry().map_or_else(Default::default, |registry| {
-            registry.missing_enabled(&self.saved_plan.initial_manifest.mcp, kind)
+            registry.missing_enabled(&self.saved_plan.initial_manifest, &self.catalog, kind)
         })
     }
 
@@ -430,8 +430,10 @@ members = ["lookup"]
             SaveOutcome::Saved
         ));
         let selected = Manifest::load(&root).unwrap();
-        assert_eq!(selected.presets.enabled, ["Research"]);
-        assert_eq!(selected.mcp.presets.enabled, ["mcp-research"]);
+        assert_eq!(
+            selected.presets.enabled_keys().collect::<Vec<_>>(),
+            ["Research"]
+        );
         assert!(root.join(".agents/skills/fixture-skill/SKILL.md").is_file());
         assert!(
             fs::read_to_string(&native)
@@ -453,8 +455,7 @@ members = ["lookup"]
             SaveOutcome::Saved
         ));
         let disabled = Manifest::load(&root).unwrap();
-        assert!(disabled.presets.enabled.is_empty());
-        assert!(disabled.mcp.presets.enabled.is_empty());
+        assert!(disabled.presets.is_empty());
         assert!(!root.join(".agents/skills/fixture-skill").exists());
         assert!(
             !fs::read_to_string(&native)
@@ -726,7 +727,7 @@ members = ["lookup"]
         desktop.select_item(Kind::Skill, "sample", true).unwrap();
         desktop.save_with_reload(reload_fixture).unwrap();
         let mut manifest = Manifest::load(&root).unwrap();
-        manifest.mcp.servers.enabled.push("retired".into());
+        manifest.mcps.enable("retired");
         manifest.save(&root, &[]).unwrap();
         let mut journal = State::default();
         journal
@@ -890,8 +891,11 @@ members = ["lookup"]
         assert!(!Manifest::path_in(dir.path()).exists());
         p.save_with_reload(reload_fixture).unwrap();
         let saved = Manifest::load(dir.path()).unwrap();
-        assert_eq!(saved.mcp.presets.enabled, ["research"]);
-        assert_eq!(saved.mcp.servers.disabled, ["lookup"]);
+        assert_eq!(
+            saved.presets.enabled_keys().collect::<Vec<_>>(),
+            ["research"]
+        );
+        assert_eq!(saved.mcps.disabled_keys().collect::<Vec<_>>(), ["lookup"]);
         let terminal = agent_env::tui::app::AppState::new_with_protected(
             dir.path(),
             Catalog::default(),
@@ -909,7 +913,11 @@ members = ["lookup"]
         p.stage(p.mcp_edit(EnableServer("lookup".into()))).unwrap();
         p.save_with_reload(reload_fixture).unwrap();
         assert_eq!(
-            Manifest::load(dir.path()).unwrap().mcp.servers.enabled,
+            Manifest::load(dir.path())
+                .unwrap()
+                .mcps
+                .enabled_keys()
+                .collect::<Vec<_>>(),
             ["lookup"]
         );
         p.stage(MutationIntent::Sync { update: false }).unwrap();
@@ -953,12 +961,11 @@ members = ["lookup-service", "inherited"]
 "#,
         )
         .unwrap();
-        let mut manifest = Manifest {
-            version: 2,
-            ..Manifest::default()
-        };
-        manifest.mcp.servers.disabled = vec!["missing".into(), "lookup-service".into()];
-        manifest.mcp.presets.enabled = vec!["retired".into(), "work".into()];
+        let mut manifest = Manifest::default();
+        manifest.mcps.disable("missing");
+        manifest.mcps.disable("lookup-service");
+        manifest.presets.enable("retired");
+        manifest.presets.enable("work");
         manifest.save(&root, &[]).unwrap();
         let mut desktop = Project::with_catalog(&root, catalog.clone(), registry.clone()).unwrap();
         let mut terminal = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
@@ -972,7 +979,7 @@ members = ["lookup-service", "inherited"]
             (SkillPreset, "first", false, true, false, false),
             (McpServer, "missing", false, false, true, false),
             (McpServer, "lookup-service", false, false, false, false),
-            (McpPreset, "retired", true, false, true, false),
+            (SkillPreset, "retired", true, false, true, false),
             (McpPreset, "work", true, false, false, false),
         ] {
             let row = &rows[&kind][id];
@@ -988,10 +995,7 @@ members = ["lookup-service", "inherited"]
             }
         }
         assert!(!rows[&Skill]["local"].editable);
-        assert_eq!(
-            rows[&McpServer]["lookup-service"].label,
-            "lookup (lookup-service)"
-        );
+        assert_eq!(rows[&McpServer]["lookup-service"].label, "lookup");
         for id in ["first", "second"] {
             assert!(rows[&SkillPreset][id].members.contains("lookup"));
         }
@@ -1034,7 +1038,7 @@ members = ["lookup-service", "inherited"]
         desktop.stage(remove.clone()).unwrap();
         terminal.begin_mutation(remove);
         assert_eq!(desktop.library(), terminal.library);
-        let retired = &terminal.library[&McpPreset]["retired"];
+        let retired = &terminal.library[&SkillPreset]["retired"];
         assert!(retired.pending && retired.repair && !retired.draft.enabled);
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1102,13 +1106,13 @@ members = ["lookup-service", "inherited"]
             SaveOutcome::Saved
         ));
         let mut manifest = Manifest::load(project_dir.path()).unwrap();
-        manifest.skills.enabled.push("pending".into());
+        manifest.skills.enable("pending");
         manifest.save(project_dir.path(), &[]).unwrap();
         registry.save(Edit::DeletePreset(&preset)).unwrap();
         let removed = fs::read(&path).unwrap();
         reload_fixture(&mut project).unwrap();
         let ids = project.missing_enabled(Kind::McpPreset);
-        assert_eq!(ids, [preset.clone()].into());
+        assert_eq!(ids, ["New preset".to_owned()].into());
         project
             .stage(project.disable_missing(Kind::McpPreset, ids.clone()))
             .unwrap();
@@ -1117,10 +1121,8 @@ members = ["lookup-service", "inherited"]
         assert!(
             Manifest::load(project_dir.path())
                 .unwrap()
-                .mcp
                 .presets
-                .enabled
-                .contains(&preset)
+                .is_enabled("New preset")
         );
         project.discard();
         fs::write(&path, removed).unwrap();
@@ -1138,7 +1140,7 @@ members = ["lookup-service", "inherited"]
         assert!(!project_dir.path().join(".agents/skills/pending").exists());
         let after = Manifest::load(project_dir.path()).unwrap();
         assert_eq!(after.skills, manifest.skills);
-        assert!(after.mcp.presets.enabled.is_empty());
+        assert!(after.presets.is_empty());
         assert_eq!(
             project.display_message(&format!("{other}: deployment unchanged")),
             "Keep: deployment unchanged"
@@ -1159,11 +1161,8 @@ members = ["lookup-service", "inherited"]
             "version=1\n[servers.lookup.connection]\ntransport='stdio'\ncommand='lookup'\n",
         )
         .unwrap();
-        let mut manifest = Manifest {
-            version: 2,
-            ..Manifest::default()
-        };
-        manifest.mcp.servers.enabled.push("lookup".into());
+        let mut manifest = Manifest::default();
+        manifest.mcps.enable("lookup");
         manifest.save(tmp.path(), &[]).unwrap();
         let mut p = Project::with_catalog(tmp.path(), Catalog::default(), registry).unwrap();
         let mut plan = Plan::default();
@@ -1177,8 +1176,8 @@ members = ["lookup-service", "inherited"]
         };
         let mut check = |plan: &Plan, label: &str, repair: bool, selected: bool| {
             if !selected {
-                p.saved_plan.initial_manifest.mcp.servers.enabled.clear();
-                p.plan.target_manifest.mcp.servers.enabled.clear();
+                p.saved_plan.initial_manifest.mcps.clear();
+                p.plan.target_manifest.mcps.clear();
             }
             p.saved_plan.mcp = Some(plan.clone());
             let rows = p.library();

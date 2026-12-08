@@ -648,10 +648,7 @@ fn reconcile_symlinks(
                         })?;
                     } else {
                         fs::remove_file(&abs).map_err(|e| {
-                            AppError::io(
-                                format!("replacing foreign entry '{}'", abs.display()),
-                                e,
-                            )
+                            AppError::io(format!("replacing foreign entry '{}'", abs.display()), e)
                         })?;
                     }
                     let target = relative_symlink_target(&abs, canonical_dest);
@@ -739,10 +736,7 @@ mod tests {
                 },
             ],
             presets: vec![],
-            skills: vec![
-                make("skill-a", "# A v1\n"),
-                make("skill-b", "# B v1\n"),
-            ],
+            skills: vec![make("skill-a", "# A v1\n"), make("skill-b", "# B v1\n")],
         }
     }
 
@@ -853,7 +847,10 @@ mod tests {
             st_mid.skills["skill-a"].status,
             SkillStatus::EnabledNeedRepair(_)
         ));
-        assert_eq!(st_mid.skills["skill-b"].status, SkillStatus::EnabledOutdated);
+        assert_eq!(
+            st_mid.skills["skill-b"].status,
+            SkillStatus::EnabledOutdated
+        );
 
         // Plain `sync` recovers skill-a, cleans recorded staging dirs, preserves .old-review-notes,
         // and intentionally leaves Outdated skill-b untouched!
@@ -955,7 +952,12 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, AppError::FaultInjected(_)));
         assert!(proj.join(".agents/skills/skill-a").exists());
-        assert!(StateLedger::load(&proj).unwrap().deployed.contains_key("skill-a"));
+        assert!(
+            StateLedger::load(&proj)
+                .unwrap()
+                .deployed
+                .contains_key("skill-a")
+        );
 
         // Retry disable and abort AFTER dir delete (before ledger delete)
         let dis_a_retry = plan_mutation_with_protected(
@@ -977,7 +979,12 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err, AppError::FaultInjected(_)));
         assert!(!proj.join(".agents/skills/skill-a").exists());
-        assert!(StateLedger::load(&proj).unwrap().deployed.contains_key("skill-a"));
+        assert!(
+            StateLedger::load(&proj)
+                .unwrap()
+                .deployed
+                .contains_key("skill-a")
+        );
 
         // Sync cleans up orphaned ledger entry cleanly
         let sync_clean = plan_mutation_with_protected(
@@ -997,7 +1004,12 @@ mod tests {
             &mut FaultHook::None,
         )
         .unwrap();
-        assert!(!StateLedger::load(&proj).unwrap().deployed.contains_key("skill-a"));
+        assert!(
+            !StateLedger::load(&proj)
+                .unwrap()
+                .deployed
+                .contains_key("skill-a")
+        );
     }
 
     #[test]

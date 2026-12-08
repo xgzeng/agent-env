@@ -26,6 +26,20 @@ engine as the terminal application.
 Search the Library by name or ID and filter by type or status. Item names use different hues for each type. Enabled names are bold with a tinted background. Rows show available descriptions and flag items that need attention with a warning icon. Hover over the icon to see the status. Expand a preset to change individual members. Skill and MCP presets with the same case-sensitive name share one row and switch. A partially enabled row turns both on when toggled. Expand Others to see skills and MCP servers that belong to no preset. The Enabled switch at the right of each editable row applies the selection immediately.
 Open an item name to inspect its selection and deployment details. Click an agent icon to include or exclude that agent. Disabled icons appear in grayscale. Hover over an icon to see the agent name. Known agents show bundled vendor marks, and custom or unrecognized agents show their initial. Git tracking reports the status of managed paths. Refresh reloads the Library and project from disk.
 
+### Skill Library (Browse-Only)
+
+The sidebar's **Library** section lists **Skills** above **MCP**, showing the
+installed skill count on the right. Click the sidebar toggle button (or press
+`Ctrl+B` / `Cmd+B`) to hide or show the sidebar; its state is remembered across
+launches. Open **Skills** to search and filter your
+central Skills Manager catalog by scope (`All`, `Global`, `In presets`,
+`Standalone`), preset, or tag. Click any skill card to inspect its metadata,
+global agent deployments, frontmatter, and rendered `SKILL.md` documentation.
+Under **Presets**, Skills Manager presets (`S`) open a read-only member list,
+while presets that share an exact name with an MCP preset (`S+M`) combine the
+editable MCP preset with a read-only **Skills** member list. All Skill Library
+views are strictly read-only and never modify `~/.skills-manager/`.
+
 ### MCP Library
 
 The sidebar's **Library** section holds the **MCP** row, which shows

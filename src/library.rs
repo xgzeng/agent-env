@@ -194,26 +194,36 @@ pub struct Snapshot<'a> {
 }
 
 impl Snapshot<'_> {
-    fn selection(&self, kind: Kind, id: &String, servers: &BTreeSet<String>) -> Selection {
+    fn selection(
+        &self,
+        kind: Kind,
+        id: &str,
+        selection: &crate::mcp::McpSelection,
+        registry: &Registry,
+    ) -> Selection {
         let m = self.manifest;
         let (direct, disabled, enabled) = match kind {
             Kind::Skill => (
-                m.skills.enabled.contains(id),
-                m.skills.disabled.contains(id),
+                m.skills.is_enabled(id),
+                m.skills.is_disabled(id),
                 self.state.effective_enabled.contains(id),
             ),
-            Kind::McpServer => (
-                m.mcp.servers.enabled.contains(id),
-                m.mcp.servers.disabled.contains(id),
-                servers.contains(id),
-            ),
-            Kind::SkillPreset | Kind::McpPreset => {
-                let set = if kind == Kind::SkillPreset {
-                    &m.presets.enabled
-                } else {
-                    &m.mcp.presets.enabled
-                };
-                (set.contains(id), false, set.contains(id))
+            Kind::McpServer => {
+                let key = registry.server_key(id);
+                (
+                    m.mcps.is_enabled(key) || m.mcps.is_enabled(id),
+                    selection.disabled_servers.contains(id),
+                    selection.enabled_servers.contains(id),
+                )
+            }
+            Kind::SkillPreset => {
+                let enabled = m.presets.is_enabled(id);
+                (enabled, false, enabled)
+            }
+            Kind::McpPreset => {
+                let key = registry.preset_key(id);
+                let enabled = m.presets.is_enabled(key) || m.presets.is_enabled(id);
+                (enabled, false, enabled)
             }
         };
         Selection {
@@ -246,8 +256,8 @@ pub fn rows(
     let empty = Registry::default();
     let readable = registry.is_some();
     let registry = registry.unwrap_or(&empty);
-    let before = registry.selection(&saved.manifest.mcp);
-    let after = registry.selection(&draft.manifest.mcp);
+    let before = registry.selection(saved.manifest, catalog);
+    let after = registry.selection(draft.manifest, catalog);
     let mut updates = BTreeSet::new();
     collect_updates(edits, &mut updates);
     let empty_links = BTreeSet::new();
@@ -259,8 +269,8 @@ pub fn rows(
                     defined,
                     repair,
                     members| {
-        let old = saved.selection(kind, id, &before.enabled_servers);
-        let new = draft.selection(kind, id, &after.enabled_servers);
+        let old = saved.selection(kind, id, &before, registry);
+        let new = draft.selection(kind, id, &after, registry);
         let skill = draft.state.skills.get(id).filter(|_| kind == Kind::Skill);
         let old_skill = saved.state.skills.get(id).filter(|_| kind == Kind::Skill);
         let links_changed = old_skill.map_or(&empty_links, |s| &s.desired_links)
@@ -277,9 +287,7 @@ pub fn rows(
         rows.entry(kind).or_default().insert(
             id.clone(),
             Row {
-                label: display
-                    .filter(|name| *name != id)
-                    .map_or_else(|| id.clone(), |name| format!("{name} ({id})")),
+                label: display.map_or_else(|| id.clone(), str::to_owned),
                 description: description
                     .map(str::trim)
                     .filter(|text| !text.is_empty())
@@ -310,7 +318,7 @@ pub fn rows(
     for (id, skill) in draft.state.skills.iter().chain(saved_only) {
         let repair = saved.state.skills.get(id).is_some_and(|s| {
             s.status.is_drifted_or_repair()
-                || (s.catalog_entry.is_none() && saved.manifest.skills.disabled.contains(id))
+                || (s.catalog_entry.is_none() && saved.manifest.skills.is_disabled(id))
         });
         make(
             Kind::Skill,
@@ -374,6 +382,12 @@ pub fn rows(
         .chain(&before.missing_presets)
     {
         let preset = registry.presets.get(id);
+        if preset.is_none()
+            && (draft.state.missing_presets.contains(id)
+                || saved.state.missing_presets.contains(id))
+        {
+            continue;
+        }
         make(
             Kind::McpPreset,
             id,

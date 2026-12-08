@@ -945,6 +945,7 @@ fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl IntoElement 
         form.name.clone()
     };
     let breadcrumb = ui::breadcrumb_subpage(
+        ui,
         "Library",
         "MCP",
         "Back to MCP Library",
@@ -1193,40 +1194,6 @@ fn navigate(ui: &Ui, page: Page) -> impl Fn() + 'static {
     move || ui.edit(|w| w.request(Destination::Registry(page.clone())))
 }
 
-fn filter_chip(label: String, active: bool, on_press: impl Fn() + 'static) -> impl IntoElement {
-    nsh_base::button()
-        .app_class(ui::PRESSABLE)
-        .h_7()
-        .px_3()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .border_1()
-        .border_color(if active {
-            ui::CHIP_ACTIVE_SURFACE
-        } else {
-            ui::WORKSPACE_BORDER
-        })
-        .bg(if active {
-            ui::CHIP_ACTIVE_SURFACE
-        } else {
-            ui::LIBRARY_SURFACE
-        })
-        .text_color(move || {
-            if active {
-                ui::CHIP_ACTIVE_FOREGROUND
-            } else {
-                theme().muted_foreground
-            }
-        })
-        .on_press(on_press)
-        .child(text(label).text_size(px(12.0)).font_weight(if active {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        }))
-}
-
 fn server_card(
     ui: &Ui,
     id: &str,
@@ -1361,7 +1328,11 @@ fn server_card(
         .child(footer)
 }
 
-pub(super) fn page(ui: &Ui, editor: &Editor) -> impl IntoElement + use<> {
+pub(super) fn page(
+    ui: &Ui,
+    editor: &Editor,
+    catalog: Option<&agent_env::skills_manager::Catalog>,
+) -> impl IntoElement + use<> {
     if let (Page::Server(_), Some(form)) = (&editor.page, &editor.draft) {
         return server_page(ui, editor, form).into_element();
     }
@@ -1378,9 +1349,9 @@ pub(super) fn page(ui: &Ui, editor: &Editor) -> impl IntoElement + use<> {
         );
     }
     if let (Page::Preset(id), Some(form)) = (&editor.page, &editor.preset_draft) {
-        body = body.child(preset_page(ui, editor, id, form));
+        body = body.child(preset_page(ui, editor, id, form, catalog));
     } else if let Some(registry) = editor.registry() {
-        body = body.child(ui::breadcrumb("Library", "MCP"));
+        body = body.child(ui::breadcrumb(ui, "Library", "MCP"));
         let total = registry.servers.len();
         let preset_count = registry.presets.len();
         let server_noun = if total == 1 { "server" } else { "servers" };
@@ -1499,17 +1470,17 @@ pub(super) fn page(ui: &Ui, editor: &Editor) -> impl IntoElement + use<> {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(filter_chip(
+                .child(ui::filter_chip(
                     format!("All · {total}"),
                     current.is_none(),
                     move || filter.update(|f| f.transport = None),
                 ))
-                .child(filter_chip(
+                .child(ui::filter_chip(
                     format!("Stdio · {stdio_count}"),
                     current == Some(Transport::Stdio),
                     move || filter.update(|f| f.transport = Some(Transport::Stdio)),
                 ))
-                .child(filter_chip(
+                .child(ui::filter_chip(
                     format!("HTTP · {http_count}"),
                     current == Some(Transport::Http),
                     move || filter.update(|f| f.transport = Some(Transport::Http)),
@@ -1590,7 +1561,7 @@ pub(super) fn page(ui: &Ui, editor: &Editor) -> impl IntoElement + use<> {
             grid
         }));
     } else {
-        body = body.child(ui::breadcrumb("Library", "MCP")).child(
+        body = body.child(ui::breadcrumb(ui, "Library", "MCP")).child(
             text("MCP Library")
                 .text_size(px(24.0))
                 .font_weight(FontWeight::SEMIBOLD),
@@ -1599,7 +1570,13 @@ pub(super) fn page(ui: &Ui, editor: &Editor) -> impl IntoElement + use<> {
     scroll().flex_1().child(body).into_element()
 }
 
-fn preset_page(ui: &Ui, editor: &Editor, id: &str, form: &PresetForm) -> impl IntoElement + use<> {
+fn preset_page(
+    ui: &Ui,
+    editor: &Editor,
+    id: &str,
+    form: &PresetForm,
+    catalog: Option<&agent_env::skills_manager::Catalog>,
+) -> impl IntoElement + use<> {
     let editable = !editor.stale && editor.snapshot.is_some();
     let name_ui = ui.clone();
     let description_ui = ui.clone();
@@ -1785,83 +1762,215 @@ fn preset_page(ui: &Ui, editor: &Editor, id: &str, form: &PresetForm) -> impl In
         }
     }
 
+    let saved_name = editor
+        .registry()
+        .and_then(|r| r.presets.get(id))
+        .and_then(|p| p.name.as_deref());
+    let paired_skill_preset = saved_name
+        .and_then(|name| catalog.and_then(|cat| cat.find_preset(name).map(|_| (cat, name))));
+
     let breadcrumb_name = if form.name.trim().is_empty() {
         "Unnamed preset".to_owned()
     } else {
         form.name.clone()
     };
-    view()
+    let mut out = view()
         .gap(px(14.0))
-        .child(ui::breadcrumb("Presets", breadcrumb_name))
+        .child(ui::breadcrumb(ui, "Presets", breadcrumb_name))
         .child(header)
-        .child(members_card)
+        .child(members_card);
+    if let Some((cat, preset_name)) = paired_skill_preset {
+        out = out.child(super::skills::read_only_skills_card(
+            ui,
+            cat,
+            preset_name,
+            super::skills::Origin::McpPreset(id.to_owned()),
+        ));
+    }
+    out
 }
 
-pub(super) fn preset_list(ui: &Ui, editor: &Editor, visible: bool) -> impl IntoElement + use<> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum SidebarPreset {
+    Combined { name: String, mcp_id: String },
+    SkillOnly { name: String },
+    McpOnly { name: String, mcp_id: String },
+}
+
+impl SidebarPreset {
+    pub fn display_name(&self) -> &str {
+        match self {
+            Self::Combined { name, .. } | Self::SkillOnly { name } | Self::McpOnly { name, .. } => {
+                name
+            }
+        }
+    }
+}
+
+pub(super) fn unified_presets(
+    catalog: Option<&agent_env::skills_manager::Catalog>,
+    registry: Option<&Registry>,
+) -> Vec<SidebarPreset> {
+    let mut matched_skill_presets = std::collections::BTreeSet::new();
+    let mut entries = Vec::new();
+    if let Some(registry) = registry {
+        for (id, preset) in &registry.presets {
+            let name = label(preset.name.as_deref(), "Unnamed preset").to_owned();
+            let has_skill_pair = preset
+                .name
+                .as_deref()
+                .is_some_and(|exact| catalog.is_some_and(|cat| cat.find_preset(exact).is_some()));
+            if has_skill_pair && matched_skill_presets.insert(name.clone()) {
+                entries.push(SidebarPreset::Combined {
+                    name,
+                    mcp_id: id.clone(),
+                });
+            } else {
+                entries.push(SidebarPreset::McpOnly {
+                    name,
+                    mcp_id: id.clone(),
+                });
+            }
+        }
+    }
+    if let Some(catalog) = catalog {
+        for preset in &catalog.presets {
+            if !matched_skill_presets.contains(&preset.name) {
+                entries.push(SidebarPreset::SkillOnly {
+                    name: preset.name.clone(),
+                });
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.display_name().cmp(b.display_name()));
+    entries
+}
+
+pub(super) fn preset_list(
+    ui: &Ui,
+    entries: &[SidebarPreset],
+    editor: &Editor,
+    registry_active: bool,
+    skills: &super::skills::Viewer,
+    skills_active: bool,
+    has_skills_catalog: bool,
+) -> impl IntoElement + use<> {
     let mut list = view().gap(px(2.));
-    if let Some(registry) = editor.registry() {
-        let mut presets: Vec<_> = registry.presets.iter().collect();
-        presets.sort_by_key(|(_, preset)| preset.name.as_deref());
-        for (id, preset) in presets {
-            let name = label(preset.name.as_deref(), "Unnamed preset");
-            let selected = visible && matches!(&editor.page, Page::Preset(active) if active == id);
-            let remove = ui.clone();
-            let id_to_remove = id.clone();
-            list = list.child(
-                view()
-                    .group()
-                    .flex_row()
-                    .items_center()
-                    .h_8()
-                    .pr_1()
-                    .rounded_md()
-                    .bg(if selected {
-                        ui::SELECTED_PROJECT
+    for entry in entries {
+        let name = entry.display_name().to_owned();
+        let (selected, badge, destination, delete_id) = match entry {
+            SidebarPreset::Combined { mcp_id, .. } => {
+                let active = (registry_active
+                    && matches!(&editor.page, Page::Preset(active) if active == mcp_id))
+                    || (skills_active
+                        && matches!(
+                            &skills.page,
+                            super::skills::Page::Skill {
+                                origin: super::skills::Origin::McpPreset(active),
+                                ..
+                            } if active == mcp_id
+                        ));
+                (
+                    active,
+                    Some("S+M"),
+                    Destination::Registry(Page::Preset(mcp_id.clone())),
+                    Some(mcp_id.clone()),
+                )
+            }
+            SidebarPreset::SkillOnly { name } => {
+                let active = skills_active
+                    && matches!(
+                        &skills.page,
+                        super::skills::Page::Preset(active)
+                            | super::skills::Page::Skill {
+                                origin: super::skills::Origin::SkillPreset(active),
+                                ..
+                            } if active == name
+                    );
+                (
+                    active,
+                    Some("S"),
+                    Destination::Skills(super::skills::Page::Preset(name.clone())),
+                    None,
+                )
+            }
+            SidebarPreset::McpOnly { mcp_id, .. } => {
+                let active = registry_active
+                    && matches!(&editor.page, Page::Preset(active) if active == mcp_id);
+                (
+                    active,
+                    has_skills_catalog.then_some("M"),
+                    Destination::Registry(Page::Preset(mcp_id.clone())),
+                    Some(mcp_id.clone()),
+                )
+            }
+        };
+
+        let open_ui = ui.clone();
+        let mut row_button = nsh_base::button()
+            .app_class(ui::SIDEBAR_PRESSABLE)
+            .flex_1()
+            .min_w_0()
+            .h_8()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .pl(px(6.))
+            .pr_1()
+            .rounded_md()
+            .text_color(ui::SIDEBAR_FOREGROUND)
+            .selected(selected)
+            .on_press(move || open_ui.edit(|w| w.request(destination.clone())))
+            .child(ui::sidebar_indicator(selected))
+            .child(
+                text(name.clone())
+                    .flex_1()
+                    .truncate()
+                    .text_size(px(13.5))
+                    .font_weight(if selected {
+                        FontWeight::SEMIBOLD
                     } else {
-                        ui::SIDEBAR_SURFACE
-                    })
-                    .hover(move |style| {
-                        style.bg(if selected {
-                            ui::SELECTED_PROJECT
-                        } else {
-                            ui::SIDEBAR_HOVER
-                        })
-                    })
-                    .child(
-                        nsh_base::button()
-                            .app_class(ui::SIDEBAR_PRESSABLE)
-                            .flex_1()
-                            .min_w_0()
-                            .h_8()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .pl(px(6.))
-                            .pr_1()
-                            .rounded_md()
-                            .text_color(ui::SIDEBAR_FOREGROUND)
-                            .selected(selected)
-                            .on_press(navigate(ui, Page::Preset(id.clone())))
-                            .child(ui::sidebar_indicator(selected))
-                            .child(
-                                text(name.to_owned())
-                                    .flex_1()
-                                    .truncate()
-                                    .text_size(px(13.5))
-                                    .font_weight(if selected {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    }),
-                            ),
-                    )
-                    .child(ui::preset_trash(name.to_owned(), move || {
-                        remove.edit(|w| {
-                            w.confirm_registry_delete(Delete::Preset(id_to_remove.clone()))
-                        });
-                    })),
+                        FontWeight::NORMAL
+                    }),
+            );
+        if let Some(tag) = badge {
+            row_button = row_button.child(
+                text(tag)
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ui::SIDEBAR_SECONDARY),
             );
         }
+
+        let mut row = view()
+            .group()
+            .flex_row()
+            .items_center()
+            .h_8()
+            .pr_1()
+            .rounded_md()
+            .bg(if selected {
+                ui::SELECTED_PROJECT
+            } else {
+                ui::SIDEBAR_SURFACE
+            })
+            .hover(move |style| {
+                style.bg(if selected {
+                    ui::SELECTED_PROJECT
+                } else {
+                    ui::SIDEBAR_HOVER
+                })
+            })
+            .child(row_button);
+
+        if let Some(id_to_remove) = delete_id {
+            let remove = ui.clone();
+            row = row.child(ui::preset_trash(name, move || {
+                remove.edit(|w| w.confirm_registry_delete(Delete::Preset(id_to_remove.clone())));
+            }));
+        }
+
+        list = list.child(row);
     }
     list
 }
@@ -2103,5 +2212,94 @@ mod tests {
                 .members
                 .contains(&server)
         );
+    }
+
+    #[test]
+    fn unified_presets_merge_same_name_and_prompt_on_dirty_draft_to_skills() {
+        use agent_env::skills_manager::{Catalog, PresetInfo};
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("mcp.toml");
+        let mut editor = Editor::with_path(Ok(path.clone()));
+        assert!(editor.add_preset());
+        let Page::Preset(mcp_shared_id) = editor.page.clone() else {
+            panic!("expected preset page");
+        };
+        editor.preset_draft.as_mut().unwrap().name = "Research".into();
+        editor.commit_preset_fields();
+
+        assert!(editor.add_preset());
+        let Page::Preset(mcp_only_id) = editor.page.clone() else {
+            panic!("expected second preset page");
+        };
+        editor.preset_draft.as_mut().unwrap().name = "Alpha MCP".into();
+        editor.commit_preset_fields();
+
+        let catalog = Catalog {
+            presets: vec![
+                PresetInfo {
+                    id: "p1".into(),
+                    name: "Research".into(),
+                    description: Some("Skill research".into()),
+                    icon: None,
+                    sort_order: 0,
+                    skill_count: 1,
+                    active: true,
+                },
+                PresetInfo {
+                    id: "p2".into(),
+                    name: "Writing".into(),
+                    description: None,
+                    icon: None,
+                    sort_order: 1,
+                    skill_count: 0,
+                    active: true,
+                },
+            ],
+            ..Catalog::default()
+        };
+
+        let entries = unified_presets(Some(&catalog), editor.registry());
+        assert_eq!(
+            entries,
+            vec![
+                SidebarPreset::McpOnly {
+                    name: "Alpha MCP".into(),
+                    mcp_id: mcp_only_id,
+                },
+                SidebarPreset::Combined {
+                    name: "Research".into(),
+                    mcp_id: mcp_shared_id.clone(),
+                },
+                SidebarPreset::SkillOnly {
+                    name: "Writing".into(),
+                },
+            ]
+        );
+
+        // Deleting the MCP side leaves the Skills Manager preset as SkillOnly.
+        editor.delete(Delete::Preset(mcp_shared_id));
+        let entries_after = unified_presets(Some(&catalog), editor.registry());
+        assert!(entries_after.contains(&SidebarPreset::SkillOnly {
+            name: "Research".into(),
+        }));
+
+        // Unsaved MCP server edits prompt before navigating to Skill Library.
+        let mut workspace = Workspace {
+            registry: editor,
+            skills: super::super::skills::Viewer::with_catalog(Ok(catalog)),
+            ..Workspace::default()
+        };
+        workspace.request(Destination::Registry(Page::Library));
+        workspace.registry.add_server(Transport::Stdio);
+        workspace.registry.draft.as_mut().unwrap().name = "Unsaved".into();
+        workspace.request(Destination::Skills(super::super::skills::Page::Library));
+        assert!(matches!(
+            workspace.registry_prompt.take(),
+            Some(RegistryPrompt::Discard(Destination::Skills(
+                super::super::skills::Page::Library
+            )))
+        ));
+        assert!(!workspace.skills_active);
     }
 }

@@ -164,7 +164,7 @@ mod tests {
             })
             .expect("preset row should be visible");
         let (_, after_selection) = row
-            .split_once(['●', '○'])
+            .split_once(['●', '◐', '○'])
             .expect("preset has a selection indicator");
         assert_eq!(
             after_selection.split_whitespace().next(),
@@ -197,27 +197,26 @@ command = "fixture"
 
         handle_key_event(&mut app, key(KeyCode::Left));
         assert!(
-            matches!(app.selected_item(), Some(ListItem::Preset { name, .. }) if name == "Core")
+            matches!(app.selected_item(), Some(ListItem::Preset { name, mcp_id: Some(mcp), .. }) if name == "Core" && mcp == "Core")
         );
         assert!(
             !app.filtered_items
                 .iter()
                 .any(|item| matches!(item, ListItem::Skill { .. }))
         );
-        assert_preset_status_count(&app, "Core", "0/4");
+        // Combined Core preset has 4 skills + 1 MCP server = 5 members
+        assert_preset_status_count(&app, "Core", "0/5");
         let mcp_rows = |app: &AppState| {
             app.filtered_items
                 .iter()
                 .filter(|item| matches!(item, ListItem::McpServer { .. }))
                 .count()
         };
-        assert_eq!(mcp_rows(&app), 2);
+        // Core is folded so its MCP member is hidden; overlap is still expanded -> 1 MCP row
+        assert_eq!(mcp_rows(&app), 1);
 
         handle_key_event(&mut app, key(KeyCode::Down));
-        assert!(matches!(app.selected_item(), Some(ListItem::McpPreset { id }) if id == "Core"));
-        handle_key_event(&mut app, key(KeyCode::Left));
-        assert_eq!(mcp_rows(&app), 1);
-        handle_key_event(&mut app, key(KeyCode::Down));
+        assert!(matches!(app.selected_item(), Some(ListItem::McpPreset { id }) if id == "overlap"));
         handle_key_event(&mut app, key(KeyCode::Left));
         assert_eq!(mcp_rows(&app), 0);
         handle_key_event(&mut app, key(KeyCode::Right));
@@ -243,7 +242,7 @@ command = "fixture"
                 .iter()
                 .any(|item| matches!(item, ListItem::Skill { .. }))
         );
-        assert_eq!(mcp_rows(&app), 1);
+        assert_eq!(mcp_rows(&app), 2);
         assert!(!app.has_pending_changes());
     }
 
@@ -283,7 +282,7 @@ command = "fixture"
         handle_key_event(&mut app, key(KeyCode::End));
         handle_key_event(&mut app, key(KeyCode::Char('2')));
         assert_eq!(app.search_query, "skill-0012");
-        assert_eq!(app.tab, MainTab::Catalog);
+        assert_eq!(app.tab, MainTab::Project);
         handle_key_event(&mut app, key(KeyCode::Backspace));
         handle_key_event(&mut app, key(KeyCode::Enter));
         assert_eq!(app.search_cursor, None);
@@ -291,7 +290,7 @@ command = "fixture"
         handle_key_event(&mut app, key(KeyCode::Char('2')));
         assert_eq!(app.tab, MainTab::Settings);
         handle_key_event(&mut app, key(KeyCode::Char('1')));
-        assert_eq!(app.tab, MainTab::Catalog);
+        assert_eq!(app.tab, MainTab::Project);
     }
 
     #[test]
@@ -374,7 +373,7 @@ command = "fixture"
             &targets,
             click(targets.settings_tab.x, targets.settings_tab.y),
         );
-        assert_eq!(app.tab, MainTab::Catalog);
+        assert_eq!(app.tab, MainTab::Project);
         app.modal = ModalState::None;
         handle_mouse_event(
             &mut app,
@@ -396,7 +395,7 @@ command = "fixture"
         handle_mouse_event(
             &mut app,
             &targets,
-            click(targets.catalog_tab.x, targets.catalog_tab.y),
+            click(targets.project_tab.x, targets.project_tab.y),
         );
         handle_key_event(&mut app, key(KeyCode::Char('G')));
         let targets = render(&app);
@@ -525,12 +524,16 @@ command = "{command}"
         catalog.agents[0].key = "codex".into();
         catalog.agents[0].project_relative_skills_dir = Some(".agents/skills".into());
         let mut manifest = Manifest::default();
-        manifest.mcp.presets.enabled = vec!["core".into(), "overlap".into()];
+        manifest.presets.enable("Core");
+        manifest.presets.enable("overlap");
+        manifest.skills.disable("skill-000");
         manifest.save(&project, &[]).unwrap();
 
         let mut app = AppState::new_with_protected(&project, catalog, None, Vec::new()).unwrap();
         app.set_mcp_registry_path(registry.clone());
-        assert_preset_status_count(&app, "[MCP preset] Core", "1/1");
+        // Merged Core preset has 1 skill (overridden off) + 1 MCP server (enabled) -> 1/2
+        assert_preset_status_count(&app, "Core", "1/2");
+        assert_preset_status_count(&app, "overlap", "1/1");
         app.search_query = "skill-000".into();
         app.rebuild_filtered_items();
         assert!(
@@ -636,13 +639,7 @@ command = "{command}"
             .position(|item| matches!(item, ListItem::McpServer { .. }))
             .unwrap();
         handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        assert!(
-            app.manifest
-                .mcp
-                .servers
-                .disabled
-                .contains(&"tool".to_string())
-        );
+        assert!(app.manifest.mcps.is_disabled("skill-000"));
         assert!(!app.mcp_selection().enabled_servers.contains("tool"));
         app.save_pending();
         app.confirm_modal();
@@ -654,10 +651,8 @@ command = "{command}"
         assert!(
             Manifest::load(&project)
                 .unwrap()
-                .mcp
-                .servers
-                .disabled
-                .contains(&"tool".to_string())
+                .mcps
+                .is_disabled("skill-000")
         );
         handle_key_event(&mut app, key(KeyCode::Tab));
         app.settings_cursor = app
@@ -668,14 +663,13 @@ command = "{command}"
             .unwrap()
             + 1;
         handle_key_event(&mut app, key(KeyCode::Char(' ')));
-        assert!(app.manifest.agents.disabled.contains(&"codex".to_string()));
+        assert!(app.manifest.agents.is_disabled("codex"));
         app.save_pending();
         assert!(
             Manifest::load(&project)
                 .unwrap()
                 .agents
-                .disabled
-                .contains(&"codex".to_string())
+                .is_disabled("codex")
         );
         assert!(project.join(".agents/skills/skill-000/SKILL.md").is_file());
     }
@@ -741,7 +735,7 @@ command = "{command}"
         let mut catalog = build_large_catalog(&tmp.path().join("library"), 1, 1);
         catalog.agents[0].key = "codex".into();
         let mut manifest = Manifest::default();
-        manifest.mcp.servers.enabled.push("tool".into());
+        manifest.mcps.enable("tool");
         manifest.save(&project, &[]).unwrap();
         let mut app = AppState::new_with_protected(&project, catalog, None, Vec::new()).unwrap();
         app.set_mcp_registry_path(registry);
@@ -755,7 +749,11 @@ command = "{command}"
         );
         assert!(app.has_pending_changes());
         assert_eq!(
-            Manifest::load(&project).unwrap().skills.enabled,
+            Manifest::load(&project)
+                .unwrap()
+                .skills
+                .enabled_keys()
+                .collect::<Vec<_>>(),
             ["skill-000"]
         );
         assert!(!project.join(".codex/config.toml").exists());
@@ -776,7 +774,7 @@ command = "{command}"
         let mut catalog = build_large_catalog(&tmp.path().join("library"), 1, 1);
         catalog.agents[0].key = "codex".into();
         let mut manifest = Manifest::default();
-        manifest.mcp.servers.enabled.push("new".into());
+        manifest.mcps.enable("new");
         manifest.save(&root, &[]).unwrap();
         let mut app = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
         app.set_mcp_registry_path(registry.clone());
@@ -796,7 +794,7 @@ command = "{command}"
         }
         assert!(!root.join(".codex/config.toml").exists());
         app.cancel_modal();
-        manifest.mcp.servers.enabled.clear();
+        manifest.mcps.clear();
         manifest.save(&root, &[]).unwrap();
         app.refresh_local().unwrap();
         app.begin_mutation(MutationIntent::EnableSkills(vec!["skill-000".into()]));
@@ -861,7 +859,8 @@ command = "{command}"
             app.filtered_items[0],
             ListItem::Preset {
                 name: "Core".into(),
-                missing: false
+                missing: false,
+                mcp_id: None,
             }
         );
         assert_eq!(
@@ -944,27 +943,27 @@ command = "{command}"
         assert_eq!(app.view_mode, ViewMode::List);
         handle_key_event(&mut app, key(KeyCode::Enter));
         handle_key_event(&mut app, key(KeyCode::BackTab));
-        assert_eq!(app.tab, MainTab::Catalog);
+        assert_eq!(app.tab, MainTab::Project);
         assert_eq!(app.selected_idx, catalog_selection);
 
         // Single-pane layout: List by default, Enter switches to Preview, Esc returns to List.
         assert_eq!(app.view_mode, ViewMode::List);
         let list_buf = render_to_test_buffer(&app, 120, 30);
         let list_text: String = list_buf.content().iter().map(|c| c.symbol()).collect();
-        assert!(list_text.contains("Presets & Skills"));
+        assert!(list_text.contains("Presets, Skills & MCP"));
         assert!(list_text.contains("Status: All"));
         assert!(!list_text.contains("[f: "));
         assert!(!list_text.contains("Managed .gitignore"));
         let tab_bar: String = (0..list_buf.area.width)
             .map(|x| list_buf[(x, 0)].symbol())
             .collect();
-        assert!(tab_bar.contains("1 Catalog"));
+        assert!(tab_bar.contains("1 Project"));
         assert!(tab_bar.contains("2 Settings"));
         assert!(!tab_bar.contains("Tab: switch"));
         assert!(!list_text.contains(" enabled · "));
         assert!(list_text.contains("Name"));
         assert!(list_text.contains("On"));
-        assert!(list_text.contains("  |- skill-000"));
+        assert!(list_text.contains("  |- S skill-000"));
         assert!(list_text.contains("Status"));
         assert!(list_text.contains("Description"));
         assert!(!list_text.contains("Provenance"));
@@ -977,7 +976,7 @@ command = "{command}"
         let preview_buf = render_to_test_buffer(&app, 120, 30);
         let preview_text: String = preview_buf.content().iter().map(|c| c.symbol()).collect();
         assert!(preview_text.contains("Preview (Esc: back)"));
-        assert!(!preview_text.contains("Presets & Skills"));
+        assert!(!preview_text.contains("Presets, Skills & MCP"));
 
         handle_key_event(&mut app, key(KeyCode::Esc));
         assert_eq!(app.view_mode, ViewMode::List);
@@ -1037,17 +1036,35 @@ command = "{command}"
         let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
 
         handle_key_event(&mut app, key(KeyCode::Char(' '))); // enable Core
-        assert_eq!(Manifest::load(&proj).unwrap().presets.enabled, ["Core"]);
+        assert_eq!(
+            Manifest::load(&proj)
+                .unwrap()
+                .presets
+                .enabled_keys()
+                .collect::<Vec<_>>(),
+            ["Core"]
+        );
         handle_key_event(&mut app, key(KeyCode::Char('j')));
         handle_key_event(&mut app, key(KeyCode::Char(' '))); // exclude skill-000
         assert_eq!(
-            Manifest::load(&proj).unwrap().skills.disabled,
+            Manifest::load(&proj)
+                .unwrap()
+                .skills
+                .disabled_keys()
+                .collect::<Vec<_>>(),
             ["skill-000"]
         );
         handle_key_event(&mut app, key(KeyCode::Tab));
         handle_key_event(&mut app, key(KeyCode::Down));
         handle_key_event(&mut app, key(KeyCode::Char(' '))); // disable agent_0
-        assert_eq!(Manifest::load(&proj).unwrap().agents.disabled, ["agent_0"]);
+        assert_eq!(
+            Manifest::load(&proj)
+                .unwrap()
+                .agents
+                .disabled_keys()
+                .collect::<Vec<_>>(),
+            ["agent_0"]
+        );
         assert!(proj.join(".agent1/skills/skill-001").is_symlink());
         assert!(!proj.join(".agent0/skills/skill-001").is_symlink());
         assert!(!proj.join(".agents/skills/skill-000").exists());
@@ -1158,7 +1175,7 @@ command = "{command}"
         let buf = render_to_test_buffer(&app, 120, 30);
         let rendered: String = buf.content().iter().map(|c| c.symbol()).collect();
         assert!(rendered.contains("Other"));
-        assert!(rendered.contains("  |- skill-010"));
+        assert!(rendered.contains("  |- S skill-010"));
 
         let find_word_fg = |word: &str| -> Option<Color> {
             for y in 0..buf.area.height {
@@ -1306,7 +1323,7 @@ command = "{command}"
             ["Name", "On", "Status", "Description"],
         );
         let skill = rows
-            .find(|row| row.contains("|- skill-000"))
+            .find(|row| row.contains("|- S skill-000"))
             .expect("in-sync skill should be visible");
         let (_, after_selection) = skill.split_once('●').expect("skill should be enabled");
         assert_eq!(
@@ -1410,5 +1427,206 @@ command = "{command}"
         let row = status_row(&app);
         assert!(row.contains("No selection"), "got: {row}");
         assert!(row.contains("no items match"), "got: {row}");
+    }
+
+    #[test]
+    fn mcp_items_render_like_skill_items_merge_presets_and_hide_uids() {
+        use ratatui::style::Color;
+
+        let tmp = TempDir::new().unwrap();
+        let proj = tmp.path().join("proj");
+        let lib = tmp.path().join("lib");
+        fs::create_dir_all(&proj).unwrap();
+
+        let core_uid = "11111111-2222-3333-4444-555555555555";
+        let search_uid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let docs_uid = "99999999-8888-7777-6666-555555555555";
+        let cli_uid = "12345678-1234-1234-1234-123456789abc";
+
+        let registry = tmp.path().join("mcp.toml");
+        fs::write(
+            &registry,
+            format!(
+                r#"version = 1
+[presets.{core_uid}]
+name = "Core"
+description = "Core MCP servers"
+members = ["{docs_uid}"]
+
+[presets.{search_uid}]
+name = "Search Kit"
+description = "Curated search servers"
+members = ["{docs_uid}"]
+
+[servers.{docs_uid}]
+name = "Docs API"
+description = "Query online docs"
+[servers.{docs_uid}.connection]
+transport = "http"
+url = "https://docs.example.test/mcp"
+bearer_token_env_var = "DOCS_TOKEN"
+
+[servers.{cli_uid}]
+name = "Local CLI"
+[servers.{cli_uid}.connection]
+transport = "stdio"
+command = "mcp-cli"
+args = ["--stdio"]
+env = {{ CLI_KEY = "HOST_CLI_KEY" }}
+"#
+            ),
+        )
+        .unwrap();
+
+        let mut catalog = build_large_catalog(&lib, 1, 2);
+        catalog.agents[0].key = "codex".into();
+        catalog.skills[1].presets.clear(); // skill-001 is uncovered ("Other")
+
+        let mut manifest = Manifest::default();
+        manifest.presets.enable("Search Kit");
+        manifest.save(&proj, &[]).unwrap();
+
+        let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
+        app.set_mcp_registry_path(registry);
+
+        // Verify same-name Core preset merged both skill and MCP presets!
+        assert_eq!(
+            app.filtered_items,
+            vec![
+                ListItem::Preset {
+                    name: "Core".into(),
+                    missing: false,
+                    mcp_id: Some(core_uid.into()),
+                },
+                ListItem::Skill {
+                    name: "skill-000".into(),
+                    preset: Some("Core".into()),
+                },
+                ListItem::McpServer {
+                    id: docs_uid.into(),
+                    preset: Some("Core".into()),
+                },
+                ListItem::McpPreset {
+                    id: search_uid.into(),
+                },
+                ListItem::McpServer {
+                    id: docs_uid.into(),
+                    preset: Some(search_uid.into()),
+                },
+                ListItem::VirtualGroup {
+                    name: "Other".into(),
+                },
+                ListItem::Skill {
+                    name: "skill-001".into(),
+                    preset: None,
+                },
+                ListItem::McpServer {
+                    id: cli_uid.into(),
+                    preset: None,
+                },
+            ]
+        );
+
+        let buf = render_to_test_buffer(&app, 140, 28);
+        let text: String = buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(text.contains("1 Project"));
+        assert!(text.contains("Curated search servers"));
+        assert!(text.contains("Query online docs"));
+        assert!(text.contains("  |- S skill-000"));
+        assert!(text.contains("  |- M Docs API"));
+        assert!(text.contains("  |- M Local CLI"));
+        assert!(text.contains("stdio: mcp-cli --stdio"));
+        // Ensure zero UIDs leak into rendered TUI table or status panel
+        for uid in [core_uid, search_uid, docs_uid, cli_uid] {
+            assert!(!text.contains(uid), "UID {uid} leaked into TUI list view");
+        }
+
+        // Verify MCP preset enabled dot is Green like skill presets.
+        let mut found_green_dot = false;
+        for y in 0..buf.area.height {
+            let row_str: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            if row_str.contains("Search Kit") {
+                for x in 0..buf.area.width {
+                    if buf[(x, y)].symbol() == "●" {
+                        assert_eq!(buf[(x, y)].fg, Color::Green);
+                        found_green_dot = true;
+                    }
+                }
+            }
+        }
+        assert!(found_green_dot, "MCP preset ● should be styled Green");
+
+        // Select merged Core preset and inspect Preview
+        app.selected_idx = 0;
+        handle_key_event(&mut app, key(KeyCode::Enter));
+        let core_preview = render_to_test_buffer(&app, 120, 26);
+        let core_text: String = core_preview.content().iter().map(|c| c.symbol()).collect();
+        assert!(core_text.contains("Preset (S + M): Core"));
+        assert!(core_text.contains("Member skills (S):"));
+        assert!(core_text.contains("  - S skill-000:"));
+        assert!(core_text.contains("Member servers (M):"));
+        assert!(core_text.contains("  - M Docs API:"));
+        for uid in [core_uid, search_uid, docs_uid, cli_uid] {
+            assert!(
+                !core_text.contains(uid),
+                "UID {uid} leaked into merged preset preview"
+            );
+        }
+        handle_key_event(&mut app, key(KeyCode::Esc));
+
+        // Toggling merged Core preset enables both skill preset and MCP preset with a single name!
+        handle_key_event(&mut app, key(KeyCode::Char(' ')));
+        let saved_manifest = Manifest::load(&proj).unwrap();
+        assert_eq!(
+            saved_manifest.presets.enabled_keys().collect::<Vec<_>>(),
+            ["Core", "Search Kit"]
+        );
+        assert!(!saved_manifest.presets.contains(core_uid));
+        assert!(!saved_manifest.presets.contains(search_uid));
+
+        // Select MCP-only Search Kit preset and inspect Preview
+        app.selected_idx = 3;
+        handle_key_event(&mut app, key(KeyCode::Enter));
+        let preview_buf = render_to_test_buffer(&app, 120, 26);
+        let preview_text: String = preview_buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(preview_text.contains("Preset (M): Search Kit"));
+        assert!(preview_text.contains("Description: Curated search servers"));
+        assert!(preview_text.contains("Enabled in project: true"));
+        assert!(preview_text.contains("Member servers (M):"));
+        assert!(preview_text.contains("  - M Docs API:"));
+        for uid in [core_uid, search_uid, docs_uid, cli_uid] {
+            assert!(
+                !preview_text.contains(uid),
+                "UID {uid} leaked into MCP preset preview"
+            );
+        }
+        handle_key_event(&mut app, key(KeyCode::Esc));
+
+        // Select standalone MCP server under Other and inspect Preview + Status
+        app.selected_idx = 7;
+        handle_key_event(&mut app, key(KeyCode::Enter));
+        let server_buf = render_to_test_buffer(&app, 120, 26);
+        let server_text: String = server_buf.content().iter().map(|c| c.symbol()).collect();
+        assert!(server_text.contains("M Local CLI"));
+        assert!(server_text.contains("Status: Available in Registry"));
+        assert!(server_text.contains("Transport: stdio"));
+        assert!(server_text.contains("Command: stdio: mcp-cli --stdio"));
+        assert!(server_text.contains("Environment mappings: CLI_KEY <- $HOST_CLI_KEY"));
+        for uid in [core_uid, search_uid, docs_uid, cli_uid] {
+            assert!(
+                !server_text.contains(uid),
+                "UID {uid} leaked into MCP server preview"
+            );
+        }
+        handle_key_event(&mut app, key(KeyCode::Esc));
+
+        // Fuzzy search matches MCP description
+        app.search_query = "online docs".into();
+        app.rebuild_filtered_items();
+        assert!(
+            app.filtered_items
+                .iter()
+                .any(|item| matches!(item, ListItem::McpServer { id, .. } if id == docs_uid))
+        );
     }
 }

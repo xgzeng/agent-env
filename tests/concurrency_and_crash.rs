@@ -40,10 +40,10 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     );
     let final_manifest = Manifest::load(&ws.project).unwrap();
     if o1.status.success() {
-        assert!(final_manifest.skills.enabled.contains(&"skill-a".to_string()));
+        assert!(final_manifest.skills.is_enabled("skill-a"));
     }
     if o2.status.success() {
-        assert!(final_manifest.skills.enabled.contains(&"skill-b".to_string()));
+        assert!(final_manifest.skills.is_enabled("skill-b"));
     }
 
     // (a-2) Stale-snapshot TUI commit after CLI modifies manifest
@@ -86,8 +86,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
         Manifest::load(&ws2.project)
             .unwrap()
             .skills
-            .enabled
-            .contains(&"skill-a".to_string())
+            .is_enabled("skill-a")
     );
 
     // (b) TUI preset disable {skill-a, skill-b} where skill-a is modified & skill-b is clean;
@@ -103,7 +102,11 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     };
     ws3.write_catalog_cli(&cat3);
     assert!(ws3.run_cli(&["preset", "enable", "P"]).status.success());
-    fs::write(ws3.project.join(".agents/skills/skill-a/SKILL.md"), "# Mod A\n").unwrap();
+    fs::write(
+        ws3.project.join(".agents/skills/skill-a/SKILL.md"),
+        "# Mod A\n",
+    )
+    .unwrap();
 
     let mut app3 = AppState::new_with_protected(&ws3.project, cat3, None, vec![]).unwrap();
     app3.begin_mutation(MutationIntent::DisablePresets(vec!["P".into()]));
@@ -145,8 +148,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
         Manifest::load(&ws3.project)
             .unwrap()
             .presets
-            .enabled
-            .contains(&"P".to_string())
+            .is_enabled("P")
     );
 
     // Lock contention test via ProjectLock (even with --force, Phase 3a aborts on LockHeld)
@@ -282,7 +284,12 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
         "# S2 v1\n"
     );
     assert!(notes.join("SKILL.md").is_file());
-    assert!(StateLedger::load(&ws.project).unwrap().pending_cleanup.is_empty());
+    assert!(
+        StateLedger::load(&ws.project)
+            .unwrap()
+            .pending_cleanup
+            .is_empty()
+    );
 
     // #5(a): AbortAfterCopySwap on s2 -> classified as NeedRepair, repaired by plain sync without --force
     let p_upd_s2 = plan_mutation_with_protected(
@@ -310,7 +317,10 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
         &StateLedger::load(&ws.project).unwrap(),
     )
     .unwrap();
-    assert!(matches!(st.skills["s2"].status, SkillStatus::EnabledNeedRepair(_)));
+    assert!(matches!(
+        st.skills["s2"].status,
+        SkillStatus::EnabledNeedRepair(_)
+    ));
     assert!(ws.run_cli(&["sync"]).status.success());
 
     // #5(c): v3 update interrupted after s1, plus missing symlink on untouched s2 ->
@@ -384,7 +394,12 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     assert!(ws.project.join(".agents/skills/s1").is_dir());
     assert!(ws.run_cli(&["disable", "s1"]).status.success());
     assert!(!ws.project.join(".agents/skills/s1").exists());
-    assert!(!StateLedger::load(&ws.project).unwrap().deployed.contains_key("s1"));
+    assert!(
+        !StateLedger::load(&ws.project)
+            .unwrap()
+            .deployed
+            .contains_key("s1")
+    );
 
     // AbortAfterDirDelete on s2 while leaving a dangling symlink -> sync cleans up cleanly
     let p_dis2 = plan_mutation_with_protected(
@@ -406,14 +421,28 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     .unwrap_err();
     assert!(matches!(err, AppError::FaultInjected(_)));
     assert!(!ws.project.join(".agents/skills/s2").exists());
-    assert!(StateLedger::load(&ws.project).unwrap().deployed.contains_key("s2"));
+    assert!(
+        StateLedger::load(&ws.project)
+            .unwrap()
+            .deployed
+            .contains_key("s2")
+    );
 
     // Simulate a dangling managed symlink left behind from an interrupted unlink
-    symlink("../../.agents/skills/s2", ws.project.join(".codex/skills/s2")).unwrap();
+    symlink(
+        "../../.agents/skills/s2",
+        ws.project.join(".codex/skills/s2"),
+    )
+    .unwrap();
 
     assert!(ws.run_cli(&["sync"]).status.success());
     assert!(!ws.project.join(".codex/skills/s2").exists());
-    assert!(!StateLedger::load(&ws.project).unwrap().deployed.contains_key("s2"));
+    assert!(
+        !StateLedger::load(&ws.project)
+            .unwrap()
+            .deployed
+            .contains_key("s2")
+    );
 }
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
@@ -457,7 +486,7 @@ command = "fixture-command"
             ..Default::default()
         };
         let mut manifest = Manifest::default();
-        manifest.mcp.servers.enabled.push("example".into());
+        manifest.mcps.enable("example");
         manifest.save(&ws.project, &[]).unwrap();
         ws.write_catalog_cli(&catalog);
         let native = ws.project.join(Target::Codex.relative_path());
@@ -588,7 +617,8 @@ command = "second-command"
         ..Default::default()
     };
     let mut manifest = Manifest::default();
-    manifest.mcp.servers.enabled = vec!["first".into(), "second".into()];
+    manifest.mcps.enable("first");
+    manifest.mcps.enable("second");
     manifest.save(&ws.project, &[]).unwrap();
     ws.write_catalog_cli(&catalog);
     let first = plan(&ws.project, &registry, &manifest, &catalog, &[]);
@@ -707,7 +737,7 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
         ..Default::default()
     };
     let mut manifest = Manifest::default();
-    manifest.mcp.servers.enabled.push("example".into());
+    manifest.mcps.enable("example");
     let first_plan = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     assert_eq!(first_plan.files.len(), 2);
     assert!(first_plan.blockers.is_empty());
@@ -768,7 +798,7 @@ fn mcp_retries_approved_removal_without_persisting_native_credentials() {
     };
     let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
     let mut manifest = Manifest::default();
-    manifest.mcp.servers.enabled.push("remote".into());
+    manifest.mcps.enable("remote");
     let first = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     assert!(
         apply_locked(&ws.project, &[], &first, Approval::None, &lock)
@@ -781,7 +811,7 @@ fn mcp_retries_approved_removal_without_persisting_native_credentials() {
         "[mcp_servers.remote]\nurl = 'https://example.test/mcp'\nhttp_headers = {{ Authorization = '{literal}' }}\n"
     );
     std::fs::write(&native, &modified).unwrap();
-    manifest.mcp.servers.disabled.push("remote".into());
+    manifest.mcps.disable("remote");
     let removal = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     assert_eq!(removal.confirmable_blockers().len(), 1);
     assert!(!format!("{removal:?}").contains(literal));
@@ -852,7 +882,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
         ..Catalog::default()
     };
     let mut manifest = Manifest::default();
-    manifest.mcp.servers.enabled.push("example".into());
+    manifest.mcps.enable("example");
     let native = ws.project.join(Target::Codex.relative_path());
     set_definition("first");
     {
@@ -960,7 +990,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
     )
     .unwrap();
     assert_eq!(fs::read(&native).unwrap(), edited);
-    manifest.mcp.servers.disabled.push("example".into());
+    manifest.mcps.disable("example");
     {
         let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
         let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
@@ -997,7 +1027,7 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
     };
     ws.write_catalog_cli(&catalog);
     let mut manifest = Manifest::default();
-    manifest.mcp.servers.enabled.push("example".into());
+    manifest.mcps.enable("example");
     manifest.save(&ws.project, &[]).unwrap();
     let intent = MutationIntent::Combined {
         skills: Box::new(MutationIntent::EnableSkills(vec!["skill-a".into()])),
@@ -1056,7 +1086,7 @@ fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() 
         ..Catalog::default()
     };
     let mut manifest = Manifest::default();
-    manifest.mcp.servers.enabled.push("example".into());
+    manifest.mcps.enable("example");
     manifest.save(&ws.project, &[]).unwrap();
     let intent = MutationIntent::Combined {
         skills: Box::new(MutationIntent::EnableSkills(vec!["skill-a".into()])),
@@ -1132,7 +1162,7 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
         ..Catalog::default()
     };
     let mut manifest = Manifest::default();
-    manifest.mcp.servers.enabled.push("example".into());
+    manifest.mcps.enable("example");
     let native = ws.project.join(Target::Codex.relative_path());
     fs::create_dir(native.parent().unwrap()).unwrap();
     let literal = "fixture-credential-owned-by-the-user";
@@ -1311,26 +1341,38 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
         let registry = ws.home.join(".config/agent-env/mcp.toml");
         fs::create_dir_all(registry.parent().unwrap()).unwrap();
         fs::write(&registry, "version = 1").unwrap();
-        let catalog = Catalog { agents: ws.default_agents(), ..Catalog::default() };
+        let catalog = Catalog {
+            agents: ws.default_agents(),
+            ..Catalog::default()
+        };
         ws.write_catalog_cli(&catalog);
         let mut pending = PendingFile {
             staging: Some(Staging {
                 filename: stage.file_name().unwrap().to_str().unwrap().into(),
-                identity: Some(FileIdentity { device: meta.dev(), inode: meta.ino() }),
+                identity: Some(FileIdentity {
+                    device: meta.dev(),
+                    inode: meta.ino(),
+                }),
             }),
             ..PendingFile::default()
         };
         if scenario == "transition" {
-            pending.entries.insert("example".into(), Transition {
-                before: EntryState::Present(Fingerprint::from_bytes(b"fixture")),
-                after: EntryState::Absent,
-                ownership: Ownership::Removed,
-                approved: false,
-            });
+            pending.entries.insert(
+                "example".into(),
+                Transition {
+                    before: EntryState::Present(Fingerprint::from_bytes(b"fixture")),
+                    after: EntryState::Absent,
+                    ownership: Ownership::Removed,
+                    approved: false,
+                },
+            );
         }
         let mut state = State::default();
         if scenario == "owned" {
-            state.owned.entry(target).or_default()
+            state
+                .owned
+                .entry(target)
+                .or_default()
                 .insert("example".into(), Fingerprint::from_bytes(b"fixture"));
         } else {
             state.pending.insert(target, pending);
@@ -1407,7 +1449,8 @@ command = "fixture-second"
     )
     .unwrap();
     let mut manifest = Manifest::default();
-    manifest.mcp.servers.enabled = vec!["first".into(), "second".into()];
+    manifest.mcps.enable("first");
+    manifest.mcps.enable("second");
     manifest.save(&ws.project, &[]).unwrap();
     let manifest_path = Manifest::path_in(&ws.project);
     let original_manifest = fs::read(&manifest_path).unwrap();
@@ -1455,7 +1498,11 @@ command = "fixture-second"
     assert!(!read_entries().contains_key("first"));
     assert_eq!(read_entries()["second"], second);
     assert_eq!(
-        Manifest::load(&ws.project).unwrap().mcp.servers.enabled,
+        Manifest::load(&ws.project)
+            .unwrap()
+            .mcps
+            .enabled_keys()
+            .collect::<Vec<_>>(),
         ["second"]
     );
 }

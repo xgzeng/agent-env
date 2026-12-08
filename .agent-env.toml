@@ -1,18 +1,9 @@
-# Project-level presets, skill overrides & agent exclusions for agent-env.
+# Project-level presets, skill & MCP overrides, and agent exclusions for agent-env.
 # Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.
 version = 1
 gitignore = true
 
 [presets]
-enabled = [
-    "Jeffrey",
-    "NSH",
-    "Rust",
-]
-
-[skills]
-enabled = []
-disabled = []
-
-[agents]
-disabled = []
+Jeffrey = true
+NSH = true
+Rust = true

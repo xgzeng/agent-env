@@ -18,6 +18,8 @@ The desktop project page places Refresh in the project header and groups agent a
 
 The Projects sidebar reserves a trailing slot for the remove button. The trash icon appears on row hover, with its own hover and press feedback. Delete on a focused project row performs the same action. Removal persists the revised recent-project list and clears the workspace if the removed project was active. The reveal and removal are immediate, so the icon tracks hover and the list reflects the saved order without motion.
 
+The desktop **Library** section provides a browse-only **Skills** view (`apps/desktop/src/skills.rs`) alongside the editable **MCP** registry view. `skills::Viewer` loads the central Skills Manager catalog via `load_catalog(None)` (performing pure read-only preflight checks so an uninitialized machine shows an actionable warning card with zero writes under `$HOME/.skills-manager/`). The Skill Library renders a searchable 2-column card grid with scope filter chips (`All`, `Global`, `In presets`, `Standalone`), a preset dropdown, and clickable tag/preset pills. Clicking any skill opens a read-only detail subpage displaying central path, source, presets, tags, global agent badges, frontmatter, and natively rendered `SKILL.md` Markdown via `nsh_base::text_view()` (shared with the project skill inspector). The sidebar **Presets** section unifies Skills Manager presets (`S`), MCP presets (`M`), and exact case-sensitive same-name pairs (`S+M`) in alphabetical order; skill-only presets open a read-only member list, while combined presets show the editable MCP preset alongside a read-only **Skills** card.
+
 ```mermaid
 flowchart TD
     CLI["CLI Frontend (clap)"] --> SM["skills_manager::load_catalog (skills-manager-cli --json)"]
@@ -34,7 +36,7 @@ flowchart TD
 ```
 
 - **`skills_manager` loader**: Concrete ~120 LOC module (`load_catalog`) that runs pre-flight checks, invokes `skills-manager-cli --json` sequentially, and deserializes plain `Catalog` structs (`agents`, `skills`, `presets`). Because the engine consumes `&Catalog` as plain data rather than calling through a trait, unit tests construct `Catalog` values directly and end-to-end CLI tests pass `--skills-manager-cli <fixture-script>` or `HOME=<temp-home>` with zero trait/mock boilerplate.
-- **`config` codec**: Parses, normalizes (alphabetically sorted arrays), and atomically writes `.agent-env.toml`.
+- **`config` codec**: Parses, normalizes (lexicographically sorted key-value tables), and atomically writes `.agent-env.toml`.
 - **Project state**: Stores skill and MCP deployment state on the same file that holds the project advisory lock. Each domain decodes its own section.
 - **`project` / `sync` engine**: Evaluates effective skill membership, computes deterministic directory hashes, classifies skill/preset/agent states, constructs an all-or-nothing mutation plan, enforces path containment and Class A/B preflight gates, acquires `.agent-env.lock`, re-verifies preflight under lock, and executes manifest-first incremental mutations.
 - **`git` inspector & `.gitignore` manager**: Inspects tracking/ignore state for managed paths and maintains the marker-fenced `.gitignore` block.
@@ -69,7 +71,7 @@ We evaluated four integration strategies against upstream `xingkongliang/skills-
 
 ### 1.5 TUI Status and Item Actions
 
-The Catalog tab handles skill and MCP selections. The Settings tab provides
+The Project tab handles skill and MCP selections, merging same-name skill and MCP presets and distinguishing member skills and MCP servers with `S` and `M` markers without exposing internal registry UIDs. The Settings tab provides
 project agent toggles, previews, and managed `.gitignore` controls. A single-row
 tab bar switches views. Space applies the selected toggle in either tab.
 The renderer records tab and row positions from the current frame so mouse
@@ -77,7 +79,7 @@ clicks use the visible layout and table scroll offset.
 
 The `Status` panel sits between the main pane and the two-row footer in both list and preview views. The renderer measures the styled paragraph at the width inside the border and allocates rows for the wrapped text. When space is limited, it preserves the main pane's eight-row minimum where possible and marks clipped status text with an ellipsis in the bottom border.
 
-The Catalog Repair shortcut (`r`) acts on the selected item. It repairs the links and updates the deployed copy of a selected skill, or reconciles the native configuration of a selected MCP server. For a preset it acts on its members. Drift labels and filters use observations captured on open, refresh, or after an action. The shared executor runs preflight, requests confirmation for destructive changes when needed, and rechecks the plan under the project lock.
+The Project Repair shortcut (`r`) acts on the selected item. It repairs the links and updates the deployed copy of a selected skill, or reconciles the native configuration of a selected MCP server. For a preset (including a merged skill+MCP preset) it acts on its members. Drift labels and filters use observations captured on open, refresh, or after an action. The shared executor runs preflight, requests confirmation for destructive changes when needed, and rechecks the plan under the project lock.
 
 
 ## 2. Skills Manager Integration Specification
@@ -130,31 +132,34 @@ working directory and reject missing paths and paths that are not directories.
 ### 3.2 Project Manifest (`.agent-env.toml`)
 
 ```toml
-# Project-level presets, skill overrides & agent exclusions for agent-env.
+# Project-level presets, skill & MCP overrides, and agent exclusions for agent-env.
 # Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.
 version = 1
 # Automatically keep the managed .gitignore block synced on changes (default: true).
 gitignore = true
 
 [presets]
-enabled = ["Rust"]
+Rust = true
+search = true
 
 [skills]
-# Explicitly enabled skills (in addition to enabled presets)
-enabled = ["idea-wizard"]
-# Explicitly disabled skills (overrides any enabled preset containing them)
-disabled = ["rust-review"]
+idea-wizard = true
+rust-review = false
+
+[mcps]
+local-search = true
+remote-search = false
 
 [agents]
-# Non-canonical agents enabled in Skills Manager to exclude from symlinking here.
-disabled = ["codex"]
+codex = false
 ```
 
 **Serialization & default invariants**:
-- Missing file is valid and represents the empty default (`version = 1`, `gitignore = true`, all arrays `[]`). Created lazily on first mutating command or `agent-env init`.
-- Unsupported schema versions fail with an upgrade error. The v0.1 binary accepts v1. See [§9.1](#91-commands-and-project-data) for MCP manifest version rules.
-- All string arrays (`presets.enabled`, `skills.enabled`, `skills.disabled`, `agents.disabled`) are deduplicated and sorted lexicographically before writing for deterministic Git diffs.
-- Unknown/missing presets in `presets.enabled` and missing skills in `skills.enabled` are **preserved verbatim** on read/write (never silently dropped). Unknown or globally-disabled agent keys in `agents.disabled` are ignored during symlink calculation without erroring.
+- Missing file is valid and represents the empty default (`version = 1`, `gitignore = true`, all tables empty). Created lazily on first mutating command or `agent-env init`.
+- Unsupported schema versions (`0` or `> 1`) and unknown top-level fields fail fast with a schema/parse error.
+- Each section (`[presets]`, `[skills]`, `[mcps]`, `[agents]`) is a `ToggleMap` (`BTreeMap<String, ToggleEntry>`), so keys are automatically deduplicated and sorted lexicographically for deterministic Git diffs. Empty sections are omitted on write.
+- On deserialization, each `ToggleEntry` accepts either boolean shorthand (`foo = true` / `foo = false`) or table form (`foo = { enabled = true }` / `[section.foo]\nenabled = true`). Serialization writes the canonical compact boolean form.
+- Unknown/missing presets in `[presets]` and missing skills/servers in `[skills]` / `[mcps]` are **preserved verbatim** on read/write (never silently dropped). Unknown or globally-disabled agent keys in `[agents]` are ignored during symlink and MCP target calculation without erroring.
 
 ### 3.3 Private Deployment State (`.agent-env.lock`)
 
@@ -440,9 +445,9 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
    - Pointing `$HOME` at an uninitialized temp dir fails pre-flight with zero files or directories created.
    - Refreshing sequentially (`agents list`, `skills list`, `presets list`) against an initialized `skills-manager-cli >= 1.44.0` fixture creates zero new files, leaves central skill files byte-identical, and leaves all logical catalog/preset/agent/setting values unchanged (accounting for `skills-manager-cli`'s own `updated_at`/`added_at` reindex timestamps in `scenarios*`).
 2. **Missing preset safeguards (stale cleanup, override pruning, explicit disable & `.gitignore`)**:
-   - Deploy preset `Rust` (`rust-best-practices`, `rust-review`) with `gitignore = true`, alongside an `Unmanaged` `.agents/skills/my-local-skill/SKILL.md`. Also enable preset `Jeffrey` and disable `rust-review` (`[skills] disabled = ["rust-review"]`).
-   - Remove `Rust` from the local catalog and run `sync` + `agent-env preset disable Jeffrey`: verify (a) `Missing Preset` is reported and deployed `Rust` skills are preserved, (b) `rust-review` remains preserved in `[skills] disabled`, and (c) the `.gitignore` block retains entries for the preserved copies, symlinks, and the shared state file (`git status` reports zero newly untracked managed files).
-   - While `Rust` is still missing, run explicit `agent-env disable rust-best-practices`: verify `rust-best-practices` is added to `[skills] disabled` and its guarded copy/symlinks/ledger entry are removed (while any other preserved member stays intact).
+   - Deploy preset `Rust` (`rust-best-practices`, `rust-review`) with `gitignore = true`, alongside an `Unmanaged` `.agents/skills/my-local-skill/SKILL.md`. Also enable preset `Jeffrey` and disable `rust-review` (`[skills] rust-review = false`).
+   - Remove `Rust` from the local catalog and run `sync` + `agent-env preset disable Jeffrey`: verify (a) `Missing Preset` is reported and deployed `Rust` skills are preserved, (b) `rust-review = false` remains preserved in `[skills]`, and (c) the `.gitignore` block retains entries for the preserved copies, symlinks, and the shared state file (`git status` reports zero newly untracked managed files).
+   - While `Rust` is still missing, run explicit `agent-env disable rust-best-practices`: verify `rust-best-practices = false` is recorded in `[skills]` and its guarded copy/symlinks/ledger entry are removed (while any other preserved member stays intact).
    - Restore `Rust` and run `sync` → verify both `rust-review` and `rust-best-practices` remain `Disabled (Override)` and `my-local-skill` survives; also verify a resolved preset dropping a member cleans up that clean member on `sync`.
 3. **Embedded `.git` protection**:
    - Deploy a clean skill `S`, run `git init` and commit its existing files inside `.agents/skills/S/` (so `live_hash == deployed_hash == central_hash`).
@@ -466,7 +471,7 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
    - Run `agent-env enable A B`, `agent-env enable A B --force`, and TUI confirmation when `A` exists and `B` is missing from the library → verify all fail unconditionally leaving `A`, `.agent-env.toml`, ledger, and disk untouched.
 10. **Effective-set `enable` idempotency & stale-override recovery**:
     - (a) Running `enable S` when `S` is already active via preset `P` leaves `.agent-env.toml` unchanged so disabling `P` later removes `S`.
-    - (b) When `S` has a stale `[skills] disabled` override after upstream removes `S` from `P`, running `enable S` removes the stale override, adds `S` to `[skills] enabled`, and deploys `S`.
+    - (b) When `S` has a stale `[skills]` `false` override after upstream removes `S` from `P`, running `enable S` replaces the stale override with `S = true` in `[skills]` and deploys `S`.
 11. **All-or-nothing preflight on Class B conflicts & TUI cancel**:
     - When a 2-skill preset hits an unmanaged conflict on the 2nd skill (or the user cancels the TUI confirmation dialog), zero changes are written to `.agent-env.toml`, ledger, `.gitignore`, or disk; after resolving or passing `--force`, retrying converges cleanly.
 12. **Obsolete symlink cleanup, shared-directory toggles & final-skill `.gitignore` cleanliness**:
@@ -483,7 +488,7 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
 | Skills Manager integration | Sequential read-only `list` subprocess calls to bundled `skills-manager-cli >= 1.44.0 --json` (invoked without `--skills-root`, gated by pure read-only pre-flight checks on `$HOME/.skills-manager/skills-manager.db` + binary) |
 | Deployment ledger | Local `.agent-env.lock` records deployed skill names, deployed SHA-256 hashes, and project-relative `links` |
 | Transaction, concurrency, blocker classes & containment | Persistent advisory lock (`.agent-env.lock`) + manifest/ledger snapshot check + full preflight re-check under lock (re-prompts TUI if a new edit/conflict appears while a dialog is open); Class A hard blockers vs. Class B confirmable blockers (including embedded `.git`); **manifest-first** atomic write and crash-reconciled recovery |
-| Missing preset safety | Any unresolved preset in `[presets] enabled` (`Missing Preset`) blocks passive `sync` stale cleanup, preserves `[skills] disabled` overrides during preset disables, and retains managed `.gitignore` entries for deferred deployments; explicit `disable <skill>` records `[skills] disabled` and removes the guarded deployment |
+| Missing preset safety | Any unresolved preset in `[presets]` (`Missing Preset`) blocks passive `sync` stale cleanup, preserves `[skills]` `false` overrides during preset disables, and retains managed `.gitignore` entries for deferred deployments; explicit `disable <skill>` records `<skill> = false` in `[skills]` and removes the guarded deployment |
 | Agent toggle semantics | Controls `agent-env`-managed symlinks for non-canonical directories (`project_relative_skills_dir != ".agents/skills"`), respecting shared target directories and transparently noting canonical/shared visibility |
 | Empty `<agent>/skills/` directories | Leave intact when empty (do not prune) |
 | Packaging | Single `agent-env` binary |
@@ -506,14 +511,19 @@ selection batches validate IDs under the project lock before saving the
 manifest. Relinquishment clears a conflicted record under lock and binds
 confirmation to the observed entry or its absence.
 
-Extend the manifest codec with sorted ID arrays in `[mcp.presets].enabled` and
-`[mcp.servers].enabled` and `.disabled`. Resolve the union of direct and known
-preset selections, then subtract explicit disables. Keep the accepted schema
-ceiling separate from the v1 default for absent and versionless manifests.
-Omit MCP tables when writing v1 and reject nonempty MCP selections or
-overrides in a v1 manifest. Write explicit version 2 with the first persisted
-MCP selection or override and retain v2 through cleanup. Store MCP ownership
-and pending writes in the `mcp` section of `.agent-env.lock`.
+Store MCP server selections and overrides in the `[mcps]` key-value table
+(`true` = enabled, `false` = disabled override) and share the unified `[presets]`
+table with Skills, using human-readable names (`name` when non-empty in
+`mcp.toml`, falling back to the registry key) so same-name Skill and MCP presets
+are represented by a single `[presets]` entry and GUI-generated UUIDs never
+appear in `.agent-env.toml`. Resolve the union of direct and known preset
+selections (mapping human-readable names back to internal registry IDs for native
+config deployment and ownership tracking), then subtract explicit `false`
+overrides. During cross-domain preset resolution, keys present in the Skills
+Manager catalog are not classified as missing MCP presets, and human-readable
+preset keys present in the MCP registry are not classified as missing skill
+presets. Store MCP ownership and pending writes in the `mcp` section of
+`.agent-env.lock`.
 The managed ignore block covers private state and staging files across all
 mutation scopes. Shared native config paths stay outside that block.
 

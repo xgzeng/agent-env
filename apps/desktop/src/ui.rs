@@ -60,7 +60,7 @@ pub(super) const ERROR_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0xb42318, 
 
 pub(super) const WARNING_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x8a4b0f, 0xf8c66d);
 
-const SKILL_ENABLED: AdaptiveColor = AdaptiveColor::rgb(0x11614e, 0x8ee7cb);
+pub(super) const SKILL_ENABLED: AdaptiveColor = AdaptiveColor::rgb(0x11614e, 0x8ee7cb);
 const MCP_SERVER_ENABLED: AdaptiveColor = AdaptiveColor::rgb(0x235491, 0xadcaff);
 
 const TRASH_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
@@ -854,83 +854,98 @@ pub(super) fn back_chevron() -> impl IntoElement {
         .h(px(14.0))
 }
 
-pub(super) fn breadcrumb(section: &str, current: impl Into<String>) -> impl IntoElement {
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .child(
-            text(section.to_uppercase())
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(|| theme().muted_foreground),
-        )
-        .child(
-            text("/")
-                .text_size(px(12.5))
-                .text_color(|| theme().muted_foreground),
-        )
-        .child(
-            text(current.into())
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .truncate(),
-        )
+pub(super) fn breadcrumb(
+    ui: &super::Ui,
+    section: &str,
+    current: impl Into<String>,
+) -> impl IntoElement {
+    let mut bar = view().flex_row().items_center().gap(px(6.0));
+    if !ui.sidebar_visible.get() {
+        let show_ui = ui.clone();
+        bar = bar
+            .child(sidebar_toggle_button(false, false, move || {
+                show_ui.toggle_sidebar();
+            }))
+            .child(view().w(px(2.0)));
+    }
+    bar.child(
+        text(section.to_uppercase())
+            .text_size(px(11.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(|| theme().muted_foreground),
+    )
+    .child(
+        text("/")
+            .text_size(px(12.5))
+            .text_color(|| theme().muted_foreground),
+    )
+    .child(
+        text(current.into())
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .truncate(),
+    )
 }
 
 pub(super) fn breadcrumb_subpage(
+    ui: &super::Ui,
     section: &str,
     parent: impl Into<String>,
     parent_accessibility_label: &'static str,
     on_back: impl Fn() + 'static,
     current: impl Into<String>,
 ) -> impl IntoElement {
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .child(
-            text(section.to_uppercase())
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(|| theme().muted_foreground),
-        )
-        .child(
-            text("/")
-                .text_size(px(12.5))
-                .text_color(|| theme().muted_foreground),
-        )
-        .child(
-            button()
-                .app_class(PRESSABLE)
-                .accessibility_label(parent_accessibility_label)
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px_1()
-                .py(px(2.0))
-                .rounded_sm()
-                .text_color(STDIO_FOREGROUND)
-                .on_press(on_back)
-                .child(back_chevron())
-                .child(
-                    text(parent.into())
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate(),
-                ),
-        )
-        .child(
-            text("/")
-                .text_size(px(12.5))
-                .text_color(|| theme().muted_foreground),
-        )
-        .child(
-            text(current.into())
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .truncate(),
-        )
+    let mut bar = view().flex_row().items_center().gap(px(6.0));
+    if !ui.sidebar_visible.get() {
+        let show_ui = ui.clone();
+        bar = bar
+            .child(sidebar_toggle_button(false, false, move || {
+                show_ui.toggle_sidebar();
+            }))
+            .child(view().w(px(2.0)));
+    }
+    bar.child(
+        text(section.to_uppercase())
+            .text_size(px(11.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(|| theme().muted_foreground),
+    )
+    .child(
+        text("/")
+            .text_size(px(12.5))
+            .text_color(|| theme().muted_foreground),
+    )
+    .child(
+        button()
+            .app_class(PRESSABLE)
+            .accessibility_label(parent_accessibility_label)
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_1()
+            .py(px(2.0))
+            .rounded_sm()
+            .text_color(STDIO_FOREGROUND)
+            .on_press(on_back)
+            .child(back_chevron())
+            .child(
+                text(parent.into())
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .truncate(),
+            ),
+    )
+    .child(
+        text("/")
+            .text_size(px(12.5))
+            .text_color(|| theme().muted_foreground),
+    )
+    .child(
+        text(current.into())
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .truncate(),
+    )
 }
 
 pub(super) fn mapping_arrow() -> impl IntoElement {
@@ -970,6 +985,241 @@ const PLUS_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
     fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
     <path d="M12 5v14M5 12h14"/>
 </svg>"#;
+
+const SKILL_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/>
+</svg>"#;
+
+pub(super) fn skill_tile(box_px: f32, icon_px: f32, active: bool) -> impl IntoElement {
+    let (bg, fg) = if active {
+        (SKILL_BADGE_SURFACE, SKILL_ENABLED)
+    } else {
+        (MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND)
+    };
+    view()
+        .w(px(box_px))
+        .h(px(box_px))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_lg()
+        .bg(bg)
+        .text_color(fg)
+        .role(AccessibilityRole::Image)
+        .label("Skill")
+        .child(
+            svg(ImageSrc::svg_markup(SKILL_ICON))
+                .w(px(icon_px))
+                .h(px(icon_px)),
+        )
+}
+
+pub(super) fn pill_badge(
+    label: impl Into<String>,
+    bg: AdaptiveColor,
+    fg: AdaptiveColor,
+) -> impl IntoElement {
+    view()
+        .flex_shrink_0()
+        .px_2()
+        .py(px(2.0))
+        .rounded_full()
+        .bg(bg)
+        .child(
+            text(label.into())
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg),
+        )
+}
+
+pub(super) fn filter_chip(
+    label: String,
+    active: bool,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .app_class(PRESSABLE)
+        .h_7()
+        .px_3()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(if active {
+            CHIP_ACTIVE_SURFACE
+        } else {
+            WORKSPACE_BORDER
+        })
+        .bg(if active {
+            CHIP_ACTIVE_SURFACE
+        } else {
+            LIBRARY_SURFACE
+        })
+        .text_color(move || {
+            if active {
+                CHIP_ACTIVE_FOREGROUND
+            } else {
+                theme().muted_foreground
+            }
+        })
+        .on_press(on_press)
+        .child(text(label).text_size(px(12.0)).font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        }))
+}
+
+pub(super) fn agent_badge(agent: &AgentInfo) -> impl IntoElement + use<> {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .pl_1()
+        .pr_2()
+        .py(px(3.0))
+        .rounded_md()
+        .border_1()
+        .border_color(CARD_DIVIDER)
+        .bg(WORKSPACE_SURFACE)
+        .child(agent_mark_small(agent))
+        .child(
+            text(agent.display_name.clone())
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM),
+        )
+}
+
+fn agent_mark_small(agent: &AgentInfo) -> impl IntoElement + use<> {
+    let logo = if agent.is_custom {
+        None
+    } else {
+        match agent.key.as_str() {
+            "amp" => Some(vendor_logo!("amp-color.png")),
+            "antigravity" => Some(vendor_logo!("antigravity-color.png")),
+            "claude_code" => Some(vendor_logo!("claudecode-color.png")),
+            "cline" => Some(vendor_logo!("cline.png")),
+            "codex" => Some(vendor_logo!("codex-color.png")),
+            "cursor" => Some(vendor_logo!("cursor.png")),
+            "gemini" | "gemini_cli" => Some(vendor_logo!("gemini-color.png")),
+            "copilot" | "github_copilot" => Some(vendor_logo!("githubcopilot.png")),
+            "goose" => Some(vendor_logo!("goose.png")),
+            "opencode" | "open_code" => Some(vendor_logo!("opencode.png")),
+            "qwen" | "qwen_code" => Some(vendor_logo!("qwen-color.png")),
+            "roo" | "roo_code" => Some(vendor_logo!("roocode.png")),
+            "trae" => Some(vendor_logo!("trae-color.png")),
+            "windsurf" => Some(vendor_logo!("windsurf.png")),
+            _ => None,
+        }
+    };
+    let tile = view()
+        .w(px(20.0))
+        .h(px(20.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .border_1()
+        .border_color(CARD_DIVIDER);
+    if let Some(logo) = logo {
+        tile.bg(VENDOR_ICON_SURFACE)
+            .child(image(logo).w(px(14.0)).h(px(14.0)))
+    } else {
+        let initial: String = agent
+            .display_name
+            .trim_start()
+            .chars()
+            .take(1)
+            .flat_map(char::to_uppercase)
+            .collect();
+        tile.bg(PRESET_SURFACE).child(
+            text(initial)
+                .text_size(px(10.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(PENDING_FOREGROUND),
+        )
+    }
+}
+
+pub(super) fn markdown_view(markdown: String) -> impl IntoElement {
+    nsh_base::text_view()
+        .markdown(Some(SharedString::from(markdown)))
+        .selectable(true)
+        .code_block_actions(vec![
+            nsh_base::TextViewCodeAction::new("copy").with_label("Copy"),
+        ])
+        .classes(nsh_base::TextViewClasses {
+            heading1: Some("text-xl font-semibold".into()),
+            heading2: Some("text-lg font-semibold".into()),
+            heading3: Some("text-base font-semibold".into()),
+            code: Some("font-mono text-xs px-1 py-0.5 rounded bg-muted".into()),
+            code_block: Some("rounded-md p-3 bg-muted".into()),
+            blockquote: Some("border-l-2 pl-3 text-muted-foreground".into()),
+            ..Default::default()
+        })
+        .gap_3()
+        .text_size(px(13.5))
+        .line_height(px(20.0))
+        .text_color(|| theme().foreground)
+}
+
+const SIDEBAR_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>
+</svg>"#;
+
+pub(super) fn sidebar_toggle_button(
+    visible: bool,
+    on_dark: bool,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label = if visible {
+        "Hide sidebar"
+    } else {
+        "Show sidebar"
+    };
+    let mut btn = button()
+        .test_id("sidebar-toggle")
+        .accessibility_label(label)
+        .w_7()
+        .h_7()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .on_press(on_press)
+        .tooltip(
+            tooltip()
+                .rounded_md()
+                .bg(LIBRARY_SURFACE)
+                .border_1()
+                .border_color(WORKSPACE_BORDER)
+                .px_2()
+                .py_1()
+                .child(text(label).text_sm()),
+        )
+        .child(
+            svg(ImageSrc::svg_markup(SIDEBAR_ICON))
+                .w(px(15.0))
+                .h(px(15.0)),
+        );
+    if on_dark {
+        btn = btn
+            .app_class(SIDEBAR_PRESSABLE)
+            .text_color(SIDEBAR_SECONDARY)
+            .hover(|style| style.bg(SIDEBAR_HOVER).text_color(SIDEBAR_FOREGROUND));
+    } else {
+        btn = btn
+            .app_class(PRESSABLE)
+            .border_1()
+            .border_color(WORKSPACE_BORDER)
+            .bg(LIBRARY_SURFACE)
+            .text_color(|| theme().muted_foreground);
+    }
+    btn
+}
 
 pub(super) fn preset_trash(name: String, on_press: impl Fn() + 'static) -> impl IntoElement {
     button()

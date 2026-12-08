@@ -35,13 +35,13 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
 ## 2. Scope & Non-Goals
 
 ### In Scope
-- **Unified declarative project manifest (`.agent-env.toml`)**: stores skill preset selections (`[presets] enabled`), per-skill overrides (`[skills] enabled` / `disabled`), MCP preset selections (`[mcp.presets] enabled`), per-server MCP selections/overrides (`[mcp.servers] enabled` / `disabled`), shared project-level agent exclusions (`[agents] disabled`), and `.gitignore` auto-sync (`gitignore = true` by default).
+- **Unified declarative project manifest (`.agent-env.toml`)**: stores unified preset selections (`[presets]`), per-skill selections/overrides (`[skills]`), per-MCP-server selections/overrides (`[mcps]`), shared project-level agent exclusions (`[agents]`), and `.gitignore` auto-sync (`gitignore = true` by default). Each section is a TOML key-value table keyed by item name or ID, accepting both boolean shorthand (`item = true/false`) and table form (`item = { enabled = true/false }` / `[section.item]`).
 - **Catalog sources**:
   - Live read-only visibility into Skills Manager's central skill library, agent registry, skill presets, tags, and global deployments.
   - A per-user MCP registry defining stdio and Streamable HTTP servers and reusable presets. The desktop MCP Library edits the registry. Project settings, CLI, and TUI consume saved definitions.
 - **Single-copy skill deployment**: copies enabled skills from Skills Manager into `.agents/skills/<skill>` and creates relative symlinks in active non-canonical agent directories.
 - **Project-native MCP deployment**: renders enabled MCP servers into supported project config files (Codex `.codex/config.toml`, Claude Code `.mcp.json`, Google Antigravity CLI `.agents/mcp_config.json` on Linux), tracking verified ownership in `.agent-env.lock` and preserving unrelated native config, comments, approval flags, and unmanaged entries.
-- **Shared project-level agent targeting (`[agents] disabled`)**: controls both non-canonical skill symlinking and MCP target eligibility per repository for agents enabled in Skills Manager.
+- **Shared project-level agent targeting (`[agents]`)**: controls both non-canonical skill symlinking and MCP target eligibility per repository for agents enabled in Skills Manager.
 - **Unified interactive TUI (`ratatui`)**: a Settings tab for project agent and managed `.gitignore` controls, a searchable and filterable table combining skill presets, skills, MCP presets, and MCP servers, contextual preview pane, explicit MCP & destructive-action review before saving, drift badges, and Git-awareness indicators.
 - **Managed `.gitignore` support**: maintains a marker-fenced `.gitignore` block covering managed skill copies, managed symlinks, the project lock, and temporary state and MCP staging files while leaving `.agent-env.toml`, unmanaged local skills, and shared native MCP config files outside the ignore block.
 - **Scoped & combined CLI workflows**: supports combined reconciliation (`agent-env sync`), skills-only reconciliation (`agent-env sync --skill`), and MCP-only reconciliation (`agent-env sync --mcp`), each with `--dry-run` preview and crash-safe recovery.
@@ -50,7 +50,7 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
 - **External global state**: Skills Manager owns the skill catalog and its global deployments. Agent-env writes its own per-user MCP registry and manages configuration scoped to individual projects.
 - **Never persisting or logging secret values**: `agent-env` never writes secret values into generated files, logs, previews, or state journals, nor does it perform OAuth flows or bypass client workspace trust/approval prompts. Explicit live connection checks (`agent-env check` and the desktop `Check` action) resolve mapped environment variables strictly in memory for the `rmcp` client handshake and never persist or print their values.
 - **No scripting/CI JSON contract**: human-readable CLI output only (no `--json` output contract).
-- **No per-item × per-agent matrix**: enabled project skills and enabled MCP servers apply uniformly across all eligible active project agents (`[agents] disabled` operates at the agent level).
+- **No per-item × per-agent matrix**: enabled project skills and enabled MCP servers apply uniformly across all eligible active project agents (`[agents]` exclusions operate at the agent level).
 - **Platform boundaries**: Windows support is deferred; Antigravity IDE workspace MCP support and Antigravity CLI verification on macOS are planned for follow-up releases.
 
 ---
@@ -66,7 +66,7 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
 - **Location**: `$XDG_CONFIG_HOME/agent-env/mcp.toml` (when `XDG_CONFIG_HOME` is an absolute path) or `~/.config/agent-env/mcp.toml`.
 - **Role**: Stores reusable MCP server definitions (`stdio` command/args/env mappings and Streamable `http` endpoint/bearer/header env mappings) and MCP presets (`members = [...]`) under portable, stable IDs (`[A-Za-z0-9_-]+`).
 - **Optional until needed**: Projects that do not use MCP work without creating `mcp.toml`. The registry is only required when enabling MCP selections or reconciling a project with active MCP selections, managed MCP entries, or pending MCP recovery.
-- **Desktop authoring**: The sidebar groups MCP Library, Presets, and Projects in that order. The MCP Library row shows the server count. MCP Library and Presets work without an open project or Skills Manager. Opening either clears the project view state. Adding a server or preset creates it with a unique default name and a stable UUID, while desktop views identify them by name. Preset switches save membership immediately. Preset fields save when the user leaves the field or presses Enter. Server edits apply when the user chooses Save. Separate add actions create stdio and Streamable HTTP servers, and each server keeps its chosen transport. A terminal or globe icon identifies the transport in lists. The stdio editor accepts a command with quoted arguments and shows environment mappings in a table. Server deletion starts from the item's menu in MCP Library. Reopening a project loads the latest saved registry.
+- **Desktop authoring & browsing**: The sidebar groups **Library** (`Skills` and `MCP`, with skill and server counts), **Presets**, and **Projects** in that order. **Skill Library** is browse-only and reads the local Skills Manager catalog without modifying `~/.skills-manager/`: users can search skills, filter by global deployment, preset membership, or tag, and open a read-only detail view with metadata, global agent badges, and rendered `SKILL.md` Markdown. **Presets** unifies Skills Manager presets and MCP presets alphabetically—merging same-name presets (`S+M`) so the editable MCP preset page also displays its read-only Skills Manager members, while skill-only presets (`S`) open a read-only member list. **MCP Library** and **MCP Presets** continue to work without an open project or Skills Manager. Opening any Library or Preset view clears the project view state. Adding a server or preset creates it with a unique default name and a stable UUID, while desktop views identify them by name. Preset switches save membership immediately. Preset fields save when the user leaves the field or presses Enter. Server edits apply when the user chooses Save. Separate add actions create stdio and Streamable HTTP servers, and each server keeps its chosen transport. A terminal or globe icon identifies the transport in lists. The stdio editor accepts a command with quoted arguments and shows environment mappings in a table. Server deletion starts from the item's menu in MCP Library. Reopening a project loads the latest saved registry.
 
 *(See [02_DESIGN.md §2 & §9](02_DESIGN.md) for the Skills Manager subprocess contract and MCP registry/adapter specifications.)*
 
@@ -90,7 +90,7 @@ Within `<project-root>`:
    - The root-level `.agent-env.lock` serializes skill and MCP mutations. It stores deployed skill hashes, symlinks and cleanup records alongside MCP ownership fingerprints and pending native writes in a versioned TOML document.
    - A temporary recovery copy lets agent-env finish an interrupted state write. Managed Git ignore rules cover the state file and temporary records.
 5. **Unified project-level agent toggles**:
-   - Project agent exclusions (`[agents] disabled`) control **both** non-canonical skill symlinks and MCP target deployment.
+   - Project agent exclusions (`[agents]`) control **both** non-canonical skill symlinks and MCP target deployment.
    - Canonical `.agents/skills/` copies remain available whenever skills are enabled; for MCP targets that use `.agents/skills` (such as Antigravity CLI), disabling the agent removes its managed MCP entries from `.agents/mcp_config.json` while keeping canonical skills in `.agents/skills/`. Shared skill directories (e.g., `trae` and `trae_cn` sharing `.trae/skills`) stay linked while at least one peer agent remains active.
 
 ### 4.2 Supported Team Git Workflows
@@ -107,44 +107,44 @@ The current working directory is the project root by default. Use `--project <PA
 ### 5.2 Manifest Format & Schema Versioning
 `.agent-env.toml` is created lazily on the first mutating command (or `agent-env init`). When absent, zero project skills, MCP servers, or presets are enabled and all eligible agents are active.
 
-- Skill-only manifests default to `version = 1` and omit `[mcp]` tables so existing skill-only workflows stay minimal.
-- Persisting the first MCP preset, server selection, or server override automatically writes `version = 2` (and retains `version = 2` even if MCP selections are later cleared). Non-empty `[mcp]` sections in a `version = 1` manifest are rejected with a clear schema error.
+- The unified manifest schema uses `version = 1` and omits empty tables when writing.
+- Every selection section (`[presets]`, `[skills]`, `[mcps]`, `[agents]`) is a key-value table keyed by human-readable item name (using `name` when defined in `mcp.toml`, falling back to its registry key). Same-name Skill and MCP presets share a single entry in `[presets]`.
+- On load, each entry accepts either boolean shorthand (`item = true` / `item = false`) or table form (`item = { enabled = true }` or `[skills.item]\nenabled = true`). `agent-env` writes the canonical boolean form with keys sorted lexicographically.
 
 ```toml
-# Project-level presets, skill overrides & agent exclusions for agent-env.
+# Project-level presets, skill & MCP overrides, and agent exclusions for agent-env.
 # Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.
-version = 2
+version = 1
 # Automatically keep the managed .gitignore block synced on changes (default: true).
 gitignore = true
 
 [presets]
-enabled = ["Rust"]
+# Enabled presets shared across Skills Manager and the MCP registry.
+Rust = true
+search = true
 
 [skills]
-# Explicitly enabled skills (in addition to enabled skill presets)
-enabled = ["idea-wizard"]
-# Explicitly disabled skills (overrides any enabled skill preset containing them)
-disabled = ["rust-review"]
+# Explicitly enabled skills (`true`) and explicit overrides (`false`)
+idea-wizard = true
+rust-review = false
+
+[mcps]
+# Explicitly enabled MCP servers (`true`) and explicit overrides (`false`)
+local-search = true
+remote-search = false
 
 [agents]
-# Eligible agents excluded from skill symlinking and MCP deployment in this project.
-disabled = ["codex"]
-
-[mcp.presets]
-enabled = ["search"]
-
-[mcp.servers]
-enabled = ["local-search"]
-disabled = ["remote-search"]
+# Eligible agents excluded (`false`) from skill symlinking and MCP deployment in this project.
+codex = false
 ```
 
 ### 5.3 User-Facing Selection & Override Rules
 - **Presets + per-item overrides (Skills & MCP)**:
-  - Enabling a skill preset enables all of its member skills except those in `[skills] disabled`. Enabling an MCP preset enables all of its member servers except those in `[mcp.servers] disabled`.
-  - Explicit per-item `disabled` overrides always win over direct or preset enablement.
-  - For skills, enabling a skill already active via an enabled preset does **not** redundantly pin it in `[skills] enabled` (so disabling the preset later still removes it); enabling an inactive skill clears any `[skills] disabled` entry and adds it to `[skills] enabled` if not covered by an enabled preset.
-  - For MCP, `agent-env enable --mcp <id>` clears `<id>` from `[mcp.servers] disabled` and records `<id>` in `[mcp.servers] enabled` (staged in the manifest until reconciled by `sync`); `agent-env disable --mcp <id>` removes `<id>` from `[mcp.servers] enabled` and records `<id>` in `[mcp.servers] disabled`.
-- **Disable-only agent subset**: `[agents] disabled` applies to eligible agents enabled in Skills Manager (non-canonical skill symlink agents as well as supported MCP target agents). Enabling brand-new agents happens in Skills Manager first; `agent-env agents reset` clears `[agents] disabled`.
+  - `[presets]` is shared across Skills and MCP. Enabling a skill preset enables all of its member skills except those set to `false` in `[skills]`. Enabling an MCP preset enables all of its member servers except those set to `false` in `[mcps]`.
+  - Explicit per-item `false` overrides always win over direct or preset enablement.
+  - For skills, enabling a skill already active via an enabled preset does **not** redundantly pin it in `[skills]` (so disabling the preset later still removes it); enabling an inactive skill clears any `false` entry and sets `true` in `[skills]` if not covered by an enabled preset.
+  - For MCP, `agent-env enable --mcp <id>` sets `<id> = true` in `[mcps]` (staged in the manifest until reconciled by `sync`); `agent-env disable --mcp <id>` sets `<id> = false` in `[mcps]`.
+- **Disable-only agent subset**: `[agents]` exclusions (`<agent> = false`) apply to eligible agents enabled in Skills Manager (non-canonical skill symlink agents as well as supported MCP target agents). Enabling brand-new agents happens in Skills Manager first; `agent-env agents reset` clears `[agents]`.
 - **Graceful handling of missing catalog/registry items**: Missing skill presets, skills, MCP presets, or MCP servers referenced in `.agent-env.toml` are surfaced clearly in TUI/CLI status and warnings without crashing or silently erasing them from `.agent-env.toml`.
 
 ---
@@ -162,7 +162,7 @@ disabled = ["remote-search"]
 | `Enabled (NeedRepair)` | Enabled in `.agent-env.toml`, but files, ledger metadata, or symlinks need hydration/repair (`agent-env sync` or `S` fixes cleanly). |
 | `Conflict (Unmanaged)` | Enabled in `.agent-env.toml`, but a differing pre-existing `.agents/skills/<name>` folder exists locally; requires confirmation before overwriting. |
 | `Stale` | Previously deployed by `agent-env` and no longer enabled; cleaned up on `agent-env sync` (subject to safety guards). |
-| `Disabled (Override)` | Member of an enabled skill preset, explicitly turned off for this project via `[skills] disabled`. |
+| `Disabled (Override)` | Member of an enabled skill preset, explicitly turned off for this project via `[skills]` (`<name> = false`). |
 | `Missing from Library` | Listed in `[skills] enabled`, but not installed in local Skills Manager yet. |
 | `Library Only` | Available in Skills Manager's central library; neither enabled in this project nor deployed globally. |
 | `Global Only` | Deployed globally in Skills Manager (shown read-only with global agent badges so users can avoid redundant copies unless wanted). |
@@ -175,7 +175,7 @@ disabled = ["remote-search"]
 | `In sync` | Native entry in the target config matches the rendered registry definition and has verified `agent-env` ownership. |
 | `Create` / `Adopt` / `Update` / `Remove` | Pending native config or ownership action to apply on `agent-env sync`, `agent-env sync --mcp`, or an interactive item action (`Adopt` records ownership of an exact-match existing entry without rewriting the file). |
 | `Recover` / `Clear missing ownership` | Pending convergent cleanup from an interrupted prior write or an already-removed entry. |
-| `Disabled override` | Excluded via `[mcp.servers] disabled` (overrides any enabled MCP preset). |
+| `Disabled override` | Excluded via `[mcps]` (`<id> = false`, overriding any enabled MCP preset). |
 | `Retained (missing definition)` / `Retained (unresolved preset)` | Verified deployment preserved on eligible agents because its server definition or an enabled MCP preset is missing from `mcp.toml`. |
 | `Unmanaged conflict` | An unmanaged same-name entry already exists in the native config with different contents (hard blocker). |
 | `Recovery conflict` | An interrupted write's target entry now matches neither the recorded before nor after state (hard blocker until resolved or relinquished via `agent-env relinquish`). |
@@ -215,21 +215,21 @@ disabled = ["remote-search"]
 Running `agent-env` (or `agent-env`) with no subcommand opens the unified interactive TUI.
 
 ### 7.1 Layout & Unified Workflow
-1. **Tab bar**: Press `1` for **Catalog** or `2` for **Settings**. `Tab` and `Shift+Tab` switch between the two.
+1. **Tab bar**: Press `1` for **Project** or `2` for **Settings**. `Tab` and `Shift+Tab` switch between the two.
 2. **Main Single-Pane View**:
    - **Settings tab**: Lists the managed `.gitignore` setting and eligible project agents. The Status panel shows Git tracking information or details about the selected agent. Agent previews show target directories. Canonical skills remain in `.agents/skills/`.
-   - **Catalog tab (default)**:
-     - Filter text box supporting fuzzy search by skill and preset name, description, tags, and membership, or by MCP name or ID.
-     - Displays **Skill Presets** with nested member skills (`  |- <skill>`), a virtual non-selectable **`Other`** group for uncovered skills, **MCP Presets** (`[MCP preset] <label>`) with nested member servers (`  |- [MCP server] <label>`), and standalone **MCP Servers** (`[MCP server] <label>`) in one navigable table (`Name`, `On`, `Status`, `Description`).
+   - **Project tab (default)**:
+     - Filter text box supporting fuzzy search by skill and preset name, description, tags, and membership, or by MCP name, ID, description, and preset membership.
+     - Displays **Presets** (merging same-name Skill and MCP presets into a single expandable group), nested member skills (`  |- S <skill>`) and MCP servers (`  |- M <name>`), and a virtual non-selectable **`Other`** group for uncovered skills (`  |- S <skill>`) and standalone MCP servers (`  |- M <name>`) in one navigable table (`Name`, `On`, `Status`, `Description`). Single-character `S` and `M` markers distinguish skills from MCP servers, and MCP items show their display names without internal registry UIDs.
      - Status dropdown: `All` | `Project Enabled` | `Drifted / NeedRepair` | `Global` | `Available`. Project Enabled follows the current project selection. Drifted / NeedRepair follows the saved deployment and includes unresolved references. Available shows defined, unselected entries without a disable override. Global shows globally deployed skills. A preset can appear as context for a matching child.
-     - **`On` column**: enabled indicator (`●` selected, `○` unselected, `—` unmanaged local skill). Presets show their own selection and report active member counts separately.
-     - **`Status` column**: In-sync skills and MCP servers have a blank cell. Skill and MCP presets show enabled members over total members (`X/Y`). Unavailable preset definitions show `Missing`.
+     - **`On` column**: enabled indicator (`●` selected, `◐` partially enabled when only one side of a merged skill+MCP preset is selected, `○` unselected, `—` unmanaged local skill). Presets show their own selection and report active member counts separately.
+     - **`Status` column**: In-sync skills and MCP servers have a blank cell; actionable states (`Pending`, `NeedRepair`, `Conflict`, `Unsupported`, `Missing`, `Registry unavailable`, `Override`, `No target`) are color-coded consistently across skills and MCP servers. Presets show enabled members over total members (`X/Y`). Unavailable preset definitions show `Missing` in red.
+     - **`Description` column**: Shows the catalog or registry description, falling back to a concise transport summary (`stdio: <command>` or `http: <url>`) for MCP servers without a description.
      - Preset groups start expanded. Folding a preset hides its member rows and keeps the preset and its member counts visible.
    - **Preview View (`Enter` to open, `Esc` to return to the active tab)**:
-     - **Skill selected**: parsed `SKILL.md` frontmatter & body, provenance, source, central & project paths, per-agent symlink state, global deployments, and tags/presets.
-     - **Skill preset selected**: description, project enabled state, and member skills with effective status.
-     - **MCP preset selected**: preset ID and member server IDs with effective enabled/disabled state.
-     - **MCP server selected**: server ID and per-target deployment status or planned action (`Create`, `Adopt`, `Update`, `Remove`, `In sync`, conflicts, etc.) with native config paths.
+     - **Skill selected (`S <name>`)**: parsed `SKILL.md` frontmatter & body, provenance, source, central & project paths, per-agent symlink state, global deployments, and tags/presets.
+     - **Preset selected**: description(s), project enabled state, and member skills (`S`) and/or member servers (`M`) with effective status (showing both domains when a skill preset and MCP preset share a name).
+     - **MCP server selected (`M <name>`)**: server name (without internal UID), status, description, transport details (command/endpoint and credential env variable mappings), containing presets, and per-target deployment status or planned action (`Create`, `Adopt`, `Update`, `Remove`, `In sync`, conflicts, etc.) with native config paths.
      - **Agent selected in Settings**: agent display name & key, target directory or MCP-only targeting note, project state, and shared-directory peers.
 3. **Overlays, Status Panel & Footer**:
    - **Confirmation Dialog**: shown when applying an action requires confirmation for destructive changes. The dialog explains which local changes would be lost.
@@ -242,11 +242,11 @@ The TUI applies each toggle immediately. Repair reconciles the selected skill or
 - **Mouse**: Click a tab to switch, a row to select it, or a preset arrow to fold or unfold it. Scroll the wheel to move through lists or scroll previews and review dialogs.
 - **Navigation**: `j`/`k` or `↑`/`↓` move the selection or scroll in previews and modals. `g`/`G` jump to the first or last row. `J`/`K` or `PgUp`/`PgDn` scroll previews by page.
 - **Preset groups**: `←` folds the selected preset and `→` unfolds it.
-- **Tabs and previews**: `1` and `2` open a tab when the Filter box is unfocused. `Tab` and `Shift+Tab` switch tabs. `Enter` opens a preview, and `Esc` returns from a preview, clears a catalog search, or returns from Settings to Catalog.
+- **Tabs and previews**: `1` and `2` open a tab when the Filter box is unfocused. `Tab` and `Shift+Tab` switch tabs. `Enter` opens a preview, and `Esc` returns from a preview, clears a search filter, or returns from Settings to Project.
 - **Search & Filter**: Press `/` or click **Filter** to type. Results update as you type, `Enter` keeps the query, and `Esc` clears it. Press `t` or click **Status** to open the dropdown. Select with `↑`/`↓` and `Enter` or click an option. Press `Esc` to cancel.
 - **Item actions**:
-  - `Space` applies the toggle for the selected setting, agent, skill, MCP server, or preset immediately.
-  - `r` repairs the selected Catalog item.
+  - `Space` applies the toggle for the selected setting, agent, skill, MCP server, or preset immediately (toggling both selections when a skill preset and MCP preset share a name).
+  - `r` repairs the selected Project item.
 - **Session controls**:
   - `R` refreshes the catalog, registry, and filesystem view.
   - `?`: toggle help · `q` / `Ctrl+C`: quit

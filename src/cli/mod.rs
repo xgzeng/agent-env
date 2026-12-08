@@ -11,7 +11,8 @@ use clap::{Args, Parser, Subcommand};
 use crate::config::{Manifest, resolve_project_root};
 use crate::engine::plan::SelectionAction;
 use crate::engine::{
-    CommitOutcome, MutationIntent, commit_mutation, evaluate_project, plan_mutation, run_mutation,
+    CommitOutcome, MutationIntent, commit_mutation, evaluate_project,
+    evaluate_project_with_known_mcp_presets, plan_mutation, run_mutation,
 };
 use crate::ledger::StateLedger;
 use crate::mcp::{
@@ -185,7 +186,7 @@ pub enum AgentsCommand {
         #[arg(required = true)]
         agents: Vec<String>,
     },
-    /// Clear `[agents] disabled` and restore symlinks for all eligible agents.
+    /// Clear `[agents]` exclusions and restore symlinks for all eligible agents.
     Reset,
 }
 
@@ -253,7 +254,14 @@ pub fn run() -> anyhow::Result<()> {
         Command::Status => {
             let manifest = Manifest::load(&project_root)?;
             let ledger = StateLedger::load(&project_root)?;
-            let state = evaluate_project(&project_root, &catalog, &manifest, &ledger)?;
+            let mcp_presets = load_known_mcp_presets();
+            let state = evaluate_project_with_known_mcp_presets(
+                &project_root,
+                &catalog,
+                &manifest,
+                &ledger,
+                &mcp_presets,
+            )?;
             print!("{}", render::format_status(&state, &manifest));
             print!(
                 "{}",
@@ -272,7 +280,14 @@ pub fn run() -> anyhow::Result<()> {
         } => {
             let manifest = Manifest::load(&project_root)?;
             let ledger = StateLedger::load(&project_root)?;
-            let state = evaluate_project(&project_root, &catalog, &manifest, &ledger)?;
+            let mcp_presets = load_known_mcp_presets();
+            let state = evaluate_project_with_known_mcp_presets(
+                &project_root,
+                &catalog,
+                &manifest,
+                &ledger,
+                &mcp_presets,
+            )?;
             let filtered = enabled || global || drifted || preset.is_some() || tag.is_some();
             if !filtered {
                 println!("Skills:");
@@ -441,6 +456,14 @@ fn sync_intent(update: bool, skills_only: bool) -> Result<MutationIntent, crate:
     }
 }
 
+fn load_known_mcp_presets() -> std::collections::BTreeSet<String> {
+    mcp_commands::registry_path()
+        .ok()
+        .and_then(|path| registry::load(&path).ok().flatten())
+        .map(|reg| reg.preset_keys())
+        .unwrap_or_default()
+}
+
 fn render_mcp_status(
     root: &Path,
     manifest: &Manifest,
@@ -453,6 +476,7 @@ fn render_mcp_status(
         text.push_str(&mcp_commands::registry_listing(
             &registry,
             manifest,
+            catalog,
             RegistryListing::All,
         ));
     }
@@ -488,9 +512,16 @@ fn list_mcp(root: &Path, catalog: &Catalog) -> anyhow::Result<()> {
 
 fn list_presets(root: &Path, catalog: &Catalog, scope: &Scope) -> anyhow::Result<()> {
     let manifest = Manifest::load(root)?;
+    let mcp_presets = load_known_mcp_presets();
     if !scope.mcp {
         let ledger = StateLedger::load(root)?;
-        let state = evaluate_project(root, catalog, &manifest, &ledger)?;
+        let state = evaluate_project_with_known_mcp_presets(
+            root,
+            catalog,
+            &manifest,
+            &ledger,
+            &mcp_presets,
+        )?;
         if !scope.skill {
             println!("Skill presets:");
         }
@@ -504,7 +535,12 @@ fn list_presets(root: &Path, catalog: &Catalog, scope: &Scope) -> anyhow::Result
         match registry::load(&path)? {
             Some(registry) if !registry.presets.is_empty() => print!(
                 "{}",
-                mcp_commands::registry_listing(&registry, &manifest, RegistryListing::Presets)
+                mcp_commands::registry_listing(
+                    &registry,
+                    &manifest,
+                    catalog,
+                    RegistryListing::Presets,
+                )
             ),
             _ => println!("No MCP presets configured."),
         }
@@ -536,13 +572,18 @@ fn select_and_print(
         return Ok(());
     }
 
+    let mcp_presets = load_known_mcp_presets();
     let intent = MutationIntent::Select {
         names,
         action,
         registry_path,
     };
     let plan = plan_mutation(root, catalog, &intent)?;
-    let staged_mcp = plan.initial_manifest.mcp != plan.target_manifest.mcp;
+    let staged_mcp = plan.initial_manifest.mcps != plan.target_manifest.mcps
+        || mcp_presets.iter().any(|id| {
+            plan.initial_manifest.presets.is_enabled(id)
+                != plan.target_manifest.presets.is_enabled(id)
+        });
     let outcome = commit_mutation(root, catalog, &plan, None, force)?;
     print!(
         "{}",
@@ -624,7 +665,7 @@ fn check_mcp(
     } else {
         let project_root = resolve_project_root(project, cwd)?;
         let manifest = Manifest::load(&project_root)?;
-        let selection = reg.selection(&manifest.mcp);
+        let selection = reg.selection(&manifest, &Catalog::default());
         if selection.enabled_servers.is_empty() {
             println!("No MCP servers enabled for this project. Pass server IDs or --all.");
             return Ok(());

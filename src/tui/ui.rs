@@ -1,6 +1,7 @@
 //! `ratatui` rendering for the catalog, project settings, previews, and overlays.
 
-use crate::library::Kind;
+use crate::library::{Kind, TargetStatus};
+use crate::mcp::registry::Connection;
 use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -26,7 +27,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
 
 #[derive(Default)]
 pub(super) struct MouseTargets {
-    pub(super) catalog_tab: Rect,
+    pub(super) project_tab: Rect,
     pub(super) settings_tab: Rect,
     pub(super) main: Rect,
     pub(super) rows: TableRows,
@@ -98,15 +99,15 @@ pub(super) fn draw_with_mouse_targets(frame: &mut Frame<'_>, app: &AppState) -> 
         ])
         .split(area);
 
-    let [catalog_tab, settings_tab] = render_tabs(frame, app.tab, outer[0]);
+    let [project_tab, settings_tab] = render_tabs(frame, app.tab, outer[0]);
     let mut targets = MouseTargets {
-        catalog_tab,
+        project_tab,
         settings_tab,
         main: outer[1],
         ..MouseTargets::default()
     };
     match (app.tab, app.view_mode) {
-        (MainTab::Catalog, ViewMode::List) => {
+        (MainTab::Project, ViewMode::List) => {
             (
                 targets.rows,
                 targets.search_input,
@@ -143,6 +144,7 @@ pub(super) fn draw_with_mouse_targets(frame: &mut Frame<'_>, app: &AppState) -> 
         } => {
             render_confirm_modal(
                 frame,
+                app,
                 plan,
                 blockers,
                 *revised,
@@ -151,14 +153,14 @@ pub(super) fn draw_with_mouse_targets(frame: &mut Frame<'_>, app: &AppState) -> 
             );
         }
         ModalState::HardError { title, blockers } => {
-            render_hard_error_modal(frame, title, blockers);
+            render_hard_error_modal(frame, app, title, blockers);
         }
         ModalState::Partial {
             summary,
             pending,
             error,
         } => {
-            render_partial_modal(frame, summary, pending, error, app.preview_scroll);
+            render_partial_modal(frame, app, summary, pending, error, app.preview_scroll);
         }
         ModalState::Help => {
             render_help_modal(frame);
@@ -189,16 +191,16 @@ fn render_tabs(frame: &mut Frame<'_>, selected: MainTab, area: Rect) -> [Rect; 2
         };
         Span::styled(label, style)
     };
-    let catalog = tab_label(" 1 Catalog ", MainTab::Catalog);
+    let project = tab_label(" 1 Project ", MainTab::Project);
     let settings = tab_label(" 2 Settings ", MainTab::Settings);
-    let catalog_width = catalog.width() as u16;
+    let project_width = project.width() as u16;
     let settings_width = settings.width() as u16;
-    let tabs = Line::from(vec![catalog, Span::raw(" "), settings]);
+    let tabs = Line::from(vec![project, Span::raw(" "), settings]);
     frame.render_widget(tabs, area);
     [
-        area.intersection(Rect::new(area.x, area.y, catalog_width, 1)),
+        area.intersection(Rect::new(area.x, area.y, project_width, 1)),
         area.intersection(Rect::new(
-            area.x.saturating_add(catalog_width + 1),
+            area.x.saturating_add(project_width + 1),
             area.y,
             settings_width,
             1,
@@ -279,30 +281,54 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
         .filtered_items
         .iter()
         .map(|item| match item {
-            ListItem::Preset { name, missing } => {
-                let label = preset_label(app, item, name);
-                max_name_width = max_name_width.max(label.chars().count());
-                let enabled = app.manifest.presets.enabled.contains(name);
-                let members = app.state.preset_members.get(name);
-                let total = members.map(|m| m.len()).unwrap_or(0);
-                let active = members
-                    .map(|m| {
-                        m.iter()
-                            .filter(|s| app.state.effective_enabled.contains(*s))
-                            .count()
-                    })
-                    .unwrap_or(0);
-                let (enabled_char, enabled_color) = if enabled {
+            ListItem::Preset {
+                name,
+                missing,
+                mcp_id,
+            } => {
+                let skill_enabled = app.manifest.presets.is_enabled(name);
+                let mcp_row = mcp_id
+                    .as_ref()
+                    .and_then(|id| app.library.get(&Kind::McpPreset)?.get(id));
+                let mcp_preset = mcp_id
+                    .as_ref()
+                    .and_then(|id| app.mcp_registry.presets.get(id));
+                let mcp_enabled = mcp_row.is_some_and(|r| r.draft.enabled);
+
+                let (plain, line) = preset_name_cell(app, item, name, *missing);
+                max_name_width = max_name_width.max(plain.chars().count());
+
+                let (enabled_char, enabled_color) = if mcp_id.is_some() {
+                    match (skill_enabled, mcp_enabled) {
+                        (true, true) => ("●", Color::Green),
+                        (false, false) => ("○", Color::DarkGray),
+                        _ => ("◐", Color::Yellow),
+                    }
+                } else if skill_enabled {
                     ("●", Color::Green)
                 } else {
                     ("○", Color::DarkGray)
                 };
-                let name_style = if *missing {
-                    Style::default().fg(Color::Red)
-                } else {
-                    Style::default().fg(Color::Magenta)
-                };
-                let (status_text, status_style) = if app.library[&Kind::SkillPreset][name].pending {
+
+                let skill_members = app.state.preset_members.get(name);
+                let skill_total = skill_members.map_or(0, std::collections::BTreeSet::len);
+                let skill_active = skill_members.map_or(0, |m| {
+                    m.iter()
+                        .filter(|s| app.state.effective_enabled.contains(*s))
+                        .count()
+                });
+                let mcp_total = mcp_preset.map_or(0, |p| p.members.len());
+                let mcp_active = mcp_preset.map_or(0, |p| {
+                    p.members
+                        .intersection(&mcp_selection.enabled_servers)
+                        .count()
+                });
+                let total = skill_total + mcp_total;
+                let active = skill_active + mcp_active;
+
+                let pending = app.library[&Kind::SkillPreset][name].pending
+                    || mcp_row.is_some_and(|r| r.pending);
+                let (status_text, status_style) = if pending {
                     ("Pending".into(), Style::default().fg(Color::Cyan))
                 } else if *missing {
                     ("Missing".into(), Style::default().fg(Color::Red))
@@ -313,10 +339,11 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                     .catalog
                     .find_preset(name)
                     .and_then(|p| p.description.as_deref())
+                    .or_else(|| mcp_row.and_then(|r| r.description.as_deref()))
                     .unwrap_or("")
                     .replace('\n', " ");
                 Row::new(vec![
-                    Cell::from(label).style(name_style),
+                    Cell::from(line),
                     Cell::from(enabled_char).style(Style::default().fg(enabled_color)),
                     Cell::from(status_text).style(status_style),
                     Cell::from(desc).style(Style::default().fg(Color::DarkGray)),
@@ -328,69 +355,78 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                     Cell::from(name.as_str()).style(Style::default().fg(Color::Cyan)),
                     Cell::from(""),
                     Cell::from(""),
-                    Cell::from("Skills not covered by any preset")
+                    Cell::from("Skills and MCP servers not covered by any preset")
                         .style(Style::default().fg(Color::DarkGray)),
                 ])
             }
             ListItem::McpPreset { id } => {
+                let row = &app.library[&Kind::McpPreset][id];
                 let preset = app.mcp_registry.presets.get(id);
-                let label = format!("[MCP preset] {}", app.library[&Kind::McpPreset][id].label);
-                let label = preset_label(app, item, &label);
-                max_name_width = max_name_width.max(label.chars().count());
-                let enabled = app.manifest.mcp.presets.enabled.contains(id);
-                let status = match preset {
-                    Some(preset) => format!(
-                        "{}/{}",
-                        preset
-                            .members
-                            .intersection(&mcp_selection.enabled_servers)
-                            .count(),
-                        preset.members.len()
-                    ),
-                    None if app.library[&Kind::McpPreset][id].registry_unavailable => {
-                        "Registry unavailable".into()
-                    }
-                    None => "Missing".into(),
+                let display_name = app.mcp_preset_name(id);
+                let missing = preset.is_none();
+                let (plain, line) = preset_name_cell(app, item, display_name, missing);
+                max_name_width = max_name_width.max(plain.chars().count());
+                let enabled = row.draft.enabled;
+                let (enabled_char, enabled_color) = if enabled {
+                    ("●", Color::Green)
+                } else {
+                    ("○", Color::DarkGray)
                 };
+                let (status_text, status_style) = if row.pending {
+                    ("Pending".into(), Style::default().fg(Color::Cyan))
+                } else if let Some(preset) = preset {
+                    (
+                        format!(
+                            "{}/{}",
+                            preset
+                                .members
+                                .intersection(&mcp_selection.enabled_servers)
+                                .count(),
+                            preset.members.len()
+                        ),
+                        Style::default(),
+                    )
+                } else if row.registry_unavailable {
+                    (
+                        "Registry unavailable".into(),
+                        Style::default().fg(Color::Red),
+                    )
+                } else {
+                    ("Missing".into(), Style::default().fg(Color::Red))
+                };
+                let desc = row.description.as_deref().unwrap_or("").replace('\n', " ");
                 Row::new(vec![
-                    Cell::from(label).style(Style::default().fg(Color::Magenta)),
-                    Cell::from(if enabled { "●" } else { "○" }),
-                    Cell::from(if app.library[&Kind::McpPreset][id].pending {
-                        "Pending".into()
-                    } else {
-                        status
-                    }),
-                    Cell::from(""),
+                    Cell::from(line),
+                    Cell::from(enabled_char).style(Style::default().fg(enabled_color)),
+                    Cell::from(status_text).style(status_style),
+                    Cell::from(desc).style(Style::default().fg(Color::DarkGray)),
                 ])
             }
-            ListItem::McpServer { id, preset } => {
-                let server = app.mcp_registry.servers.get(id);
-                let label = format!(
-                    "{}[MCP server] {}",
-                    if preset.is_some() { "  |- " } else { "" },
-                    app.library[&Kind::McpServer][id].label
-                );
-                max_name_width = max_name_width.max(label.chars().count());
-                let enabled = mcp_selection.enabled_servers.contains(id);
+            ListItem::McpServer { id, .. } => {
                 let row = &app.library[&Kind::McpServer][id];
-                let status = if row.pending {
-                    "Pending"
-                } else if row.registry_unavailable {
-                    "Registry unavailable"
-                } else if server.is_none() {
-                    "Missing"
-                } else if app.manifest.mcp.servers.disabled.contains(id) {
-                    "Override"
-                } else if row.repair {
-                    "NeedRepair"
+                let server = app.mcp_registry.servers.get(id);
+                let display_name = app.mcp_server_name(id);
+                let (plain, line) = member_name_cell('M', Color::LightBlue, display_name);
+                max_name_width = max_name_width.max(plain.chars().count());
+                let (enabled_char, enabled_color) = if !row.editable {
+                    ("—", Color::DarkGray)
+                } else if mcp_selection.enabled_servers.contains(id) {
+                    ("●", Color::Green)
                 } else {
-                    ""
+                    ("○", Color::DarkGray)
                 };
+                let (status_text, status_color) = mcp_server_table_status(row, server.is_some());
+                let desc = row
+                    .description
+                    .as_deref()
+                    .map(|d| d.replace('\n', " "))
+                    .or_else(|| server.map(mcp_connection_summary))
+                    .unwrap_or_default();
                 Row::new(vec![
-                    Cell::from(label),
-                    Cell::from(if enabled { "●" } else { "○" }),
-                    Cell::from(status),
-                    Cell::from(id.as_str()),
+                    Cell::from(line),
+                    Cell::from(enabled_char).style(Style::default().fg(enabled_color)),
+                    Cell::from(status_text).style(Style::default().fg(status_color)),
+                    Cell::from(desc).style(Style::default().fg(Color::DarkGray)),
                 ])
             }
             ListItem::Skill { name, .. } => {
@@ -429,10 +465,10 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
                     .and_then(|i| i.description.as_deref())
                     .unwrap_or("")
                     .replace('\n', " ");
-                let display_name = format!("  |- {name}");
-                max_name_width = max_name_width.max(display_name.chars().count());
+                let (plain, line) = member_name_cell('S', Color::Green, name);
+                max_name_width = max_name_width.max(plain.chars().count());
                 Row::new(vec![
-                    Cell::from(display_name),
+                    Cell::from(line),
                     Cell::from(enabled_char).style(Style::default().fg(enabled_color)),
                     Cell::from(status_text).style(Style::default().fg(status_color)),
                     Cell::from(desc).style(Style::default().fg(Color::DarkGray)),
@@ -461,7 +497,7 @@ fn render_list_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> (Table
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Presets & Skills ")
+                .title(" Presets, Skills & MCP ")
                 .border_style(Style::default().fg(Color::Cyan)),
         )
         .row_highlight_style(
@@ -560,12 +596,43 @@ fn render_status_filter(
     }
 }
 
-fn preset_label(app: &AppState, item: &ListItem, label: &str) -> String {
-    match app.preset_is_folded(item) {
-        Some(false) => format!("▾ {label}"),
-        Some(true) => format!("▸ {label}"),
-        None => label.to_owned(),
-    }
+fn preset_name_cell(
+    app: &AppState,
+    item: &ListItem,
+    name: &str,
+    missing: bool,
+) -> (String, Line<'static>) {
+    let prefix = match app.preset_is_folded(item) {
+        Some(false) => "▾ ",
+        Some(true) => "▸ ",
+        None => "  ",
+    };
+    let plain = format!("{prefix}{name}");
+    let name_style = if missing {
+        Style::default().fg(Color::Red)
+    } else {
+        Style::default().fg(Color::Magenta)
+    };
+    let line = Line::from(vec![
+        Span::styled(prefix, Style::default().fg(Color::DarkGray)),
+        Span::styled(name.to_owned(), name_style),
+    ]);
+    (plain, line)
+}
+
+fn member_name_cell(marker: char, marker_color: Color, name: &str) -> (String, Line<'static>) {
+    let plain = format!("  |- {marker} {name}");
+    let line = Line::from(vec![
+        Span::styled("  |- ", Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            marker.to_string(),
+            Style::default()
+                .fg(marker_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(format!(" {name}")),
+    ]);
+    (plain, line)
 }
 
 fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> u16 {
@@ -601,13 +668,21 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> u16
         lines.push(Line::from(
             "Canonical skills stay in .agents/skills/. Agent settings control relative symlinks and eligible MCP deployments.",
         ));
-    } else if app.tab == MainTab::Catalog
+    } else if app.tab == MainTab::Project
         && let Some(item) = app.selected_item()
     {
         match item {
-            ListItem::Preset { name, missing } => {
+            ListItem::Preset {
+                name,
+                missing,
+                mcp_id,
+            } => {
                 lines.push(Line::from(Span::styled(
-                    format!("Preset: {name}"),
+                    if mcp_id.is_some() {
+                        format!("Preset (S + M): {name}")
+                    } else {
+                        format!("Preset (S): {name}")
+                    },
                     Style::default().add_modifier(Modifier::BOLD),
                 )));
                 if *missing {
@@ -620,65 +695,184 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> u16
                         lines.push(Line::from(format!("Description: {desc}")));
                     }
                     lines.push(Line::from(format!(
-                        "Enabled in project: {}",
-                        app.manifest.presets.enabled.contains(name)
+                        "Skill preset enabled: {}",
+                        app.manifest.presets.is_enabled(name)
                     )));
                     lines.push(Line::from(""));
-                    lines.push(Line::from("Member skills:"));
+                    lines.push(Line::from("Member skills (S):"));
                     if let Some(members) = app.state.preset_members.get(name) {
+                        if members.is_empty() {
+                            lines.push(Line::from("  (none)"));
+                        }
                         for m in members {
                             let st = app
                                 .pending_skill_change(m)
                                 .map(PendingSkillChange::label)
                                 .or_else(|| app.state.skills.get(m).map(|s| s.status.label()))
                                 .unwrap_or("Unknown");
-                            lines.push(Line::from(format!("  - {m}: {st}")));
+                            lines.push(Line::from(format!("  - S {m}: {st}")));
                         }
+                    }
+                }
+                if let Some(mcp_id) = mcp_id
+                    && let Some(mcp_preset) = app.mcp_registry.presets.get(mcp_id)
+                {
+                    let mcp_row = &app.library[&Kind::McpPreset][mcp_id];
+                    lines.push(Line::from(""));
+                    if let Some(desc) = &mcp_preset.description {
+                        lines.push(Line::from(format!("MCP preset description: {desc}")));
+                    }
+                    lines.push(Line::from(format!(
+                        "MCP preset enabled: {}",
+                        mcp_row.draft.enabled
+                    )));
+                    lines.push(Line::from("Member servers (M):"));
+                    if mcp_preset.members.is_empty() {
+                        lines.push(Line::from("  (none)"));
+                    }
+                    for member in &mcp_preset.members {
+                        let member_row = &app.library[&Kind::McpServer][member];
+                        let st = mcp_server_preview_status(app, member, member_row);
+                        lines.push(Line::from(format!(
+                            "  - M {}: {st}",
+                            app.mcp_server_name(member)
+                        )));
                     }
                 }
             }
             ListItem::VirtualGroup { .. } => {}
             ListItem::McpPreset { id } => {
-                lines.push(Line::from(format!("MCP preset: {id}")));
-                if let Some(preset) = app.mcp_registry.presets.get(id) {
-                    let selected = app.mcp_selection();
+                let row = &app.library[&Kind::McpPreset][id];
+                let display_name = app.mcp_preset_name(id);
+                lines.push(Line::from(Span::styled(
+                    format!("Preset (M): {display_name}"),
+                    Style::default().add_modifier(Modifier::BOLD),
+                )));
+                if row.registry_unavailable {
+                    lines.push(Line::from(Span::styled(
+                        "Status: Registry unavailable",
+                        Style::default().fg(Color::Red),
+                    )));
+                } else if let Some(preset) = app.mcp_registry.presets.get(id) {
+                    if let Some(desc) = &preset.description {
+                        lines.push(Line::from(format!("Description: {desc}")));
+                    }
+                    lines.push(Line::from(format!(
+                        "Enabled in project: {}",
+                        row.draft.enabled
+                    )));
+                    lines.push(Line::from(""));
+                    lines.push(Line::from("Member servers (M):"));
+                    if preset.members.is_empty() {
+                        lines.push(Line::from("  (none)"));
+                    }
                     for member in &preset.members {
+                        let member_row = &app.library[&Kind::McpServer][member];
+                        let st = mcp_server_preview_status(app, member, member_row);
                         lines.push(Line::from(format!(
-                            "  - {member}: {}",
-                            if selected.enabled_servers.contains(member) {
-                                "enabled"
-                            } else {
-                                "disabled"
-                            }
+                            "  - M {}: {st}",
+                            app.mcp_server_name(member)
                         )));
                     }
+                } else {
+                    lines.push(Line::from(Span::styled(
+                        "Status: Missing Preset (absent from local MCP registry)",
+                        Style::default().fg(Color::Red),
+                    )));
                 }
             }
             ListItem::McpServer { id, .. } => {
-                lines.push(Line::from(format!("MCP server: {id}")));
+                let row = &app.library[&Kind::McpServer][id];
+                let display_name = app.mcp_server_name(id);
+                lines.push(Line::from(Span::styled(
+                    format!("M {display_name}"),
+                    Style::default().add_modifier(Modifier::BOLD),
+                )));
+                lines.push(Line::from(format!(
+                    "Status: {}",
+                    mcp_server_preview_status(app, id, row)
+                )));
+                if let Some(server) = app.mcp_registry.servers.get(id) {
+                    if let Some(desc) = &server.description {
+                        lines.push(Line::from(format!("Description: {desc}")));
+                    }
+                    match &server.connection {
+                        Connection::Stdio { env, .. } => {
+                            lines.push(Line::from("Transport: stdio"));
+                            lines.push(Line::from(format!(
+                                "Command: {}",
+                                mcp_connection_summary(server)
+                            )));
+                            if !env.is_empty() {
+                                let vars: Vec<_> = env
+                                    .iter()
+                                    .map(|(dest, src)| format!("{dest} <- ${src}"))
+                                    .collect();
+                                lines.push(Line::from(format!(
+                                    "Environment mappings: {}",
+                                    vars.join(", ")
+                                )));
+                            }
+                        }
+                        Connection::Http {
+                            url,
+                            bearer_token_env_var,
+                            header_env,
+                        } => {
+                            lines.push(Line::from("Transport: Streamable HTTP"));
+                            lines.push(Line::from(format!("Endpoint: {url}")));
+                            if let Some(var) = bearer_token_env_var {
+                                lines.push(Line::from(format!("Bearer token env: ${var}")));
+                            }
+                            if !header_env.is_empty() {
+                                let headers: Vec<_> = header_env
+                                    .iter()
+                                    .map(|(header, src)| format!("{header} <- ${src}"))
+                                    .collect();
+                                lines.push(Line::from(format!(
+                                    "Header mappings: {}",
+                                    headers.join(", ")
+                                )));
+                            }
+                        }
+                    }
+                }
+                let presets = mcp_server_preset_names(app, id);
+                if !presets.is_empty() {
+                    lines.push(Line::from(format!("Presets: {}", presets.join(", "))));
+                }
+                lines.push(Line::from(""));
+                let mut any_target = false;
                 for file in app.mcp_plan.iter().flat_map(|plan| &plan.files) {
                     if let Some(status) = file.statuses.get(id) {
+                        any_target = true;
                         lines.push(Line::from(format!(
-                            "{} for {} at {}",
-                            status.label(),
+                            "  - {} ({}): {}",
                             file.target.agent_key(),
-                            file.target.relative_path()
+                            file.target.relative_path(),
+                            status.label()
                         )));
                     }
                     for action in file.actions.iter().filter(|action| &action.server == id) {
+                        any_target = true;
                         lines.push(Line::from(format!(
-                            "{} for {} at {}",
-                            action.kind,
+                            "  - {} ({}): {}",
                             file.target.agent_key(),
-                            file.target.relative_path()
+                            file.target.relative_path(),
+                            action.kind
                         )));
                     }
+                }
+                if !any_target && row.draft.enabled {
+                    lines.push(Line::from(
+                        "No eligible active MCP target agents in this project.",
+                    ));
                 }
             }
             ListItem::Skill { name, .. } => {
                 let skill = app.displayed_skill(name);
                 lines.push(Line::from(Span::styled(
-                    format!("Skill: {name}"),
+                    format!("S {name}"),
                     Style::default().add_modifier(Modifier::BOLD),
                 )));
                 let change = app.pending_skill_change(name);
@@ -894,25 +1088,16 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
     };
 
     match item {
-        ListItem::McpPreset { id } | ListItem::McpServer { id, .. } => {
-            let preset = matches!(item, ListItem::McpPreset { .. });
-            let enabled = if preset {
-                app.manifest.mcp.presets.enabled.contains(id)
-            } else {
-                app.mcp_selection().enabled_servers.contains(id)
-            };
-            SelectedStatusLine {
-                subject: format!("MCP {} {id}", if preset { "preset" } else { "server" }),
-                status_label: if enabled { "Selected" } else { "Disabled" },
-                status_color: if enabled {
-                    Color::Green
-                } else {
-                    Color::DarkGray
-                },
-                detail: "Space applies the selection. Press r to repair this server.".into(),
+        ListItem::McpPreset { id } => describe_mcp_preset_status(app, id),
+        ListItem::McpServer { id, .. } => describe_mcp_server_status(app, id),
+        ListItem::Preset {
+            name,
+            missing,
+            mcp_id,
+        } => {
+            if let Some(mcp_id) = mcp_id {
+                return describe_paired_preset_status(app, name, mcp_id);
             }
-        }
-        ListItem::Preset { name, missing } => {
             let subject = format!("Preset {name}");
             if *missing {
                 return SelectedStatusLine {
@@ -924,7 +1109,7 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
                 };
             }
 
-            let enabled = app.manifest.presets.enabled.contains(name);
+            let enabled = app.manifest.presets.is_enabled(name);
             let members = app.state.preset_members.get(name);
             let total = members.map(|m| m.len()).unwrap_or(0);
             let active = members
@@ -1049,6 +1234,428 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
     }
 }
 
+fn mcp_connection_summary(server: &crate::mcp::registry::Server) -> String {
+    match &server.connection {
+        Connection::Stdio { command, args, .. } => {
+            if args.is_empty() {
+                format!("stdio: {command}")
+            } else {
+                format!("stdio: {command} {}", args.join(" "))
+            }
+        }
+        Connection::Http { url, .. } => format!("http: {url}"),
+    }
+}
+
+fn mcp_server_preset_names(app: &AppState, server_id: &str) -> Vec<String> {
+    app.mcp_registry
+        .presets
+        .iter()
+        .filter(|(_, preset)| preset.members.contains(server_id))
+        .map(|(preset_id, _)| app.mcp_preset_name(preset_id).to_owned())
+        .collect()
+}
+
+fn mcp_server_active_preset_names(app: &AppState, server_id: &str) -> Vec<String> {
+    app.mcp_registry
+        .presets
+        .iter()
+        .filter(|(preset_id, preset)| {
+            app.manifest
+                .presets
+                .is_enabled(app.mcp_registry.preset_key(preset_id))
+                && preset.members.contains(server_id)
+        })
+        .map(|(preset_id, _)| app.mcp_preset_name(preset_id).to_owned())
+        .collect()
+}
+
+fn mcp_server_table_status(row: &crate::library::Row, defined: bool) -> (&'static str, Color) {
+    if row.pending {
+        ("Pending", Color::Cyan)
+    } else if row.registry_unavailable {
+        ("Registry unavailable", Color::Red)
+    } else if !defined {
+        ("Missing", Color::Red)
+    } else if row
+        .targets
+        .values()
+        .any(|status| *status == TargetStatus::Conflict)
+    {
+        ("Conflict", Color::Red)
+    } else if row
+        .targets
+        .values()
+        .any(|status| *status == TargetStatus::Unsupported)
+    {
+        ("Unsupported", Color::Red)
+    } else if row.draft.disabled {
+        ("Override", Color::DarkGray)
+    } else if row.repair {
+        ("NeedRepair", Color::Yellow)
+    } else if row.draft.enabled && row.targets.is_empty() {
+        ("No target", Color::Yellow)
+    } else {
+        ("", Color::DarkGray)
+    }
+}
+
+fn mcp_server_preview_status(app: &AppState, id: &str, row: &crate::library::Row) -> &'static str {
+    let defined = app.mcp_registry.servers.contains_key(id);
+    let (short, _) = mcp_server_table_status(row, defined);
+    match short {
+        "Pending" => "Pending",
+        "Registry unavailable" => "Registry unavailable",
+        "Missing" => "Missing from Registry",
+        "Conflict" => "Conflict",
+        "Unsupported" => "Unsupported mapping",
+        "Override" => "Disabled (Override)",
+        "NeedRepair" => "Enabled (NeedRepair)",
+        "No target" => "Enabled (No eligible target)",
+        _ if row.draft.enabled => "Enabled (In Sync)",
+        _ => "Available in Registry",
+    }
+}
+
+fn describe_paired_preset_status(app: &AppState, name: &str, mcp_id: &str) -> SelectedStatusLine {
+    let subject = format!("Preset {name}");
+    let skill_enabled = app.manifest.presets.is_enabled(name);
+    let mcp_row = &app.library[&Kind::McpPreset][mcp_id];
+    let mcp_enabled = mcp_row.draft.enabled;
+
+    let skill_members = app.state.preset_members.get(name);
+    let skill_total = skill_members.map_or(0, std::collections::BTreeSet::len);
+    let skill_active = skill_members.map_or(0, |m| {
+        m.iter()
+            .filter(|s| app.state.effective_enabled.contains(*s))
+            .count()
+    });
+    let mcp_preset = app.mcp_registry.presets.get(mcp_id);
+    let mcp_selection = app.mcp_selection();
+    let mcp_total = mcp_preset.map_or(0, |p| p.members.len());
+    let mcp_active = mcp_preset.map_or(0, |p| {
+        p.members
+            .intersection(&mcp_selection.enabled_servers)
+            .count()
+    });
+
+    let drifted = skill_members.map_or(0, |m| m.iter().filter(|s| app.skill_is_drifted(s)).count())
+        + mcp_preset.map_or(0, |p| {
+            p.members
+                .iter()
+                .filter(|id| {
+                    app.library
+                        .get(&Kind::McpServer)
+                        .and_then(|s| s.get(*id))
+                        .is_some_and(|r| r.repair)
+                })
+                .count()
+        });
+    let pending = app.library[&Kind::SkillPreset][name].pending
+        || mcp_row.pending
+        || skill_members.is_some_and(|m| m.iter().any(|s| app.pending_skill_change(s).is_some()))
+        || mcp_preset.is_some_and(|p| {
+            p.members.iter().any(|id| {
+                app.library
+                    .get(&Kind::McpServer)
+                    .and_then(|s| s.get(id))
+                    .is_some_and(|r| r.pending)
+            })
+        });
+
+    let summary =
+        format!("{skill_active}/{skill_total} skill(s), {mcp_active}/{mcp_total} MCP server(s)");
+    if pending {
+        return SelectedStatusLine {
+            subject,
+            status_label: "Pending",
+            status_color: Color::Cyan,
+            detail: format!("{summary} enabled in draft, pending save"),
+        };
+    }
+
+    match (skill_enabled, mcp_enabled) {
+        (true, true) => {
+            if drifted > 0 {
+                SelectedStatusLine {
+                    subject,
+                    status_label: "Enabled",
+                    status_color: Color::Yellow,
+                    detail: format!(
+                        "{summary} active, {drifted} drifted/need repair (r to repair)"
+                    ),
+                }
+            } else if skill_active == skill_total && mcp_active == mcp_total {
+                SelectedStatusLine {
+                    subject,
+                    status_label: "Enabled",
+                    status_color: Color::Green,
+                    detail: format!("{summary} active and in sync"),
+                }
+            } else {
+                SelectedStatusLine {
+                    subject,
+                    status_label: "Partial",
+                    status_color: Color::Yellow,
+                    detail: format!("{summary} active"),
+                }
+            }
+        }
+        (false, false) => {
+            if skill_active > 0 || mcp_active > 0 {
+                SelectedStatusLine {
+                    subject,
+                    status_label: "Disabled (Partial)",
+                    status_color: Color::Yellow,
+                    detail: format!("{summary} enabled independently (Space to enable both)"),
+                }
+            } else {
+                SelectedStatusLine {
+                    subject,
+                    status_label: "Disabled",
+                    status_color: Color::DarkGray,
+                    detail: format!(
+                        "{skill_total} skill(s) and {mcp_total} MCP server(s) available (Space to enable)"
+                    ),
+                }
+            }
+        }
+        (true, false) => SelectedStatusLine {
+            subject,
+            status_label: "Partially enabled",
+            status_color: Color::Yellow,
+            detail: format!(
+                "skill preset enabled, MCP preset disabled · {summary} (Space to enable both)"
+            ),
+        },
+        (false, true) => SelectedStatusLine {
+            subject,
+            status_label: "Partially enabled",
+            status_color: Color::Yellow,
+            detail: format!(
+                "MCP preset enabled, skill preset disabled · {summary} (Space to enable both)"
+            ),
+        },
+    }
+}
+
+fn describe_mcp_preset_status(app: &AppState, id: &str) -> SelectedStatusLine {
+    let row = &app.library[&Kind::McpPreset][id];
+    let subject = format!("Preset {}", app.mcp_preset_name(id));
+    if row.registry_unavailable {
+        return SelectedStatusLine {
+            subject,
+            status_label: "Registry unavailable",
+            status_color: Color::Red,
+            detail: "MCP registry could not be read (R to refresh)".into(),
+        };
+    }
+    let Some(preset) = app.mcp_registry.presets.get(id) else {
+        return SelectedStatusLine {
+            subject,
+            status_label: "Missing Preset",
+            status_color: Color::Red,
+            detail: "enabled in .agent-env.toml, not found in local MCP registry".into(),
+        };
+    };
+
+    let selection = app.mcp_selection();
+    let total = preset.members.len();
+    let active = preset
+        .members
+        .intersection(&selection.enabled_servers)
+        .count();
+    let overridden = preset
+        .members
+        .iter()
+        .filter(|member| selection.disabled_servers.contains(*member))
+        .count();
+    let drifted = preset
+        .members
+        .iter()
+        .filter(|member| {
+            app.library
+                .get(&Kind::McpServer)
+                .and_then(|servers| servers.get(*member))
+                .is_some_and(|server| server.repair)
+        })
+        .count();
+    let pending = usize::from(row.pending)
+        + preset
+            .members
+            .iter()
+            .filter(|member| {
+                app.library
+                    .get(&Kind::McpServer)
+                    .and_then(|servers| servers.get(*member))
+                    .is_some_and(|server| server.pending)
+            })
+            .count();
+
+    if pending > 0 {
+        let mut notes = vec![format!(
+            "{active}/{total} server(s) enabled in draft, pending save"
+        )];
+        if overridden > 0 {
+            notes.push(format!("{overridden} overridden off"));
+        }
+        if drifted > 0 {
+            notes.push(format!("{drifted} drifted/need repair on disk"));
+        }
+        return SelectedStatusLine {
+            subject,
+            status_label: "Pending",
+            status_color: Color::Cyan,
+            detail: notes.join(" · "),
+        };
+    }
+
+    if row.draft.enabled {
+        if total == 0 {
+            SelectedStatusLine {
+                subject,
+                status_label: "Enabled",
+                status_color: Color::Green,
+                detail: "0 member servers in MCP registry".into(),
+            }
+        } else if active == total {
+            let (status_color, detail) = if drifted > 0 {
+                (
+                    Color::Yellow,
+                    format!(
+                        "{active}/{total} server(s) active, {drifted} drifted/need repair (r to repair)"
+                    ),
+                )
+            } else {
+                (
+                    Color::Green,
+                    format!("{active}/{total} server(s) active and in sync"),
+                )
+            };
+            SelectedStatusLine {
+                subject,
+                status_label: "Enabled",
+                status_color,
+                detail,
+            }
+        } else {
+            let mut notes = vec![format!("{active}/{total} server(s) active")];
+            if overridden > 0 {
+                notes.push(format!("{overridden} overridden off"));
+            }
+            if drifted > 0 {
+                notes.push(format!("{drifted} drifted/need repair"));
+            }
+            SelectedStatusLine {
+                subject,
+                status_label: "Partial",
+                status_color: Color::Yellow,
+                detail: notes.join(", "),
+            }
+        }
+    } else if active > 0 {
+        SelectedStatusLine {
+            subject,
+            status_label: "Disabled (Partial)",
+            status_color: Color::Yellow,
+            detail: format!(
+                "{active}/{total} member server(s) enabled independently (Space to enable preset)"
+            ),
+        }
+    } else {
+        SelectedStatusLine {
+            subject,
+            status_label: "Disabled",
+            status_color: Color::DarkGray,
+            detail: format!("{total} member server(s) available (Space to enable)"),
+        }
+    }
+}
+
+fn describe_mcp_server_status(app: &AppState, id: &str) -> SelectedStatusLine {
+    let row = &app.library[&Kind::McpServer][id];
+    let subject = format!("M {}", app.mcp_server_name(id));
+    let defined = app.mcp_registry.servers.contains_key(id);
+    let (short, color) = mcp_server_table_status(row, defined);
+
+    let (status_label, status_color, primary) = match short {
+        "Pending" => (
+            "Pending",
+            Color::Cyan,
+            "Press s to save the draft".to_string(),
+        ),
+        "Registry unavailable" => (
+            "Registry unavailable",
+            Color::Red,
+            "MCP registry could not be read (R to refresh)".to_string(),
+        ),
+        "Missing" => (
+            "Missing from Registry",
+            Color::Red,
+            "requested server is missing from local MCP registry".to_string(),
+        ),
+        "Conflict" => (
+            "Conflict",
+            Color::Red,
+            "conflicting native MCP entry detected (Enter to inspect target files)".to_string(),
+        ),
+        "Unsupported" => (
+            "Unsupported",
+            Color::Red,
+            "transport or credential mapping is unsupported on a target agent".to_string(),
+        ),
+        "Override" => (
+            "Disabled (Override)",
+            Color::DarkGray,
+            "excluded via [mcps] override (`false`) over enabled preset (Space to re-enable)"
+                .to_string(),
+        ),
+        "NeedRepair" => (
+            "Enabled (NeedRepair)",
+            Color::Yellow,
+            "native agent configuration needs reconciliation (r to repair)".to_string(),
+        ),
+        "No target" => (
+            "Enabled (No target)",
+            Color::Yellow,
+            "selected in manifest, but no active project agent supports MCP deployment".to_string(),
+        ),
+        _ if row.draft.enabled => {
+            let deployed = row
+                .targets
+                .values()
+                .filter(|&&status| status == TargetStatus::Deployed)
+                .count();
+            (
+                "Enabled (In Sync)",
+                Color::Green,
+                format!("native config synced across {deployed} target agent(s)"),
+            )
+        }
+        _ => (
+            "Available",
+            color,
+            "available in local MCP registry, not enabled in this project (Space to enable)"
+                .to_string(),
+        ),
+    };
+
+    let mut parts = vec![primary];
+    let active_presets = mcp_server_active_preset_names(app, id);
+    if !active_presets.is_empty() && !row.draft.disabled {
+        parts.push(format!("via preset {}", active_presets.join(", ")));
+    } else if row.draft.direct {
+        parts.push("explicitly enabled".to_string());
+    }
+
+    SelectedStatusLine {
+        subject,
+        status_label,
+        status_color,
+        detail: parts.join(" · "),
+    }
+}
+
 fn describe_skill_status(
     skill: &EvaluatedSkill,
     any_missing_preset: bool,
@@ -1116,8 +1723,7 @@ fn describe_skill_status(
             }
         }
         SkillStatus::EnabledModified => {
-            "locally edited in .agents/skills/; press r to review overwrite"
-                .to_string()
+            "locally edited in .agents/skills/; press r to review overwrite".to_string()
         }
         SkillStatus::Stale { on_disk } => {
             if any_missing_preset {
@@ -1140,7 +1746,8 @@ fn describe_skill_status(
             "deployed globally ({global_agents}), not enabled in this project (Space to enable)"
         ),
         SkillStatus::LibraryOnly => {
-            "available in central library, not enabled in this project (Space to enable)".to_string()
+            "available in central library, not enabled in this project (Space to enable)"
+                .to_string()
         }
     };
 
@@ -1162,7 +1769,7 @@ fn describe_skill_status(
     }
 
     SelectedStatusLine {
-        subject: skill.name.clone(),
+        subject: format!("S {}", skill.name),
         status_label: change.map_or_else(|| skill.status.label(), PendingSkillChange::label),
         status_color: if change.is_some() {
             Color::Cyan
@@ -1224,32 +1831,34 @@ fn render_footer(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
         (MainTab::Settings, ViewMode::Preview) => {
             "j/k: scroll · Space: toggle agent · Esc: back · ?: help"
         }
-        (MainTab::Catalog, ViewMode::List)
+        (MainTab::Project, ViewMode::List)
             if app
                 .selected_item()
                 .is_some_and(|item| app.preset_is_folded(item).is_some()) =>
         {
             "j/k: move · ←/→: fold/unfold · Enter: preview · Space: toggle · r: repair · /: search · t: status · ?: help"
         }
-        (MainTab::Catalog, ViewMode::List) => {
+        (MainTab::Project, ViewMode::List) => {
             "j/k: move · Enter: preview · Space: toggle · r: repair · /: search · t: status · ?: help"
         }
-        (MainTab::Catalog, ViewMode::Preview) => {
+        (MainTab::Project, ViewMode::Preview) => {
             "j/k: scroll · J/K: page · g: top · Space: toggle · r: repair · Esc: back · ?: help"
         }
     };
+    let toast = app
+        .toast
+        .as_deref()
+        .map_or_else(String::new, |msg| app.display_message(msg));
     let widget = Paragraph::new(vec![
         Line::from(Span::styled(hints, Style::default().fg(Color::DarkGray))),
-        Line::from(Span::styled(
-            app.toast.as_deref().unwrap_or(""),
-            Style::default().fg(Color::Yellow),
-        )),
+        Line::from(Span::styled(toast, Style::default().fg(Color::Yellow))),
     ]);
     frame.render_widget(widget, area);
 }
 
 fn render_confirm_modal(
     frame: &mut Frame<'_>,
+    app: &AppState,
     plan: &crate::engine::PlannedMutation,
     blockers: &[crate::error::ConfirmableBlocker],
     revised: bool,
@@ -1267,7 +1876,10 @@ fn render_confirm_modal(
         lines.push(Line::from(""));
     }
     for b in blockers {
-        lines.push(Line::from(format!("• {b}")));
+        lines.push(Line::from(format!(
+            "• {}",
+            app.display_message(&b.to_string())
+        )));
     }
     if let Some(mcp) = &plan.mcp {
         for file in &mcp.files {
@@ -1275,7 +1887,7 @@ fn render_confirm_modal(
                 lines.push(Line::from(format!(
                     "• {} MCP server '{}' for {} at {}",
                     action.kind,
-                    action.server,
+                    app.mcp_server_name(&action.server),
                     file.target.agent_key(),
                     file.target.relative_path()
                 )));
@@ -1316,6 +1928,7 @@ fn render_confirm_modal(
 
 fn render_hard_error_modal(
     frame: &mut Frame<'_>,
+    app: &AppState,
     title: &str,
     blockers: &[crate::error::HardBlocker],
 ) {
@@ -1323,7 +1936,10 @@ fn render_hard_error_modal(
     frame.render_widget(Clear, area);
     let mut lines = Vec::new();
     for b in blockers {
-        lines.push(Line::from(format!("• {b}")));
+        lines.push(Line::from(format!(
+            "• {}",
+            app.display_message(&b.to_string())
+        )));
     }
     lines.push(Line::from(""));
     lines.push(Line::from(
@@ -1342,6 +1958,7 @@ fn render_hard_error_modal(
 
 fn render_partial_modal(
     frame: &mut Frame<'_>,
+    app: &AppState,
     summary: &crate::engine::ExecutionSummary,
     pending: &[String],
     error: &str,
@@ -1350,7 +1967,7 @@ fn render_partial_modal(
     let area = centered_rect(76, 60, frame.area());
     frame.render_widget(Clear, area);
     let mut lines = vec![
-        Line::from(error.to_owned()),
+        Line::from(app.display_message(error)),
         Line::from(format!("Manifest saved: {}", summary.manifest_written)),
     ];
     let completed = crate::cli::render::format_summary(summary, None);
@@ -1358,13 +1975,13 @@ fn render_partial_modal(
         completed
             .lines()
             .filter(|line| *line != "Already in sync (no changes).")
-            .map(|line| Line::from(line.to_owned())),
+            .map(|line| Line::from(app.display_message(line))),
     );
     lines.push(Line::from("Pending actions:"));
     lines.extend(
         pending
             .iter()
-            .map(|action| Line::from(format!("• {action}"))),
+            .map(|action| Line::from(format!("• {}", app.display_message(action)))),
     );
     lines.push(Line::from(
         "[↑ / ↓] Scroll    [Enter / Esc] Return to draft",
@@ -1397,9 +2014,9 @@ fn render_help_modal(frame: &mut Frame<'_>) {
         Line::from("Settings: j/k select · Space toggle · Enter agent details"),
         Line::from("Filter: / or click to type · Enter keep · Esc clear"),
         Line::from("Status: t or click to open · ↑/↓ select · Enter apply · Esc close"),
-        Line::from("Catalog: ←/→ fold/unfold preset · Space toggle · r repair selected item"),
+        Line::from("Project: ←/→ fold/unfold preset · Space toggle · r repair selected item"),
         Line::from("Refresh: R reread the catalog and project"),
-        Line::from("General: 1 Catalog · 2 Settings · Tab switch tabs · ? help · q quit"),
+        Line::from("General: 1 Project · 2 Settings · Tab switch tabs · ? help · q quit"),
     ];
     let modal = Paragraph::new(help_lines)
         .block(
