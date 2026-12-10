@@ -8,8 +8,8 @@ use agent_env::engine::{CommitOutcome, MutationIntent, PlannedMutation};
 use agent_env::mcp::{commands, registry};
 use agent_env::skills_manager::{Catalog, load_catalog};
 
+use agent_env::blocker::ConfirmableBlocker;
 use agent_env::engine::exec::{FaultHook, commit_mutation_with_hook};
-use agent_env::error::ConfirmableBlocker;
 use std::collections::HashSet;
 
 #[derive(Debug)]
@@ -323,10 +323,7 @@ impl Project {
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join("\n");
-                if !items
-                    .iter()
-                    .any(|b| matches!(b, agent_env::error::HardBlocker::StaleSnapshot { .. }))
-                {
+                if !items.iter().any(agent_env::blocker::HardBlocker::is_stale) {
                     return Err(reason);
                 }
                 format!(
@@ -374,6 +371,30 @@ mod tests {
 
     fn reload_fixture(project: &mut Project) -> Result<(), String> {
         project.refresh_with_catalog(project.catalog.clone())
+    }
+
+    fn acquire_lock(root: &std::path::Path) -> agent_env::fs_ops::ProjectLock {
+        match agent_env::fs_ops::ProjectLock::try_acquire(root, &[]).unwrap() {
+            agent_env::fs_ops::LockOutcome::Acquired(lock) => lock,
+            agent_env::fs_ops::LockOutcome::Blocked(blocker) => {
+                panic!("unexpected lock blocker: {blocker}")
+            }
+        }
+    }
+
+    fn save_registry(
+        snapshot: &agent_env::mcp::registry::editor::Snapshot,
+        edit: agent_env::mcp::registry::editor::Edit<'_>,
+    ) -> (agent_env::mcp::registry::editor::Snapshot, Option<String>) {
+        match snapshot.save(edit).unwrap() {
+            agent_env::mcp::registry::editor::SaveOutcome::Saved { snapshot, created } => {
+                (snapshot, created)
+            }
+            agent_env::mcp::registry::editor::SaveOutcome::Stale => panic!("unexpected stale save"),
+            agent_env::mcp::registry::editor::SaveOutcome::Rejected(msg) => {
+                panic!("unexpected rejected save: {msg}")
+            }
+        }
     }
 
     #[test]
@@ -591,7 +612,7 @@ members = ["lookup"]
 
     #[test]
     fn retry_keeps_partial_updates_and_replans_after_stale_or_failed_save() {
-        use agent_env::{fs_ops::ProjectLock, ledger::StateLedger, library::Kind};
+        use agent_env::{ledger::StateLedger, library::Kind};
         use std::fs;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("project");
@@ -635,9 +656,7 @@ members = ["lookup"]
         );
         let mut ledger = StateLedger::load(&root).unwrap();
         ledger.deployed.get_mut("last").unwrap().deployed_at = "2026-01-01T00:00:00Z".into();
-        ledger
-            .save(&ProjectLock::try_acquire(&root, &[]).unwrap(), &[])
-            .unwrap();
+        ledger.save(&acquire_lock(&root), &[]).unwrap();
         assert!(
             p.save_with_reload(reload_fixture)
                 .unwrap_err()
@@ -735,9 +754,7 @@ members = ["lookup"]
             .entry(Target::Codex)
             .or_default()
             .insert("retired".into(), Fingerprint::from_bytes(b"seed"));
-        journal
-            .save(&ProjectLock::try_acquire(&root, &[]).unwrap(), &[])
-            .unwrap();
+        journal.save(&acquire_lock(&root), &[]).unwrap();
         fs::create_dir(root.join(".codex")).unwrap();
         let native = root.join(Target::Codex.relative_path());
         fs::write(&native, "[mcp_servers.retired]\ncommand='old'").unwrap();
@@ -1071,24 +1088,23 @@ members = ["lookup-service", "inherited"]
                 env: Default::default(),
             },
         };
-        let (registry, server) = Snapshot::read(&path)
-            .unwrap()
-            .save(Edit::Server(None, server_def("Research")))
-            .unwrap();
-        let (registry, other) = registry
-            .save(Edit::Server(None, server_def("Keep")))
-            .unwrap();
-        let (registry, preset) = registry.save(Edit::AddPreset).unwrap();
+        let (registry, server) = save_registry(
+            &Snapshot::read(&path).unwrap(),
+            Edit::Server(None, server_def("Research")),
+        );
+        let (registry, other) = save_registry(&registry, Edit::Server(None, server_def("Keep")));
+        let (registry, preset) = save_registry(&registry, Edit::AddPreset);
         let server = server.unwrap();
         let other = other.unwrap();
         let preset = preset.unwrap();
-        let (registry, _) = registry
-            .save(Edit::Member {
+        let (registry, _) = save_registry(
+            &registry,
+            Edit::Member {
                 preset: &preset,
                 server: &server,
                 enabled: true,
-            })
-            .unwrap();
+            },
+        );
         let original = fs::read(&path).unwrap();
         let mut project = Project::with_catalog(project_dir.path(), catalog, path.clone()).unwrap();
         project

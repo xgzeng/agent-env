@@ -7,6 +7,7 @@ use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -236,27 +237,6 @@ impl std::fmt::Debug for Connection {
     }
 }
 
-/// Failure to read or validate a private registry file.
-#[derive(Debug, thiserror::Error)]
-pub enum RegistryError {
-    /// Input could not be read.
-    #[error("cannot read MCP registry '{}': {source}", path.display())]
-    Unreadable {
-        /// Registry path.
-        path: PathBuf,
-        /// Underlying I/O failure.
-        source: std::io::Error,
-    },
-    /// Input does not describe a valid registry.
-    #[error("invalid MCP registry '{}': {reason}", path.display())]
-    Malformed {
-        /// Registry path.
-        path: PathBuf,
-        /// Redacted explanation that omits values and parser excerpts.
-        reason: &'static str,
-    },
-}
-
 /// Registry observation shared by interactive planning and display.
 #[derive(Clone)]
 pub enum RegistryLoad {
@@ -270,7 +250,7 @@ impl RegistryLoad {
         match load(path) {
             Ok(Some(registry)) => Self::Loaded(registry),
             Ok(None) => Self::Absent,
-            Err(error) => Self::Failed(error.to_string()),
+            Err(error) => Self::Failed(format!("{error:#}")),
         }
     }
 
@@ -296,12 +276,11 @@ pub fn registry_path(home: &Path, xdg_config_home: Option<&Path>) -> PathBuf {
 /// # Errors
 ///
 /// Reports unsafe input shapes and I/O failures with the registry path.
-pub fn load(path: &Path) -> Result<Option<Registry>, RegistryError> {
+pub fn load(path: &Path) -> Result<Option<Registry>> {
     use rustix::fs::{Mode, OFlags, open};
 
-    let unreadable = |source| RegistryError::Unreadable {
-        path: path.to_path_buf(),
-        source,
+    let unreadable = |source: std::io::Error| {
+        anyhow::Error::new(source).context(format!("cannot read MCP registry '{}'", path.display()))
     };
     let mut file = match open(
         path,
@@ -330,30 +309,28 @@ pub fn load(path: &Path) -> Result<Option<Registry>, RegistryError> {
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(unreadable)?;
-    parse(path, &bytes).map(Some)
+    parse_bytes(&bytes)
+        .map(Some)
+        .map_err(|reason| anyhow!("invalid MCP registry '{}': {reason}", path.display()))
 }
 
-fn parse(path: &Path, bytes: &[u8]) -> Result<Registry, RegistryError> {
-    let malformed = |reason| RegistryError::Malformed {
-        path: path.to_path_buf(),
-        reason,
-    };
-    let text = std::str::from_utf8(bytes).map_err(|_| malformed("registry must be UTF-8"))?;
+pub(super) fn parse_bytes(bytes: &[u8]) -> std::result::Result<Registry, &'static str> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "registry must be UTF-8")?;
     let registry: Registry =
-        toml::from_str(text).map_err(|_| malformed("malformed TOML or invalid fields"))?;
+        toml::from_str(text).map_err(|_| "malformed TOML or invalid fields")?;
     if registry.version != REGISTRY_VERSION {
-        return Err(malformed("unsupported registry version"));
+        return Err("unsupported registry version");
     }
     if registry.servers.keys().any(|id| !valid_id(id))
         || registry.presets.iter().any(|(id, preset)| {
             !valid_id(id) || preset.members.iter().any(|member| !valid_id(member))
         })
     {
-        return Err(malformed("invalid server or preset ID"));
+        return Err("invalid server or preset ID");
     }
     for server in registry.servers.values() {
         if let Some(reason) = invalid_connection(&server.connection) {
-            return Err(malformed(reason));
+            return Err(reason);
         }
     }
     Ok(registry)
@@ -444,7 +421,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{Connection, RegistryError, load, registry_path};
+    use super::{Connection, load, registry_path};
 
     #[test]
     fn loads_registry_without_resolving_credentials_or_missing_preset_members() {
@@ -514,9 +491,10 @@ bearer_token_env_var = "REMOTE_TOKEN"
         ] {
             fs::write(&path, input).unwrap();
             let error = load(&path).unwrap_err();
-            assert!(matches!(error, RegistryError::Malformed { .. }));
-            assert!(error.to_string().contains(expected));
-            assert!(!error.to_string().contains("fixture-secret"));
+            let msg = format!("{error:#}");
+            assert!(msg.contains("invalid MCP registry"), "{msg}");
+            assert!(msg.contains(expected), "{msg}");
+            assert!(!msg.contains("fixture-secret"));
         }
     }
 
@@ -526,6 +504,7 @@ bearer_token_env_var = "REMOTE_TOKEN"
         let path = home.path().join("mcp.toml");
         assert!(load(&path).unwrap().is_none());
         symlink("missing", &path).unwrap();
-        assert!(matches!(load(&path), Err(RegistryError::Unreadable { .. })));
+        let msg = format!("{:#}", load(&path).unwrap_err());
+        assert!(msg.contains("cannot read MCP registry"), "{msg}");
     }
 }

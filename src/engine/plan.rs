@@ -4,12 +4,14 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result, anyhow, bail};
+
+use crate::blocker::{ConfirmableBlocker, HardBlocker};
 use crate::config::{self, Manifest};
 use crate::engine::state::{
     EvaluatedSkill, ProjectState, RepairReason, SkillStatus,
     evaluate_project_with_known_mcp_presets,
 };
-use crate::error::{AppError, ConfirmableBlocker, HardBlocker};
 use crate::fs_ops::{
     canonicalize_project_root, check_containment, is_managed_symlink, validate_relative_path,
     validate_skill_name,
@@ -229,7 +231,7 @@ pub fn plan_mutation(
     project_root: &Path,
     catalog: &Catalog,
     intent: &MutationIntent,
-) -> Result<PlannedMutation, AppError> {
+) -> Result<PlannedMutation> {
     let home = std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
@@ -243,7 +245,7 @@ pub fn plan_mutation_with_protected(
     catalog: &Catalog,
     intent: &MutationIntent,
     protected: &[PathBuf],
-) -> Result<PlannedMutation, AppError> {
+) -> Result<PlannedMutation> {
     let registry = match intent {
         MutationIntent::ReconcileItem { registry_path, .. } => registry_path.as_deref(),
         MutationIntent::DisableMissingMcp { registry_path, .. }
@@ -272,7 +274,7 @@ impl DraftSnapshot {
         catalog: &Catalog,
         registry: Option<&Path>,
         protected: &[PathBuf],
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self> {
         let toml_snapshot = config::snapshot_hash(&Manifest::path_in(root))?;
         let manifest = Manifest::load(root)?;
         let (ledger, ledger_snapshot) = StateLedger::read_snapshot(root, protected)?;
@@ -309,7 +311,7 @@ impl DraftSnapshot {
         catalog: &Catalog,
         edits: &[MutationIntent],
         protected: &[PathBuf],
-    ) -> Result<PlannedMutation, AppError> {
+    ) -> Result<PlannedMutation> {
         if let [
             intent @ (MutationIntent::ReconcileItem { .. }
             | MutationIntent::SetGitignore { .. }
@@ -337,7 +339,7 @@ fn plan_intent(
     intent: &MutationIntent,
     protected: &[PathBuf],
     interactive: bool,
-) -> Result<PlannedMutation, AppError> {
+) -> Result<PlannedMutation> {
     let project_root = &snapshot.state.project_root;
     let canonical_root = canonicalize_project_root(project_root)?;
     let toml_path = Manifest::path_in(project_root);
@@ -763,9 +765,10 @@ fn plan_intent(
             })
         }
         MutationIntent::DisableMissingMcp { kind, ids, .. } => {
-            let (path, native) = snapshot.native.as_ref().ok_or_else(|| AppError::McpApply {
-                reason: "MCP registry is unavailable".into(),
-            })?;
+            let (path, native) = snapshot
+                .native
+                .as_ref()
+                .ok_or_else(|| anyhow!("MCP apply stopped: MCP registry is unavailable"))?;
             let scope = if *kind == Kind::McpPreset {
                 native.cleanup_scope(&target_manifest, catalog)
             } else {
@@ -778,20 +781,16 @@ fn plan_intent(
             ..
         }
         | MutationIntent::ReconcilePresetPair { .. } => {
-            let (path, native) = snapshot.native.as_ref().ok_or_else(|| AppError::McpApply {
-                reason: "MCP registry is unavailable".into(),
-            })?;
+            let (path, native) = snapshot
+                .native
+                .as_ref()
+                .ok_or_else(|| anyhow!("MCP apply stopped: MCP registry is unavailable"))?;
             Some(native.plan_scoped(path, &target_manifest, catalog, mcp_scope.as_ref()))
         }
         _ => None,
     };
     if let Some(plan) = &mcp {
-        hard_blockers.extend(
-            plan.blockers
-                .iter()
-                .cloned()
-                .map(|reason| HardBlocker::Mcp { reason }),
-        );
+        hard_blockers.extend(plan.blockers.iter().cloned().map(HardBlocker::new));
         confirmable_blockers.extend(plan.confirmable_blockers());
         warnings.extend(plan.warnings.iter().cloned());
     }
@@ -818,9 +817,7 @@ fn plan_intent(
             .is_some_and(crate::mcp::plan::Plan::has_changes)
         && let Err(error) = crate::git::mcp_ignore_entries(project_root, protected)
     {
-        hard_blockers.push(HardBlocker::Mcp {
-            reason: error.to_string(),
-        });
+        hard_blockers.push(HardBlocker::new(format!("{error:#}")));
     }
 
     dedup_preserve_order(&mut hard_blockers);
@@ -881,7 +878,7 @@ fn apply_intent(
     target_manifest: &mut Manifest,
     context: &IntentContext<'_>,
     options: &mut MutationOptions,
-) -> Result<(), AppError> {
+) -> Result<()> {
     let mcp_presets = known_mcp_presets(context.registry);
     let covered_by_preset = |manifest: &Manifest, name: &str| {
         manifest.presets.enabled_keys().any(|preset| {
@@ -909,9 +906,9 @@ fn apply_intent(
                     continue;
                 }
                 if context.catalog.find_skill(name).is_none() {
-                    options
-                        .hard_blockers
-                        .push(HardBlocker::MissingSkill { name: name.clone() });
+                    options.hard_blockers.push(HardBlocker::new(format!(
+                        "missing skill in Skills Manager library: '{name}'"
+                    )));
                     continue;
                 }
                 options.explicit_disable_targets.remove(name);
@@ -956,9 +953,9 @@ fn apply_intent(
         MutationIntent::EnablePresets(names) => {
             for preset_name in names {
                 if context.catalog.find_preset(preset_name).is_none() {
-                    options.hard_blockers.push(HardBlocker::MissingPreset {
-                        name: preset_name.clone(),
-                    });
+                    options.hard_blockers.push(HardBlocker::new(format!(
+                        "missing preset in Skills Manager catalog: '{preset_name}'"
+                    )));
                     continue;
                 }
                 target_manifest.presets.enable(preset_name.clone());
@@ -1005,8 +1002,8 @@ fn apply_intent(
                     Kind::Skill | Kind::SkillPreset => action.skill_intent(vec![id.clone()]),
                     Kind::McpServer | Kind::McpPreset => MutationIntent::McpSelection {
                         change: action.mcp_change(id.clone()),
-                        registry_path: registry_path.clone().ok_or_else(|| AppError::McpApply {
-                            reason: "MCP registry is unavailable".into(),
+                        registry_path: registry_path.clone().ok_or_else(|| {
+                            anyhow!("MCP apply stopped: MCP registry is unavailable")
                         })?,
                     },
                 };
@@ -1028,9 +1025,9 @@ fn apply_intent(
                             && registry.preset_key(mcp_id) == skill_name.as_str()
                     });
             if !matching {
-                options.hard_blockers.push(HardBlocker::StaleSnapshot {
-                    changed_file: registry_path.display().to_string(),
-                });
+                options
+                    .hard_blockers
+                    .push(HardBlocker::stale_snapshot(registry_path.display()));
             } else if let Some(enabled) = enabled {
                 let intent = if *enabled {
                     MutationIntent::EnablePresets(vec![skill_name.clone()])
@@ -1058,9 +1055,7 @@ fn apply_intent(
                     }
                     options
                         .hard_blockers
-                        .push(HardBlocker::UnavailableSelection {
-                            reason: error.to_string(),
-                        });
+                        .push(HardBlocker::new(format!("{error:#}")));
                     continue;
                 }
                 target_manifest.agents.disable(key.clone());
@@ -1074,9 +1069,7 @@ fn apply_intent(
                     }
                     options
                         .hard_blockers
-                        .push(HardBlocker::UnavailableSelection {
-                            reason: error.to_string(),
-                        });
+                        .push(HardBlocker::new(format!("{error:#}")));
                     continue;
                 }
                 target_manifest.agents.remove(key);
@@ -1133,9 +1126,9 @@ fn apply_intent(
                 .and_then(registry::RegistryLoad::registry)
                 .map(|registry| registry.missing_enabled(target_manifest, context.catalog, *kind));
             if ids.is_empty() || current.as_ref() != Some(ids) {
-                options.hard_blockers.push(HardBlocker::StaleSnapshot {
-                    changed_file: registry_path.display().to_string(),
-                });
+                options
+                    .hard_blockers
+                    .push(HardBlocker::stale_snapshot(registry_path.display()));
             } else {
                 for id in ids {
                     let change = if *kind == Kind::McpPreset {
@@ -1160,9 +1153,9 @@ fn apply_intent(
                 ) {
                     let reason = match load {
                         registry::RegistryLoad::Failed(reason) => reason.clone(),
-                        _ => error.to_string(),
+                        _ => format!("{error:#}"),
                     };
-                    options.hard_blockers.push(HardBlocker::Mcp { reason });
+                    options.hard_blockers.push(HardBlocker::new(reason));
                 }
             } else {
                 commands::change_selection(target_manifest, change, registry_path)?;
@@ -1179,7 +1172,7 @@ fn apply_catalog_selection(
     names: &[String],
     action: SelectionAction,
     registry_path: &Path,
-) -> Result<(), AppError> {
+) -> Result<()> {
     let registry = registry::load(registry_path)?;
     let enabling = matches!(
         action,
@@ -1232,14 +1225,14 @@ fn apply_catalog_selection(
             mcp.push(action.mcp_change(name.clone()));
         }
         if enabling && !in_skills && !in_mcp {
-            options.hard_blockers.push(HardBlocker::UnknownSelection {
-                kind: if presets {
-                    "preset"
-                } else {
-                    "skill or MCP server"
-                },
-                name: name.clone(),
-            });
+            let kind = if presets {
+                "preset"
+            } else {
+                "skill or MCP server"
+            };
+            options
+                .hard_blockers
+                .push(HardBlocker::new(format!("unknown {kind}: '{name}'")));
         }
     }
     if !skills.is_empty() {
@@ -1248,24 +1241,19 @@ fn apply_catalog_selection(
     commands::change_selections_from_registry(manifest, &mcp, registry.as_ref(), registry_path)
 }
 
-fn ensure_agent_eligible(catalog: &Catalog, key: &str) -> Result<(), AppError> {
+fn ensure_agent_eligible(catalog: &Catalog, key: &str) -> Result<()> {
     let Some(agent) = catalog.find_agent(key) else {
-        return Err(AppError::AgentNotEligible {
-            agent: key.to_string(),
-            reason: "agent key not found in Skills Manager catalog".to_string(),
-        });
+        bail!(
+            "agent '{key}' is not eligible for project symlink control: agent key not found in Skills Manager catalog"
+        );
     };
     if !agent.installed && !crate::mcp::agent_installed_for_mcp(agent) {
-        return Err(AppError::AgentNotEligible {
-            agent: key.to_string(),
-            reason: "agent is not installed".to_string(),
-        });
+        bail!("agent '{key}' is not eligible for project symlink control: agent is not installed");
     }
     if !agent.enabled {
-        return Err(AppError::AgentNotEligible {
-            agent: key.to_string(),
-            reason: "agent is disabled globally in Skills Manager".to_string(),
-        });
+        bail!(
+            "agent '{key}' is not eligible for project symlink control: agent is disabled globally in Skills Manager"
+        );
     }
     if crate::mcp::paths::Target::ALL
         .iter()
@@ -1278,15 +1266,12 @@ fn ensure_agent_eligible(catalog: &Catalog, key: &str) -> Result<(), AppError> {
         .as_deref()
         .map(|s| s.trim_matches('/'));
     match rel {
-        None | Some("") => Err(AppError::AgentNotEligible {
-            agent: key.to_string(),
-            reason: "agent has no project_relative_skills_dir".to_string(),
-        }),
-        Some(".agents/skills") => Err(AppError::AgentNotEligible {
-            agent: key.to_string(),
-            reason: "canonical '.agents/skills' agent cannot be disabled for symlinking"
-                .to_string(),
-        }),
+        None | Some("") => bail!(
+            "agent '{key}' is not eligible for project symlink control: agent has no project_relative_skills_dir"
+        ),
+        Some(".agents/skills") => bail!(
+            "agent '{key}' is not eligible for project symlink control: canonical '.agents/skills' agent cannot be disabled for symlinking"
+        ),
         Some(_) => Ok(()),
     }
 }
@@ -1299,7 +1284,7 @@ fn check_enabled_paths(
     skill: &EvaluatedSkill,
     hard_blockers: &mut Vec<HardBlocker>,
     confirmable_blockers: &mut Vec<ConfirmableBlocker>,
-) -> Result<(), AppError> {
+) -> Result<()> {
     if let Err(hb) = check_containment(canonical_dest, canonical_root, protected) {
         hard_blockers.push(hb);
     }
@@ -1320,7 +1305,7 @@ fn check_enabled_paths(
     Ok(())
 }
 
-fn compute_central_hash(skill: &EvaluatedSkill, lib_path: &Path) -> Result<String, AppError> {
+fn compute_central_hash(skill: &EvaluatedSkill, lib_path: &Path) -> Result<String> {
     if let Some(h) = &skill.central_hash {
         return Ok(h.clone());
     }
@@ -1328,20 +1313,19 @@ fn compute_central_hash(skill: &EvaluatedSkill, lib_path: &Path) -> Result<Strin
 }
 
 /// Computes a deterministic fingerprint for a foreign entry occupying a symlink target.
-pub fn fingerprint_foreign_entry(path: &Path) -> Result<String, AppError> {
+pub fn fingerprint_foreign_entry(path: &Path) -> Result<String> {
     let meta = fs::symlink_metadata(path)
-        .map_err(|e| AppError::io(format!("inspecting foreign entry '{}'", path.display()), e))?;
+        .with_context(|| format!("inspecting foreign entry '{}'", path.display()))?;
     if meta.file_type().is_symlink() {
-        let target = fs::read_link(path).map_err(|e| {
-            AppError::io(format!("reading foreign symlink '{}'", path.display()), e)
-        })?;
+        let target = fs::read_link(path)
+            .with_context(|| format!("reading foreign symlink '{}'", path.display()))?;
         Ok(format!("symlink:{}", target.to_string_lossy()))
     } else if meta.is_dir() {
         let h = hash_skill_dir(path)?;
         Ok(format!("dir:{h}"))
     } else {
-        let bytes = fs::read(path)
-            .map_err(|e| AppError::io(format!("reading foreign file '{}'", path.display()), e))?;
+        let bytes =
+            fs::read(path).with_context(|| format!("reading foreign file '{}'", path.display()))?;
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(&bytes);
         let mut hex = String::with_capacity(64);
@@ -1365,8 +1349,16 @@ mod tests {
 
     use tempfile::TempDir;
 
+    use crate::blocker::ConfirmableBlocker;
     use crate::config::Manifest;
-    use crate::error::{AppError, ConfirmableBlocker, HardBlocker};
+    use crate::fs_ops::{LockOutcome, ProjectLock};
+
+    fn acquire_lock(root: &std::path::Path) -> ProjectLock {
+        match ProjectLock::try_acquire(root, &[]).unwrap() {
+            LockOutcome::Acquired(lock) => lock,
+            LockOutcome::Blocked(blocker) => panic!("unexpected lock blocker: {blocker}"),
+        }
+    }
     use crate::fs_ops::relative_symlink_target;
     use crate::hash::hash_skill_dir;
     use crate::ledger::{DeployedSkill, StateLedger};
@@ -1476,12 +1468,7 @@ mod tests {
                 links: vec![".codex/skills/standalone".into()],
             },
         );
-        ledger
-            .save(
-                &crate::fs_ops::ProjectLock::try_acquire(&proj, &[]).unwrap(),
-                &[],
-            )
-            .unwrap();
+        ledger.save(&acquire_lock(&proj), &[]).unwrap();
         fs::create_dir_all(proj.join(".codex/skills")).unwrap();
         let link = proj.join(".codex/skills/standalone");
         symlink(
@@ -1528,12 +1515,7 @@ mod tests {
                 links: vec![],
             },
         );
-        ledger
-            .save(
-                &crate::fs_ops::ProjectLock::try_acquire(&proj, &[]).unwrap(),
-                &[],
-            )
-            .unwrap();
+        ledger.save(&acquire_lock(&proj), &[]).unwrap();
 
         // Disabling Rust while MissingPreset remains preserves skills.disabled and defers stale cleanup!
         let plan = plan_mutation_with_protected(
@@ -1561,12 +1543,7 @@ mod tests {
         let m_clean = Manifest::default();
         m_clean.save(&proj, &[]).unwrap();
         let mut l_clean = StateLedger::default();
-        l_clean
-            .save(
-                &crate::fs_ops::ProjectLock::try_acquire(&proj, &[]).unwrap(),
-                &[],
-            )
-            .unwrap();
+        l_clean.save(&acquire_lock(&proj), &[]).unwrap();
         let conflict_dir = proj.join(".agents/skills/rust-review");
         fs::create_dir_all(&conflict_dir).unwrap();
         fs::write(conflict_dir.join("SKILL.md"), "# Conflict!\n").unwrap();
@@ -1591,10 +1568,12 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert!(missing_plan.hard_blockers.iter().any(|b| matches!(
-            b,
-            HardBlocker::MissingSkill { name } if name == "ghost"
-        )));
+        assert!(
+            missing_plan
+                .hard_blockers
+                .iter()
+                .any(|b| b.to_string().contains("missing skill") && b.to_string().contains("ghost"))
+        );
 
         // UpdateSkills targets only requested outdated skill
         let mut m_out = Manifest::default();
@@ -1618,12 +1597,7 @@ mod tests {
                 },
             );
         }
-        l_clean
-            .save(
-                &crate::fs_ops::ProjectLock::try_acquire(&proj, &[]).unwrap(),
-                &[],
-            )
-            .unwrap();
+        l_clean.save(&acquire_lock(&proj), &[]).unwrap();
 
         let upd = plan_mutation_with_protected(
             &proj,
@@ -1647,6 +1621,6 @@ mod tests {
             &[],
         )
         .unwrap_err();
-        assert!(matches!(err, AppError::AgentNotEligible { .. }));
+        assert!(format!("{err:#}").contains("not eligible"));
     }
 }

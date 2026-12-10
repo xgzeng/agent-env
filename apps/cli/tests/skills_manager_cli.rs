@@ -10,7 +10,6 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use agent_env::error::AppError;
 use agent_env::skills_manager::{Catalog, load_catalog_with_home};
 
 fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
@@ -40,7 +39,9 @@ fn acceptance_1_preflight_uninitialized_home_and_sequential_refresh_safety() {
     fs::create_dir_all(&uninit_home).unwrap();
 
     let err = load_catalog_with_home(&uninit_home, None).unwrap_err();
-    assert!(matches!(err, AppError::SkillsManagerPreflight { .. }));
+    let msg = format!("{err:#}");
+    assert!(msg.contains("Skills Manager pre-flight failed"), "{msg}");
+    assert!(msg.contains("https://skillsmanager.dev"), "{msg}");
     assert!(!uninit_home.join(".skills-manager").exists());
     assert_eq!(fs::read_dir(&uninit_home).unwrap().count(), 0);
 

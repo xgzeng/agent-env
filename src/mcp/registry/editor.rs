@@ -6,12 +6,13 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result, anyhow, bail};
 use rustix::fs::{
     AtFlags, FlockOperation, Mode, OFlags, flock, linkat, open, openat, renameat, unlinkat,
 };
 use uuid::Uuid;
 
-use super::{Connection, Preset, Registry, RegistryError, Server, Transport, parse};
+use super::{Connection, Preset, Registry, Server, Transport, parse_bytes};
 
 const PRIVATE: Mode = Mode::RUSR.union(Mode::WUSR);
 const FILE_FLAGS: OFlags = OFlags::NOFOLLOW
@@ -45,19 +46,24 @@ pub enum Edit<'a> {
     DeletePreset(&'a str),
 }
 
-/// Registry edit failures safe to show in a desktop message.
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error(transparent)]
-    Registry(#[from] RegistryError),
-    #[error("cannot access MCP registry: {0}")]
-    Io(#[from] io::Error),
-    #[error("MCP registry changed on disk. Reload and review your changes.")]
+/// Result of attempting to persist an editor mutation.
+#[derive(Clone)]
+pub enum SaveOutcome {
+    /// Edit committed; returns the refreshed snapshot and any newly created key.
+    Saved {
+        snapshot: Snapshot,
+        created: Option<String>,
+    },
+    /// Registry changed on disk since the snapshot was read.
     Stale,
-    #[error("{0}")]
-    Invalid(&'static str),
-    #[error("Remove this server from these presets first: {}", .0.join(", "))]
-    Referenced(Vec<String>),
+    /// Edit violated a validation or reference rule (message is safe to display).
+    Rejected(String),
+}
+
+enum CandidateOutcome {
+    Ready(Registry, Option<String>, Vec<u8>),
+    Stale,
+    Rejected(String),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -87,7 +93,7 @@ pub struct Snapshot {
 
 impl Snapshot {
     /// Open a registry for editing. Absence is represented by an empty document.
-    pub fn read(path: &Path) -> Result<Self, Error> {
+    pub fn read(path: &Path) -> Result<Self> {
         let parent = parent(path)?;
         let dir = directory(parent)?;
         let revision = match &dir {
@@ -96,14 +102,20 @@ impl Snapshot {
         };
         let registry = revision
             .as_ref()
-            .map(|r| parse(path, &r.bytes))
+            .map(|r| {
+                parse_bytes(&r.bytes).map_err(|reason| anyhow!("Invalid MCP registry. {reason}."))
+            })
             .transpose()?
             .unwrap_or_default();
         Ok(Self {
             path: path.to_owned(),
             directory: dir
                 .as_ref()
-                .map(|dir| dir.metadata().map(|m| identity(&m)))
+                .map(|dir| {
+                    dir.metadata()
+                        .context("cannot access MCP registry")
+                        .map(|m| identity(&m))
+                })
                 .transpose()?,
             revision,
             registry,
@@ -115,22 +127,28 @@ impl Snapshot {
         &self.registry
     }
 
-    /// Apply a validated edit. Returns the committed snapshot and any newly created key.
-    pub fn save(&self, edit: Edit<'_>) -> Result<(Self, Option<String>), Error> {
+    /// Apply a validated edit. Returns the committed snapshot, staleness, or rejection.
+    pub fn save(&self, edit: Edit<'_>) -> Result<SaveOutcome> {
         let parent = parent(&self.path)?;
         let file = filename(&self.path)?;
         // Validate before creating anything for an absent configuration.
         if self.directory.is_none() {
             if directory(parent)?.is_some() {
-                return Err(Error::Stale);
+                return Ok(SaveOutcome::Stale);
             }
-            candidate(&self.registry, edit.clone(), &self.path)?;
-            fs::create_dir_all(parent)?;
+            match candidate(&self.registry, edit.clone()) {
+                CandidateOutcome::Ready(..) => {}
+                CandidateOutcome::Stale => return Ok(SaveOutcome::Stale),
+                CandidateOutcome::Rejected(msg) => return Ok(SaveOutcome::Rejected(msg)),
+            }
+            fs::create_dir_all(parent).context("cannot access MCP registry")?;
         }
-        let dir = directory(parent)?.ok_or(Error::Stale)?;
-        let dir_id = identity(&dir.metadata()?);
+        let Some(dir) = directory(parent)? else {
+            return Ok(SaveOutcome::Stale);
+        };
+        let dir_id = identity(&dir.metadata().context("cannot access MCP registry")?);
         if self.directory.is_some_and(|old| old != dir_id) {
-            return Err(Error::Stale);
+            return Ok(SaveOutcome::Stale);
         }
 
         let lock = openat(
@@ -140,19 +158,33 @@ impl Snapshot {
             PRIVATE,
         )
         .map(File::from)
-        .map_err(io::Error::from)?;
-        if !lock.metadata()?.is_file() {
-            return Err(Error::Invalid("Expected a regular MCP registry lock file."));
+        .map_err(io::Error::from)
+        .context("cannot access MCP registry")?;
+        if !lock
+            .metadata()
+            .context("cannot access MCP registry")?
+            .is_file()
+        {
+            bail!("Expected a regular MCP registry lock file.");
         }
-        flock(&lock, FlockOperation::NonBlockingLockExclusive).map_err(io::Error::from)?;
+        flock(&lock, FlockOperation::NonBlockingLockExclusive)
+            .map_err(io::Error::from)
+            .context("cannot access MCP registry")?;
         let _lock = RegistryLock(lock);
         if read_at(&dir, file)? != self.revision {
-            return Err(Error::Stale);
+            return Ok(SaveOutcome::Stale);
         }
 
-        let (registry, created, bytes) = candidate(&self.registry, edit, &self.path)?;
+        let (registry, created, bytes) = match candidate(&self.registry, edit) {
+            CandidateOutcome::Ready(r, c, b) => (r, c, b),
+            CandidateOutcome::Stale => return Ok(SaveOutcome::Stale),
+            CandidateOutcome::Rejected(msg) => return Ok(SaveOutcome::Rejected(msg)),
+        };
         if registry == self.registry {
-            return Ok((self.clone(), created));
+            return Ok(SaveOutcome::Saved {
+                snapshot: self.clone(),
+                created,
+            });
         }
         let temp_name = format!(".mcp-{}.tmp", Uuid::new_v4());
         let mut temp = openat(
@@ -162,32 +194,40 @@ impl Snapshot {
             PRIVATE,
         )
         .map(File::from)
-        .map_err(io::Error::from)?;
-        let result = (|| {
-            temp.write_all(&bytes)?;
+        .map_err(io::Error::from)
+        .context("cannot access MCP registry")?;
+        let result: Result<SaveOutcome> = (|| {
+            temp.write_all(&bytes)
+                .context("cannot access MCP registry")?;
             if let Some(revision) = &self.revision {
-                temp.set_permissions(fs::Permissions::from_mode(revision.mode & 0o777))?;
+                temp.set_permissions(fs::Permissions::from_mode(revision.mode & 0o777))
+                    .context("cannot access MCP registry")?;
             }
-            temp.sync_all()?;
-            let metadata = temp.metadata()?;
-            let live_dir = directory(parent)?.ok_or(Error::Stale)?;
-            if identity(&live_dir.metadata()?) != dir_id || read_at(&dir, file)? != self.revision {
-                return Err(Error::Stale);
+            temp.sync_all().context("cannot access MCP registry")?;
+            let metadata = temp.metadata().context("cannot access MCP registry")?;
+            let Some(live_dir) = directory(parent)? else {
+                return Ok(SaveOutcome::Stale);
+            };
+            if identity(&live_dir.metadata().context("cannot access MCP registry")?) != dir_id
+                || read_at(&dir, file)? != self.revision
+            {
+                return Ok(SaveOutcome::Stale);
             }
             if self.revision.is_none() {
-                linkat(&dir, temp_name.as_str(), &dir, file, AtFlags::empty()).map_err(|err| {
+                if let Err(err) = linkat(&dir, temp_name.as_str(), &dir, file, AtFlags::empty()) {
                     let error = io::Error::from(err);
                     if error.kind() == io::ErrorKind::AlreadyExists {
-                        Error::Stale
-                    } else {
-                        error.into()
+                        return Ok(SaveOutcome::Stale);
                     }
-                })?;
+                    return Err(error).context("cannot access MCP registry");
+                }
             } else {
-                renameat(&dir, temp_name.as_str(), &dir, file).map_err(io::Error::from)?;
+                renameat(&dir, temp_name.as_str(), &dir, file)
+                    .map_err(io::Error::from)
+                    .context("cannot access MCP registry")?;
             }
-            Ok((
-                Self {
+            Ok(SaveOutcome::Saved {
+                snapshot: Self {
                     path: self.path.clone(),
                     directory: Some(dir_id),
                     revision: Some(Revision {
@@ -198,28 +238,28 @@ impl Snapshot {
                     registry,
                 },
                 created,
-            ))
+            })
         })();
         let _ = unlinkat(&dir, temp_name.as_str(), AtFlags::empty());
         result
     }
 }
 
-fn parent(path: &Path) -> Result<&Path, Error> {
+fn parent(path: &Path) -> Result<&Path> {
     path.parent()
-        .ok_or(Error::Invalid("MCP registry has no parent directory."))
+        .ok_or_else(|| anyhow!("MCP registry has no parent directory."))
 }
 
-fn filename(path: &Path) -> Result<&OsStr, Error> {
+fn filename(path: &Path) -> Result<&OsStr> {
     path.file_name()
-        .ok_or(Error::Invalid("MCP registry has no filename."))
+        .ok_or_else(|| anyhow!("MCP registry has no filename."))
 }
 
 fn identity(metadata: &Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
-fn directory(path: &Path) -> Result<Option<File>, Error> {
+fn directory(path: &Path) -> Result<Option<File>> {
     match open(
         path,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -230,25 +270,26 @@ fn directory(path: &Path) -> Result<Option<File>, Error> {
     {
         Ok(dir) => Ok(Some(dir)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error).context("cannot access MCP registry"),
     }
 }
 
-fn read_at(dir: &File, name: &OsStr) -> Result<Option<Revision>, Error> {
+fn read_at(dir: &File, name: &OsStr) -> Result<Option<Revision>> {
     let mut file = match openat(dir, name, FILE_FLAGS | OFlags::RDONLY, Mode::empty())
         .map(File::from)
         .map_err(io::Error::from)
     {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(error).context("cannot access MCP registry"),
     };
-    let metadata = file.metadata()?;
+    let metadata = file.metadata().context("cannot access MCP registry")?;
     if !metadata.is_file() {
-        return Err(Error::Invalid("Expected a regular MCP registry file."));
+        bail!("Expected a regular MCP registry file.");
     }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    file.read_to_end(&mut bytes)
+        .context("cannot access MCP registry")?;
     Ok(Some(Revision {
         bytes,
         identity: identity(&metadata),
@@ -256,36 +297,41 @@ fn read_at(dir: &File, name: &OsStr) -> Result<Option<Revision>, Error> {
     }))
 }
 
-fn candidate(
-    original: &Registry,
-    edit: Edit<'_>,
-    path: &Path,
-) -> Result<(Registry, Option<String>, Vec<u8>), Error> {
+fn candidate(original: &Registry, edit: Edit<'_>) -> CandidateOutcome {
     let mut registry = original.clone();
     let mut created = None;
     match edit {
         Edit::Server(id, mut server) => {
-            let id = existing_or_new(&registry.servers, id, &mut created)?;
+            let Some(id) = existing_or_new(&registry.servers, id, &mut created) else {
+                return CandidateOutcome::Stale;
+            };
             if registry
                 .servers
                 .get(&id)
                 .is_some_and(|saved| saved.connection.transport() != server.connection.transport())
             {
-                return Err(Error::Invalid("The server transport cannot be changed."));
+                return CandidateOutcome::Rejected(
+                    "The server transport cannot be changed.".into(),
+                );
             }
-            let name = unique_name(
+            let name = match unique_name(
                 server.name.as_deref().unwrap_or_default(),
                 registry
                     .servers
                     .iter()
                     .filter(|(key, _)| *key != &id)
                     .filter_map(|(_, s)| s.name.as_deref()),
-            )?;
+            ) {
+                Ok(name) => name,
+                Err(msg) => return CandidateOutcome::Rejected(msg.into()),
+            };
             server.name = Some(name);
             registry.servers.insert(id, server);
         }
         Edit::AddServer(transport) => {
-            let id = existing_or_new(&registry.servers, None, &mut created)?;
+            let Some(id) = existing_or_new(&registry.servers, None, &mut created) else {
+                return CandidateOutcome::Stale;
+            };
             let name = next_name(
                 "New server",
                 registry.servers.values().filter_map(|s| s.name.as_deref()),
@@ -311,7 +357,9 @@ fn candidate(
             );
         }
         Edit::AddPreset => {
-            let id = existing_or_new(&registry.presets, None, &mut created)?;
+            let Some(id) = existing_or_new(&registry.presets, None, &mut created) else {
+                return CandidateOutcome::Stale;
+            };
             let name = next_name(
                 "New preset",
                 registry.presets.values().filter_map(|p| p.name.as_deref()),
@@ -330,15 +378,20 @@ fn candidate(
             name,
             description,
         } => {
-            let name = unique_name(
+            let name = match unique_name(
                 &name,
                 registry
                     .presets
                     .iter()
                     .filter(|(key, _)| *key != id)
                     .filter_map(|(_, p)| p.name.as_deref()),
-            )?;
-            let preset = registry.presets.get_mut(id).ok_or(Error::Stale)?;
+            ) {
+                Ok(name) => name,
+                Err(msg) => return CandidateOutcome::Rejected(msg.into()),
+            };
+            let Some(preset) = registry.presets.get_mut(id) else {
+                return CandidateOutcome::Stale;
+            };
             preset.name = Some(name);
             preset.description = description;
         }
@@ -348,13 +401,12 @@ fn candidate(
             enabled,
         } => {
             if !registry.servers.contains_key(server) {
-                return Err(Error::Stale);
+                return CandidateOutcome::Stale;
             }
-            let members = &mut registry
-                .presets
-                .get_mut(preset)
-                .ok_or(Error::Stale)?
-                .members;
+            let Some(preset_entry) = registry.presets.get_mut(preset) else {
+                return CandidateOutcome::Stale;
+            };
+            let members = &mut preset_entry.members;
             if enabled {
                 members.insert(server.to_owned());
             } else {
@@ -369,41 +421,46 @@ fn candidate(
                 .map(|p| p.name.clone().unwrap_or_else(|| "Unnamed preset".into()))
                 .collect();
             if !references.is_empty() {
-                return Err(Error::Referenced(references));
+                return CandidateOutcome::Rejected(format!(
+                    "Remove this server from these presets first: {}",
+                    references.join(", ")
+                ));
             }
-            registry.servers.remove(id).ok_or(Error::Stale)?;
+            if registry.servers.remove(id).is_none() {
+                return CandidateOutcome::Stale;
+            }
         }
         Edit::DeletePreset(id) => {
-            registry.presets.remove(id).ok_or(Error::Stale)?;
+            if registry.presets.remove(id).is_none() {
+                return CandidateOutcome::Stale;
+            }
         }
     }
-    let bytes = toml::to_string(&registry)
-        .map_err(|_| Error::Invalid("Could not encode the MCP registry."))?
-        .into_bytes();
-    if parse(path, &bytes)? != registry {
-        return Err(Error::Invalid(
-            "Encoded MCP registry differs from the requested edit.",
-        ));
+    let Ok(bytes) = toml::to_string(&registry).map(String::into_bytes) else {
+        return CandidateOutcome::Rejected("Could not encode the MCP registry.".into());
+    };
+    match parse_bytes(&bytes) {
+        Ok(parsed) if parsed == registry => CandidateOutcome::Ready(registry, created, bytes),
+        Ok(_) => CandidateOutcome::Rejected(
+            "Encoded MCP registry differs from the requested edit.".into(),
+        ),
+        Err(reason) => CandidateOutcome::Rejected(format!("Invalid MCP registry. {reason}.")),
     }
-    Ok((registry, created, bytes))
 }
 
 fn existing_or_new<T>(
     entries: &std::collections::BTreeMap<String, T>,
     id: Option<&str>,
     created: &mut Option<String>,
-) -> Result<String, Error> {
+) -> Option<String> {
     if let Some(id) = id {
-        return entries
-            .contains_key(id)
-            .then(|| id.to_owned())
-            .ok_or(Error::Stale);
+        return entries.contains_key(id).then(|| id.to_owned());
     }
     loop {
         let id = Uuid::new_v4().to_string();
         if !entries.contains_key(&id) {
             *created = Some(id.clone());
-            return Ok(id);
+            return Some(id);
         }
     }
 }
@@ -419,13 +476,16 @@ fn next_name<'a>(base: &str, names: impl Iterator<Item = &'a str>) -> String {
     name
 }
 
-fn unique_name<'a>(name: &str, mut others: impl Iterator<Item = &'a str>) -> Result<String, Error> {
+fn unique_name<'a>(
+    name: &str,
+    mut others: impl Iterator<Item = &'a str>,
+) -> std::result::Result<String, &'static str> {
     let name = name.trim();
     if name.is_empty() {
-        return Err(Error::Invalid("Enter a name."));
+        return Err("Enter a name.");
     }
     if others.any(|other| other == name) {
-        return Err(Error::Invalid("This name is already in use."));
+        return Err("This name is already in use.");
     }
     Ok(name.to_owned())
 }
@@ -447,49 +507,61 @@ mod tests {
         }
     }
 
+    fn save_ok(snapshot: &Snapshot, edit: Edit<'_>) -> (Snapshot, Option<String>) {
+        match snapshot.save(edit).unwrap() {
+            SaveOutcome::Saved { snapshot, created } => (snapshot, created),
+            SaveOutcome::Stale => panic!("unexpected stale save"),
+            SaveOutcome::Rejected(msg) => panic!("unexpected rejected save: {msg}"),
+        }
+    }
+
     #[test]
     fn guarded_round_trip_preserves_membership_and_identity() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("agent-env/mcp.toml");
         let empty = Snapshot::read(&path).unwrap();
-        let (one, server) = empty.save(Edit::Server(None, stdio("Server"))).unwrap();
+        let (one, server) = save_ok(&empty, Edit::Server(None, stdio("Server")));
         let server = server.unwrap();
         assert!(Uuid::parse_str(&server).unwrap().get_version_num() == 4);
         assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
-        assert!(matches!(empty.save(Edit::AddPreset), Err(Error::Stale)));
-        let (two, preset) = one.save(Edit::AddPreset).unwrap();
+        assert!(matches!(
+            empty.save(Edit::AddPreset).unwrap(),
+            SaveOutcome::Stale
+        ));
+        let (two, preset) = save_ok(&one, Edit::AddPreset);
         let preset = preset.unwrap();
-        let (three, second) = two.save(Edit::AddPreset).unwrap();
+        let (three, second) = save_ok(&two, Edit::AddPreset);
         assert_eq!(
             three.registry.presets[&second.unwrap()].name.as_deref(),
             Some("New preset 2")
         );
-        let (four, _) = three
-            .save(Edit::Member {
+        let (four, _) = save_ok(
+            &three,
+            Edit::Member {
                 preset: &preset,
                 server: &server,
                 enabled: true,
-            })
-            .unwrap();
+            },
+        );
         assert!(matches!(
-            four.save(Edit::DeleteServer(&server)),
-            Err(Error::Referenced(_))
+            four.save(Edit::DeleteServer(&server)).unwrap(),
+            SaveOutcome::Rejected(msg) if msg.contains("Remove this server from these presets first")
         ));
-        let (five, _) = four
-            .save(Edit::PresetDetails {
+        let (five, _) = save_ok(
+            &four,
+            Edit::PresetDetails {
                 id: &preset,
                 name: "Work".into(),
                 description: None,
-            })
-            .unwrap();
+            },
+        );
         assert!(five.registry.presets[&preset].members.contains(&server));
         assert!(matches!(
-            five.save(Edit::Server(None, stdio("Server"))),
-            Err(Error::Invalid(_))
+            five.save(Edit::Server(None, stdio("Server"))).unwrap(),
+            SaveOutcome::Rejected(_)
         ));
         let before = fs::metadata(&path).unwrap().ino();
-        five.save(Edit::Server(Some(&server), stdio("Server")))
-            .unwrap();
+        save_ok(&five, Edit::Server(Some(&server), stdio("Server")));
         assert_eq!(fs::metadata(&path).unwrap().ino(), before);
         assert_eq!(load(&path).unwrap().unwrap(), five.registry);
         assert_eq!(five.registry.servers[&server], stdio("Server"));
@@ -499,15 +571,17 @@ mod tests {
     fn an_existing_server_keeps_its_transport() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("mcp.toml");
-        let (registry, id) = Snapshot::read(&path)
-            .unwrap()
-            .save(Edit::AddServer(Transport::Http))
-            .unwrap();
+        let (registry, id) = save_ok(
+            &Snapshot::read(&path).unwrap(),
+            Edit::AddServer(Transport::Http),
+        );
         let id = id.unwrap();
         let before = fs::read(&path).unwrap();
         assert!(matches!(
-            registry.save(Edit::Server(Some(&id), stdio("Server"))),
-            Err(Error::Invalid(_))
+            registry
+                .save(Edit::Server(Some(&id), stdio("Server")))
+                .unwrap(),
+            SaveOutcome::Rejected(_)
         ));
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(
@@ -534,7 +608,7 @@ mod tests {
                 header_env: [("X-Client".into(), "CLIENT".into())].into(),
             },
         };
-        let (committed, id) = snapshot.save(Edit::Server(None, server.clone())).unwrap();
+        let (committed, id) = save_ok(&snapshot, Edit::Server(None, server.clone()));
         let id = id.unwrap();
         let installed = config.join("agent-env/mcp.toml");
         assert_eq!(load(&installed).unwrap().unwrap().servers[&id], server);
@@ -548,8 +622,11 @@ mod tests {
             ..server
         };
         let before = fs::read(&installed).unwrap();
-        let error = committed.save(Edit::Server(Some(&id), bad)).err().unwrap();
-        assert!(!error.to_string().contains("hidden"));
+        let SaveOutcome::Rejected(message) = committed.save(Edit::Server(Some(&id), bad)).unwrap()
+        else {
+            panic!("expected rejected invalid server");
+        };
+        assert!(!message.contains("hidden"));
         assert_eq!(fs::read(&installed).unwrap(), before);
     }
 
@@ -562,7 +639,10 @@ mod tests {
         let other = temp.path().join("replacement");
         fs::write(&other, "version = 1").unwrap();
         fs::rename(&other, &path).unwrap();
-        assert!(matches!(first.save(Edit::AddPreset), Err(Error::Stale)));
+        assert!(matches!(
+            first.save(Edit::AddPreset).unwrap(),
+            SaveOutcome::Stale
+        ));
         fs::rename(&path, &other).unwrap();
         std::os::unix::fs::symlink(&other, &path).unwrap();
         assert!(Snapshot::read(&path).is_err());

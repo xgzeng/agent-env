@@ -748,7 +748,10 @@ env = { CHILD_TOKEN = "SOURCE_TOKEN" }
     );
 
     fs::write(&registry, initial.replace("CHILD_TOKEN", "SOURCE_TOKEN")).unwrap();
-    let lock = ProjectLock::try_acquire(&project, &[]).unwrap();
+    let lock = match ProjectLock::try_acquire(&project, &[]).unwrap() {
+        agent_env::fs_ops::LockOutcome::Acquired(lock) => lock,
+        agent_env::fs_ops::LockOutcome::Blocked(b) => panic!("unexpected lock blocker: {b}"),
+    };
     for args in [&["sync"][..], &["sync", "--mcp"][..]] {
         let blocked = run(args);
         assert!(!blocked.status.success());
@@ -1010,7 +1013,15 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
         .or_default()
         .insert("example".into(), owned);
     state
-        .save(&ProjectLock::try_acquire(&project, &[]).unwrap(), &[])
+        .save(
+            &match ProjectLock::try_acquire(&project, &[]).unwrap() {
+                agent_env::fs_ops::LockOutcome::Acquired(lock) => lock,
+                agent_env::fs_ops::LockOutcome::Blocked(b) => {
+                    panic!("unexpected lock blocker: {b}")
+                }
+            },
+            &[],
+        )
         .unwrap();
     let mut manifest = Manifest::default();
     manifest.mcps.enable("example");

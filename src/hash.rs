@@ -6,10 +6,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
+use anyhow::{Context, Result, anyhow};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
-
-use crate::error::AppError;
 
 /// Parsed `SKILL.md` metadata and markdown body for TUI preview.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -33,19 +32,15 @@ enum EntryKind {
 /// - Sorts relative `/`-separated UTF-8 paths in strict byte-lexicographic order.
 /// - Hashes framed records (`F\0` for regular files with exec bit + BE length + bytes,
 ///   `L\0` for symlinks with target bytes, `D\0` for empty subdirectories).
-pub fn hash_skill_dir(dir: &Path) -> Result<String, AppError> {
+pub fn hash_skill_dir(dir: &Path) -> Result<String> {
     let mut file_or_link_entries: Vec<(String, EntryKind)> = Vec::new();
     let mut dirs: Vec<String> = Vec::new();
     let mut non_empty_dirs: HashSet<String> = HashSet::new();
 
     let mut iter = WalkDir::new(dir).follow_links(false).into_iter();
     while let Some(entry_res) = iter.next() {
-        let entry = entry_res.map_err(|e| {
-            let io_err = e
-                .into_io_error()
-                .unwrap_or_else(|| std::io::Error::other("walkdir failure"));
-            AppError::io(format!("walking skill directory '{}'", dir.display()), io_err)
-        })?;
+        let entry =
+            entry_res.with_context(|| format!("walking skill directory '{}'", dir.display()))?;
 
         if entry.depth() == 0 {
             continue;
@@ -62,7 +57,7 @@ pub fn hash_skill_dir(dir: &Path) -> Result<String, AppError> {
         let rel = entry
             .path()
             .strip_prefix(dir)
-            .map_err(|e| AppError::io("stripping dir prefix", std::io::Error::other(e)))?;
+            .context("stripping dir prefix")?;
         let rel_posix = to_posix_utf8(rel, entry.path())?;
 
         mark_ancestors_non_empty(&rel_posix, &mut non_empty_dirs);
@@ -71,9 +66,8 @@ pub fn hash_skill_dir(dir: &Path) -> Result<String, AppError> {
         if ftype.is_dir() {
             dirs.push(rel_posix);
         } else if ftype.is_symlink() {
-            let link_target = fs::read_link(entry.path()).map_err(|e| {
-                AppError::io(format!("reading symlink '{}'", entry.path().display()), e)
-            })?;
+            let link_target = fs::read_link(entry.path())
+                .with_context(|| format!("reading symlink '{}'", entry.path().display()))?;
             file_or_link_entries.push((
                 rel_posix,
                 EntryKind::Symlink {
@@ -81,9 +75,8 @@ pub fn hash_skill_dir(dir: &Path) -> Result<String, AppError> {
                 },
             ));
         } else if ftype.is_file() {
-            let meta = fs::symlink_metadata(entry.path()).map_err(|e| {
-                AppError::io(format!("reading metadata '{}'", entry.path().display()), e)
-            })?;
+            let meta = fs::symlink_metadata(entry.path())
+                .with_context(|| format!("reading metadata '{}'", entry.path().display()))?;
             let exec = meta.permissions().mode() & 0o111 != 0;
             file_or_link_entries.push((
                 rel_posix,
@@ -107,9 +100,8 @@ pub fn hash_skill_dir(dir: &Path) -> Result<String, AppError> {
     for (rel_path, kind) in file_or_link_entries {
         match kind {
             EntryKind::File { exec, abs_path } => {
-                let bytes = fs::read(&abs_path).map_err(|e| {
-                    AppError::io(format!("reading file '{}'", abs_path.display()), e)
-                })?;
+                let bytes = fs::read(&abs_path)
+                    .with_context(|| format!("reading file '{}'", abs_path.display()))?;
                 hasher.update(b"F\0");
                 hasher.update(rel_path.as_bytes());
                 hasher.update(b"\0");
@@ -136,7 +128,7 @@ pub fn hash_skill_dir(dir: &Path) -> Result<String, AppError> {
 }
 
 /// Independently walks `dir` (`follow_links(false)`) looking for any `.git` directory or file.
-pub fn find_embedded_git(dir: &Path) -> Result<Option<PathBuf>, AppError> {
+pub fn find_embedded_git(dir: &Path) -> Result<Option<PathBuf>> {
     if fs::symlink_metadata(dir).is_err() {
         return Ok(None);
     }
@@ -147,15 +139,8 @@ pub fn find_embedded_git(dir: &Path) -> Result<Option<PathBuf>, AppError> {
         .sort_by_file_name()
         .into_iter();
     for entry_res in iter {
-        let entry = entry_res.map_err(|e| {
-            let io_err = e
-                .into_io_error()
-                .unwrap_or_else(|| std::io::Error::other("walkdir failure"));
-            AppError::io(
-                format!("scanning '{}' for embedded .git", dir.display()),
-                io_err,
-            )
-        })?;
+        let entry =
+            entry_res.with_context(|| format!("scanning '{}' for embedded .git", dir.display()))?;
         if entry.depth() > 0 && entry.file_name() == ".git" {
             found.push(entry.into_path());
             return Ok(found.into_iter().next());
@@ -245,16 +230,13 @@ fn mark_ancestors_non_empty(rel_posix: &str, non_empty_dirs: &mut HashSet<String
     }
 }
 
-fn to_posix_utf8(rel: &Path, full: &Path) -> Result<String, AppError> {
+fn to_posix_utf8(rel: &Path, full: &Path) -> Result<String> {
     let mut parts = Vec::new();
     for comp in rel.components() {
         if let Component::Normal(seg) = comp {
-            let s = seg.to_str().ok_or_else(|| {
-                AppError::io(
-                    format!("non-UTF-8 path in skill directory '{}'", full.display()),
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid UTF-8 path"),
-                )
-            })?;
+            let s = seg
+                .to_str()
+                .ok_or_else(|| anyhow!("non-UTF-8 path in skill directory '{}'", full.display()))?;
             parts.push(s);
         }
     }

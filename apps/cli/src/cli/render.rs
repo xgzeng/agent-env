@@ -1,11 +1,11 @@
 //! Human-readable CLI output and error rendering.
 
+use agent_env::blocker::{ConfirmableBlocker, HardBlocker};
 use agent_env::config::Manifest;
 use agent_env::engine::{
     CommitOutcome, GitignorePlan, PlannedMutation, ProjectState, SkillOpKind, SkillProvenance,
     SkillStatus,
 };
-use agent_env::error::{ConfirmableBlocker, HardBlocker};
 use agent_env::git::GitAwareness;
 use agent_env::skills_manager::Catalog;
 

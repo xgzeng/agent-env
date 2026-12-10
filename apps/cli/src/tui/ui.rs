@@ -14,11 +14,11 @@ use ratatui::widgets::{
     TableState, Wrap,
 };
 
-use agent_env::engine::{EvaluatedSkill, RepairReason, SkillProvenance, SkillStatus};
-use agent_env::git::GitAwareness;
 use crate::tui::app::{
     AfterSave, AppState, ListItem, MainTab, ModalState, PendingSkillChange, StatusFilter, ViewMode,
 };
+use agent_env::engine::{EvaluatedSkill, RepairReason, SkillProvenance, SkillStatus};
+use agent_env::git::GitAwareness;
 
 /// Draws the complete TUI frame onto `frame`.
 pub fn draw(frame: &mut Frame<'_>, app: &AppState) {
@@ -1300,7 +1300,11 @@ fn mcp_server_table_status(row: &agent_env::library::Row, defined: bool) -> (&'s
     }
 }
 
-fn mcp_server_preview_status(app: &AppState, id: &str, row: &agent_env::library::Row) -> &'static str {
+fn mcp_server_preview_status(
+    app: &AppState,
+    id: &str,
+    row: &agent_env::library::Row,
+) -> &'static str {
     let defined = app.mcp_registry.servers.contains_key(id);
     let (short, _) = mcp_server_table_status(row, defined);
     match short {
@@ -1860,7 +1864,7 @@ fn render_confirm_modal(
     frame: &mut Frame<'_>,
     app: &AppState,
     plan: &agent_env::engine::PlannedMutation,
-    blockers: &[agent_env::error::ConfirmableBlocker],
+    blockers: &[agent_env::blocker::ConfirmableBlocker],
     revised: bool,
     after_save: AfterSave,
     scroll: u16,
@@ -1930,7 +1934,7 @@ fn render_hard_error_modal(
     frame: &mut Frame<'_>,
     app: &AppState,
     title: &str,
-    blockers: &[agent_env::error::HardBlocker],
+    blockers: &[agent_env::blocker::HardBlocker],
 ) {
     let area = centered_rect(76, 55, frame.area());
     frame.render_widget(Clear, area);

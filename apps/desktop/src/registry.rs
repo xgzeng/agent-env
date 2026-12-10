@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use agent_env::mcp::commands;
 use agent_env::mcp::probe;
 use agent_env::mcp::registry::{
-    Connection, Registry, RegistryError, Server, Transport,
-    editor::{Edit, Error, Snapshot},
+    Connection, Registry, Server, Transport,
+    editor::{Edit, SaveOutcome, Snapshot},
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -205,21 +205,9 @@ impl ServerForm {
     }
 }
 
-fn editor_error(error: Error) -> String {
-    match error {
-        Error::Registry(RegistryError::Malformed { reason, .. }) => {
-            format!("Invalid MCP registry. {reason}.")
-        }
-        Error::Registry(RegistryError::Unreadable { source, .. }) => {
-            format!("Unable to read the MCP registry. {source}.")
-        }
-        other => other.to_string(),
-    }
-}
-
 impl Default for Editor {
     fn default() -> Self {
-        Self::with_path(commands::registry_path().map_err(|e| e.to_string()))
+        Self::with_path(commands::registry_path().map_err(|e| format!("{e:#}")))
     }
 }
 
@@ -251,7 +239,7 @@ impl Editor {
             .path
             .as_ref()
             .map_err(Clone::clone)
-            .and_then(|path| Snapshot::read(path).map_err(editor_error))
+            .and_then(|path| Snapshot::read(path).map_err(|error| format!("{error:#}")))
         {
             Ok(snapshot) => {
                 let removed = match &self.page {
@@ -330,14 +318,16 @@ impl Editor {
             return Err("MCP registry is unavailable.".into());
         };
         match snapshot.save(edit) {
-            Ok((snapshot, created)) => {
+            Ok(SaveOutcome::Saved { snapshot, created }) => {
                 self.snapshot = Some(snapshot);
                 Ok(created)
             }
-            Err(error) => {
-                self.stale = matches!(error, Error::Stale);
-                Err(editor_error(error))
+            Ok(SaveOutcome::Stale) => {
+                self.stale = true;
+                Err("MCP registry changed on disk. Reload and review your changes.".into())
             }
+            Ok(SaveOutcome::Rejected(message)) => Err(message),
+            Err(error) => Err(format!("{error:#}")),
         }
     }
 

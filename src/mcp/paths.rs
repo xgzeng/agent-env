@@ -4,12 +4,12 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result, anyhow, bail};
 use rustix::fd::OwnedFd;
 use rustix::fs::{Mode, OFlags, open, openat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
-use crate::error::AppError;
 use crate::fs_ops::{canonicalize_project_root, check_containment, validate_relative_path};
 
 /// Project-native MCP configuration destination.
@@ -62,12 +62,8 @@ impl Target {
 /// # Errors
 ///
 /// Rejects protected paths, symlinks below the project root, and unexpected file types.
-pub fn checked_file_path(
-    root: &Path,
-    relative: &Path,
-    protected: &[PathBuf],
-) -> Result<PathBuf, AppError> {
-    validate_relative_path(relative)?;
+pub fn checked_file_path(root: &Path, relative: &Path, protected: &[PathBuf]) -> Result<PathBuf> {
+    validate_relative_path(relative).map_err(|b| anyhow!("{b}"))?;
     let root = canonicalize_project_root(root)?;
     let path = root.join(relative);
     let mut component_path = root.clone();
@@ -77,21 +73,18 @@ pub fn checked_file_path(
             Ok(metadata) if component_path == path && metadata.is_file() => continue,
             Ok(metadata) if component_path != path && metadata.is_dir() => continue,
             Ok(_) => {
-                return Err(AppError::UnsafeMcpPath {
-                    path: component_path,
-                    reason: "expected a real directory or a regular destination file",
-                });
+                bail!(
+                    "unsafe MCP path '{}': expected a real directory or a regular destination file",
+                    component_path.display()
+                );
             }
             Err(err) if err.kind() == ErrorKind::NotFound => break,
             Err(err) => {
-                return Err(AppError::io(
-                    format!("inspecting '{}'", path.display()),
-                    err,
-                ));
+                return Err(err).with_context(|| format!("inspecting '{}'", path.display()));
             }
         }
     }
-    check_containment(&path, &root, protected)?;
+    check_containment(&path, &root, protected).map_err(|b| anyhow!("{b}"))?;
     Ok(path)
 }
 
@@ -100,10 +93,12 @@ pub(crate) fn read_project_file(
     root: &Path,
     relative: &Path,
     protected: &[PathBuf],
-) -> Result<Option<Vec<u8>>, AppError> {
+) -> Result<Option<Vec<u8>>> {
     let path = checked_file_path(root, relative, protected)?;
-    let error =
-        |err: Errno| AppError::io(format!("opening MCP file '{}'", path.display()), err.into());
+    let error = |err: Errno| {
+        anyhow::Error::new(std::io::Error::from(err))
+            .context(format!("opening MCP file '{}'", path.display()))
+    };
     let mut dir = open(
         canonicalize_project_root(root)?,
         directory_flags(),
@@ -123,14 +118,15 @@ pub(crate) fn read_project_file(
                 Err(Errno::NOENT) => return Ok(None),
                 Err(err) => return Err(error(err)),
             };
-            let io_error =
-                |err| AppError::io(format!("reading MCP file '{}'", path.display()), err);
+            let io_error = |err: std::io::Error| {
+                anyhow::Error::new(err).context(format!("reading MCP file '{}'", path.display()))
+            };
             let mut file = File::from(fd);
             if !file.metadata().map_err(io_error)?.is_file() {
-                return Err(AppError::UnsafeMcpPath {
-                    path,
-                    reason: "expected a regular destination file",
-                });
+                bail!(
+                    "unsafe MCP path '{}': expected a regular destination file",
+                    path.display()
+                );
             }
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes).map_err(io_error)?;
@@ -147,10 +143,7 @@ pub(crate) fn read_project_file(
             Err(err) => return Err(error(err)),
         };
     }
-    Err(AppError::UnsafeMcpPath {
-        path,
-        reason: "expected a file path",
-    })
+    bail!("unsafe MCP path '{}': expected a file path", path.display())
 }
 
 fn directory_flags() -> OFlags {
@@ -158,24 +151,17 @@ fn directory_flags() -> OFlags {
 }
 
 /// Opens a verified file's parent with no symlink traversal at any level.
-pub(crate) fn open_parent(
-    root: &Path,
-    relative: &Path,
-    protected: &[PathBuf],
-) -> Result<OwnedFd, AppError> {
+pub(crate) fn open_parent(root: &Path, relative: &Path, protected: &[PathBuf]) -> Result<OwnedFd> {
     let path = checked_file_path(root, relative, protected)?;
     let error = |err: Errno| {
-        AppError::io(
-            format!("opening parent directory for '{}'", path.display()),
-            err.into(),
-        )
+        anyhow::Error::new(std::io::Error::from(err))
+            .context(format!("opening parent directory for '{}'", path.display()))
     };
     let root = canonicalize_project_root(root)?;
     let mut dir = open(root, directory_flags(), Mode::empty()).map_err(error)?;
-    let parent = relative.parent().ok_or_else(|| AppError::UnsafeMcpPath {
-        path: path.clone(),
-        reason: "expected a file path",
-    })?;
+    let parent = relative
+        .parent()
+        .ok_or_else(|| anyhow!("unsafe MCP path '{}': expected a file path", path.display()))?;
     for component in parent.components() {
         dir = openat(
             &dir,
@@ -188,6 +174,37 @@ pub(crate) fn open_parent(
     Ok(dir)
 }
 
+/// Opens a verified file's parent if every ancestor directory currently exists.
+pub(crate) fn open_parent_if_exists(
+    root: &Path,
+    relative: &Path,
+    protected: &[PathBuf],
+) -> Result<Option<OwnedFd>> {
+    let path = checked_file_path(root, relative, protected)?;
+    let error = |err: Errno| {
+        anyhow::Error::new(std::io::Error::from(err))
+            .context(format!("opening parent directory for '{}'", path.display()))
+    };
+    let root = canonicalize_project_root(root)?;
+    let mut dir = open(root, directory_flags(), Mode::empty()).map_err(error)?;
+    let parent = relative
+        .parent()
+        .ok_or_else(|| anyhow!("unsafe MCP path '{}': expected a file path", path.display()))?;
+    for component in parent.components() {
+        dir = match openat(
+            &dir,
+            component.as_os_str(),
+            directory_flags(),
+            Mode::empty(),
+        ) {
+            Ok(dir) => dir,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(err) => return Err(error(err)),
+        };
+    }
+    Ok(Some(dir))
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -197,7 +214,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::checked_file_path;
-    use crate::error::AppError;
 
     #[test]
     fn checks_missing_files_and_rejects_symlinks_and_wrong_types() {
@@ -210,24 +226,33 @@ mod tests {
 
         fs::create_dir(root.path().join("actual")).unwrap();
         symlink("actual", root.path().join(".codex")).unwrap();
-        assert!(matches!(
-            checked_file_path(root.path(), relative, &[]),
-            Err(AppError::UnsafeMcpPath { .. })
-        ));
+        assert!(
+            format!(
+                "{:#}",
+                checked_file_path(root.path(), relative, &[]).unwrap_err()
+            )
+            .contains("unsafe MCP path")
+        );
 
         fs::remove_file(root.path().join(".codex")).unwrap();
         fs::create_dir(root.path().join(".codex")).unwrap();
         symlink("missing", root.path().join(relative)).unwrap();
-        assert!(matches!(
-            checked_file_path(root.path(), relative, &[]),
-            Err(AppError::UnsafeMcpPath { .. })
-        ));
+        assert!(
+            format!(
+                "{:#}",
+                checked_file_path(root.path(), relative, &[]).unwrap_err()
+            )
+            .contains("unsafe MCP path")
+        );
 
         fs::remove_file(root.path().join(relative)).unwrap();
         fs::create_dir(root.path().join(relative)).unwrap();
-        assert!(matches!(
-            checked_file_path(root.path(), relative, &[]),
-            Err(AppError::UnsafeMcpPath { .. })
-        ));
+        assert!(
+            format!(
+                "{:#}",
+                checked_file_path(root.path(), relative, &[]).unwrap_err()
+            )
+            .contains("unsafe MCP path")
+        );
     }
 }

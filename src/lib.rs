@@ -1,8 +1,8 @@
 //! Reusable library surface for `agent-env`.
 
+pub mod blocker;
 pub mod config;
 pub mod engine;
-pub mod error;
 pub mod fs_ops;
 pub mod git;
 pub mod hash;

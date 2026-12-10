@@ -3,9 +3,10 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Result, anyhow, bail};
+
 use crate::config::{self, Manifest};
-use crate::error::{AppError, HardBlocker};
-use crate::fs_ops::ProjectLock;
+use crate::fs_ops::{LockOutcome, ProjectLock};
 use crate::skills_manager::Catalog;
 
 use super::exec::{Approval, Outcome, apply_locked, sync_directory};
@@ -32,15 +33,20 @@ pub enum SelectionChange {
 /// # Errors
 ///
 /// Reports a missing home directory environment variable.
-pub fn registry_path() -> Result<PathBuf, AppError> {
+pub fn registry_path() -> Result<PathBuf> {
     let home = env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
-        .ok_or_else(|| AppError::McpApply {
-            reason: "HOME is required to locate the MCP registry".into(),
-        })?;
+        .ok_or_else(|| anyhow!("MCP apply stopped: HOME is required to locate the MCP registry"))?;
     let xdg = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     Ok(registry::registry_path(&home, xdg.as_deref()))
+}
+
+fn acquire_lock(root: &Path, protected: &[PathBuf]) -> Result<ProjectLock> {
+    match ProjectLock::try_acquire(root, protected)? {
+        LockOutcome::Acquired(lock) => Ok(lock),
+        LockOutcome::Blocked(blocker) => bail!("{blocker}"),
+    }
 }
 
 /// Computes protected user and catalog paths for an MCP operation.
@@ -62,8 +68,8 @@ pub fn stage_selections(
     registry_path: &Path,
     changes: &[SelectionChange],
     protected: &[PathBuf],
-) -> Result<bool, AppError> {
-    let _lock = ProjectLock::try_acquire(root, protected)?;
+) -> Result<bool> {
+    let _lock = acquire_lock(root, protected)?;
     let original = Manifest::load(root)?;
     let mut updated = original.clone();
     change_selections(&mut updated, changes, registry_path)?;
@@ -87,7 +93,7 @@ pub fn change_selection(
     manifest: &mut Manifest,
     change: &SelectionChange,
     registry_path: &Path,
-) -> Result<(), AppError> {
+) -> Result<()> {
     change_selections(manifest, std::slice::from_ref(change), registry_path)
 }
 
@@ -95,7 +101,7 @@ fn change_selections(
     manifest: &mut Manifest,
     changes: &[SelectionChange],
     registry_path: &Path,
-) -> Result<(), AppError> {
+) -> Result<()> {
     let requires_registry = changes.iter().any(|change| {
         matches!(
             change,
@@ -119,7 +125,7 @@ pub(crate) fn change_selections_from_registry(
     changes: &[SelectionChange],
     registry: Option<&registry::Registry>,
     registry_path: &Path,
-) -> Result<(), AppError> {
+) -> Result<()> {
     let mut resolved = Vec::with_capacity(changes.len());
     for change in changes {
         let key = match change {
@@ -129,31 +135,26 @@ pub(crate) fn change_selections_from_registry(
             | SelectionChange::DisablePreset(id) => id,
         };
         if !valid_selection_key(key) {
-            return Err(AppError::McpApply {
-                reason: "invalid MCP selection name".into(),
-            });
+            bail!("MCP apply stopped: invalid MCP selection name");
         }
         let manifest_key = match (change, registry) {
             (SelectionChange::EnableServer(key), Some(registry)) => {
                 let Some(id) = registry.resolve_server_id(key) else {
-                    return Err(AppError::McpApply {
-                        reason: format!("unknown MCP selection '{key}'"),
-                    });
+                    bail!("MCP apply stopped: unknown MCP selection '{key}'");
                 };
                 registry.server_key(id).to_owned()
             }
             (SelectionChange::EnablePreset(key), Some(registry)) => {
                 let Some(id) = registry.resolve_preset_id(key) else {
-                    return Err(AppError::McpApply {
-                        reason: format!("unknown MCP selection '{key}'"),
-                    });
+                    bail!("MCP apply stopped: unknown MCP selection '{key}'");
                 };
                 registry.preset_key(id).to_owned()
             }
             (SelectionChange::EnableServer(_) | SelectionChange::EnablePreset(_), None) => {
-                return Err(AppError::McpApply {
-                    reason: format!("MCP registry is missing at '{}'", registry_path.display()),
-                });
+                bail!(
+                    "MCP apply stopped: MCP registry is missing at '{}'",
+                    registry_path.display()
+                );
             }
             (SelectionChange::DisableServer(key), Some(registry)) => registry
                 .resolve_server_id(key)
@@ -218,7 +219,7 @@ pub fn sync(
     catalog: &Catalog,
     protected: &[PathBuf],
     approval: Approval,
-) -> Result<Outcome, AppError> {
+) -> Result<Outcome> {
     let snapshot = config::snapshot_hash(&Manifest::path_in(root))?;
     let manifest = Manifest::load(root)?;
     let initial = plan(root, registry_path, &manifest, catalog, protected);
@@ -234,12 +235,12 @@ pub fn sync(
     if manage_ignores {
         crate::git::mcp_ignore_entries(root, protected)?;
     }
-    let lock = ProjectLock::try_acquire(root, protected)?;
+    let lock = acquire_lock(root, protected)?;
     if config::snapshot_hash(&Manifest::path_in(root))? != snapshot {
-        return Err(HardBlocker::StaleSnapshot {
-            changed_file: config::MANIFEST_FILE_NAME.into(),
-        }
-        .into());
+        bail!(
+            "project state changed on disk since planning ('{}'); re-run to refresh",
+            config::MANIFEST_FILE_NAME
+        );
     }
     let refreshed = plan(
         root,
@@ -250,9 +251,7 @@ pub fn sync(
     );
     validate(&refreshed, approval)?;
     if refreshed.files != initial.files || refreshed.state_snapshot != initial.state_snapshot {
-        return Err(AppError::McpApply {
-            reason: "the MCP plan changed; preview and re-run the command".into(),
-        });
+        bail!("MCP apply stopped: the MCP plan changed; preview and re-run the command");
     }
     sync_directory(root)?;
     if manage_ignores {
@@ -267,11 +266,9 @@ pub fn sync(
 /// # Errors
 ///
 /// Returns hard blockers before checking edit-loss approval requirements.
-pub fn validate(plan: &Plan, approval: Approval) -> Result<(), AppError> {
+pub fn validate(plan: &Plan, approval: Approval) -> Result<()> {
     if !plan.blockers.is_empty() {
-        return Err(AppError::McpApply {
-            reason: plan.blockers.join("\n"),
-        });
+        bail!("MCP apply stopped: {}", plan.blockers.join("\n"));
     }
     let confirmations = plan.confirmable_blockers();
     if approval == Approval::None && !confirmations.is_empty() {
@@ -280,9 +277,7 @@ pub fn validate(plan: &Plan, approval: Approval) -> Result<(), AppError> {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n");
-        return Err(AppError::McpApply {
-            reason: format!("{detail}\nRe-run with --force to approve these exact actions."),
-        });
+        bail!("MCP apply stopped: {detail}\nRe-run with --force to approve these exact actions.");
     }
     Ok(())
 }
@@ -307,11 +302,9 @@ pub fn review_relinquishment(
     protected: &[PathBuf],
     target: Target,
     id: &str,
-) -> Result<Relinquishment, AppError> {
+) -> Result<Relinquishment> {
     if !valid_id(id) {
-        return Err(AppError::McpApply {
-            reason: "invalid MCP server ID".into(),
-        });
+        bail!("MCP apply stopped: invalid MCP server ID");
     }
     super::capabilities::Capabilities::for_target(target).require_recovery(target)?;
     let root = crate::fs_ops::canonicalize_project_root(root)?;
@@ -322,9 +315,7 @@ pub fn review_relinquishment(
         .get(&target)
         .and_then(|pending| pending.entries.get(id));
     if !entry.is_some_and(|entry| entry.classify(live) == Recovery::Conflict) {
-        return Err(AppError::McpApply {
-            reason: "no conflicting MCP recovery record for that agent and server".into(),
-        });
+        bail!("MCP apply stopped: no conflicting MCP recovery record for that agent and server");
     }
     Ok(Relinquishment {
         root,
@@ -344,7 +335,7 @@ pub fn apply_relinquishment(
     review: Relinquishment,
     protected: &[PathBuf],
     approval: Approval,
-) -> Result<(), AppError> {
+) -> Result<()> {
     let Relinquishment {
         root,
         target,
@@ -353,21 +344,17 @@ pub fn apply_relinquishment(
         state_snapshot,
     } = review;
     if approval != Approval::Confirmed {
-        return Err(AppError::McpApply {
-            reason: format!(
-                "Review relinquishing '{id}' for {} at '{}'. Run with --force to confirm.",
-                target.agent_key(),
-                target.relative_path()
-            ),
-        });
+        bail!(
+            "MCP apply stopped: Review relinquishing '{id}' for {} at '{}'. Run with --force to confirm.",
+            target.agent_key(),
+            target.relative_path()
+        );
     }
-    let lock = ProjectLock::try_acquire(&root, protected)?;
+    let lock = acquire_lock(&root, protected)?;
     super::capabilities::Capabilities::for_target(target).require_recovery(target)?;
     let (mut state, actual_snapshot) = State::read_snapshot(&root, protected)?;
     if actual_snapshot != state_snapshot || live_entry(&root, protected, target, &id)? != live {
-        return Err(AppError::McpApply {
-            reason: "MCP ownership or entry changed; review and re-run".into(),
-        });
+        bail!("MCP apply stopped: MCP ownership or entry changed; review and re-run");
     }
     if let Some(pending) = state.pending.get_mut(&target) {
         pending.entries.remove(&id);
@@ -395,17 +382,12 @@ pub fn relinquish(
     target: Target,
     id: &str,
     approval: Approval,
-) -> Result<(), AppError> {
+) -> Result<()> {
     let review = review_relinquishment(root, protected, target, id)?;
     apply_relinquishment(review, protected, approval)
 }
 
-fn live_entry(
-    root: &Path,
-    protected: &[PathBuf],
-    target: Target,
-    id: &str,
-) -> Result<EntryState, AppError> {
+fn live_entry(root: &Path, protected: &[PathBuf], target: Target, id: &str) -> Result<EntryState> {
     let source = read_native(root, target, protected)?;
     let native = super::adapters::NativeConfig::parse(target, source.as_deref())?;
     native

@@ -6,17 +6,17 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use crate::error::{AppError, HardBlocker};
+use anyhow::{Result, anyhow, bail};
+use rustix::fd::OwnedFd;
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, renameat, statat, unlinkat};
+
 use crate::fs_ops::{ProjectLock, canonicalize_project_root, generate_nonce_hex16};
 
 use super::capabilities::Capabilities;
 use super::journal::{
     FileIdentity, Fingerprint, Ownership, PendingFile, STAGING_PREFIX, STATE_PATH, Staging, State,
 };
-use rustix::fd::OwnedFd;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, renameat, statat, unlinkat};
-
-use super::paths::{checked_file_path, open_parent};
+use super::paths::{checked_file_path, open_parent, open_parent_if_exists};
 use super::plan::{Action, ActionKind, FilePlan, Plan, read_native};
 
 /// Outcome of applying the MCP portion of a preflighted project plan.
@@ -31,7 +31,7 @@ pub struct Outcome {
     /// Earlier staging records whose identity could not be verified for removal.
     pub abandoned: Vec<PathBuf>,
     /// Error that stopped the remaining actions, if any.
-    pub failure: Option<AppError>,
+    pub failure: Option<anyhow::Error>,
 }
 
 /// Approval of the current plan obtained from the CLI or TUI.
@@ -79,7 +79,7 @@ pub fn apply_locked_with_hook(
     plan: &Plan,
     approval: Approval,
     lock: &ProjectLock,
-    mut hook: impl FnMut(FaultPoint, super::paths::Target) -> Result<(), AppError>,
+    mut hook: impl FnMut(FaultPoint, super::paths::Target) -> Result<()>,
 ) -> Outcome {
     let mut output = Outcome {
         warnings: plan.warnings.clone(),
@@ -116,19 +116,17 @@ fn apply_files(
     approval: Approval,
     lock: &ProjectLock,
     output: &mut Outcome,
-    hook: &mut impl FnMut(FaultPoint, super::paths::Target) -> Result<(), AppError>,
-) -> Result<(), AppError> {
+    hook: &mut impl FnMut(FaultPoint, super::paths::Target) -> Result<()>,
+) -> Result<()> {
     let canonical_root = canonicalize_project_root(root)?;
     if lock.path() != canonical_root.join(ProjectLock::REL_PATH) {
-        return Err(AppError::InvalidProjectRoot {
-            path: canonical_root,
-            reason: "project lock belongs to another project".into(),
-        });
+        bail!(
+            "invalid project root '{}': project lock belongs to another project",
+            canonical_root.display()
+        );
     }
     if !plan.blockers.is_empty() {
-        return Err(AppError::McpApply {
-            reason: plan.blockers.join("\n"),
-        });
+        bail!("MCP apply stopped: {}", plan.blockers.join("\n"));
     }
     if approval == Approval::None
         && plan
@@ -137,9 +135,7 @@ fn apply_files(
             .flat_map(|file| &file.actions)
             .any(|action| action.confirm && !action.transition.approved)
     {
-        return Err(AppError::McpApply {
-            reason: "confirmation required for MCP actions".into(),
-        });
+        bail!("MCP apply stopped: confirmation required for MCP actions");
     }
     for file in &plan.files {
         check_snapshot(root, file, protected)?;
@@ -149,10 +145,7 @@ fn apply_files(
     }
     let (mut state, snapshot) = State::read_snapshot(root, protected)?;
     if snapshot != plan.state_snapshot {
-        return Err(HardBlocker::StaleSnapshot {
-            changed_file: STATE_PATH.into(),
-        }
-        .into());
+        bail!("project state changed on disk since planning ('{STATE_PATH}'); re-run to refresh");
     }
     for file in &plan.files {
         let capabilities = Capabilities::for_target(file.target);
@@ -165,12 +158,10 @@ fn apply_files(
                 .iter()
                 .any(|action| matches!(action.kind, ActionKind::Remove | ActionKind::Forget))
         {
-            return Err(AppError::McpApply {
-                reason: format!(
-                    "MCP removal for {} is unverified on this platform",
-                    file.target.agent_key()
-                ),
-            });
+            bail!(
+                "MCP apply stopped: MCP removal for {} is unverified on this platform",
+                file.target.agent_key()
+            );
         }
     }
     crate::project_state::recover(lock, protected)?;
@@ -198,8 +189,8 @@ fn apply_file(
     lock: &ProjectLock,
     state: &mut State,
     output: &mut Outcome,
-    hook: &mut impl FnMut(FaultPoint, super::paths::Target) -> Result<(), AppError>,
-) -> Result<(), AppError> {
+    hook: &mut impl FnMut(FaultPoint, super::paths::Target) -> Result<()>,
+) -> Result<()> {
     let root = lock.project_root();
     check_snapshot(root, file, protected)?;
     let relative = Path::new(file.target.relative_path());
@@ -284,10 +275,10 @@ fn apply_file(
             || live_stage.st_dev != open_stage.st_dev
             || live_stage.st_ino != open_stage.st_ino
         {
-            return Err(AppError::UnsafeMcpPath {
-                path: stage,
-                reason: "staging file identity changed",
-            });
+            bail!(
+                "unsafe MCP path '{}': staging file identity changed",
+                stage.display()
+            );
         }
         check_snapshot(root, file, protected)?;
         let current_directory = open_parent(root, relative, protected)?;
@@ -326,13 +317,13 @@ fn record_ownership(state: &mut State, target: super::paths::Target, action: &Ac
     }
 }
 
-fn check_snapshot(root: &Path, file: &FilePlan, protected: &[PathBuf]) -> Result<(), AppError> {
+fn check_snapshot(root: &Path, file: &FilePlan, protected: &[PathBuf]) -> Result<()> {
     let live = read_native(root, file.target, protected)?;
     if live.as_deref().map(Fingerprint::from_bytes) != file.snapshot {
-        return Err(HardBlocker::StaleSnapshot {
-            changed_file: file.target.relative_path().into(),
-        }
-        .into());
+        bail!(
+            "project state changed on disk since planning ('{}'); re-run to refresh",
+            file.target.relative_path()
+        );
     }
     Ok(())
 }
@@ -343,19 +334,17 @@ fn cleanup_stage(
     staging: &Staging,
     protected: &[PathBuf],
     abandoned: &mut Vec<PathBuf>,
-) -> Result<(), AppError> {
+) -> Result<()> {
     if !Staging::is_reserved_filename(&staging.filename) {
-        return Err(AppError::InvalidMcpState {
-            path: root.join(STATE_PATH),
-            reason: "invalid staging filename",
-        });
+        bail!(
+            "invalid MCP state '{}': invalid staging filename",
+            root.join(STATE_PATH).display()
+        );
     }
     let relative = target.with_file_name(&staging.filename);
     let path = canonicalize_project_root(root)?.join(relative);
-    let directory = match open_parent(root, target, protected) {
-        Ok(directory) => directory,
-        Err(AppError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
+    let Some(directory) = open_parent_if_exists(root, target, protected)? else {
+        return Ok(());
     };
     let name = staging.filename.as_str();
     let metadata = match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -379,7 +368,7 @@ fn cleanup_stage(
         .map_err(|error| io("syncing former MCP staging directory", &path, error))
 }
 
-fn create_private(directory: &OwnedFd, path: &Path) -> Result<File, AppError> {
+fn create_private(directory: &OwnedFd, path: &Path) -> Result<File> {
     openat(
         directory,
         file_name(path)?,
@@ -395,37 +384,35 @@ fn replace_private(
     current_directory: &OwnedFd,
     stage: &Path,
     path: &Path,
-) -> Result<(), AppError> {
+) -> Result<()> {
     let inspect =
         |error: rustix::io::Errno| io("rechecking MCP parent directory", path, error.into());
     let before = fstat(directory).map_err(inspect)?;
     let live = fstat(current_directory).map_err(inspect)?;
     if before.st_dev != live.st_dev || before.st_ino != live.st_ino {
-        return Err(AppError::UnsafeMcpPath {
-            path: path.to_path_buf(),
-            reason: "parent directory identity changed",
-        });
+        bail!(
+            "unsafe MCP path '{}': parent directory identity changed",
+            path.display()
+        );
     }
     renameat(directory, file_name(stage)?, directory, file_name(path)?)
         .map_err(|error| io("replacing MCP file", path, error.into()))
 }
 
-fn file_name(path: &Path) -> Result<&std::ffi::OsStr, AppError> {
-    path.file_name().ok_or_else(|| AppError::UnsafeMcpPath {
-        path: path.to_path_buf(),
-        reason: "file has no filename",
-    })
+fn file_name(path: &Path) -> Result<&std::ffi::OsStr> {
+    path.file_name()
+        .ok_or_else(|| anyhow!("unsafe MCP path '{}': file has no filename", path.display()))
 }
 
-fn ensure_parent(root: &Path, path: &Path) -> Result<(), AppError> {
+fn ensure_parent(root: &Path, path: &Path) -> Result<()> {
     let parent = parent_of(path)?;
     if !parent.exists() {
         let canonical_root = canonicalize_project_root(root)?;
         if parent.parent() != Some(canonical_root.as_path()) {
-            return Err(AppError::UnsafeMcpPath {
-                path: path.to_path_buf(),
-                reason: "unexpected MCP parent directory",
-            });
+            bail!(
+                "unsafe MCP path '{}': unexpected MCP parent directory",
+                path.display()
+            );
         }
         fs::create_dir(parent)
             .map_err(|error| io("creating MCP config directory", parent, error))?;
@@ -434,40 +421,38 @@ fn ensure_parent(root: &Path, path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-fn preserve_restrictions(
-    staged: &File,
-    dest: &Path,
-    staged_metadata: &fs::Metadata,
-) -> Result<(), AppError> {
+fn preserve_restrictions(staged: &File, dest: &Path, staged_metadata: &fs::Metadata) -> Result<()> {
     let metadata = match fs::symlink_metadata(dest) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(io("checking native MCP file permissions", dest, error)),
     };
     if !metadata.is_file() || staged_metadata.uid() != metadata.uid() {
-        return Err(AppError::UnsafeMcpPath {
-            path: dest.to_path_buf(),
-            reason: "could not preserve native file ownership",
-        });
+        bail!(
+            "unsafe MCP path '{}': could not preserve native file ownership",
+            dest.display()
+        );
     }
     staged
         .set_permissions(fs::Permissions::from_mode(metadata.mode() & 0o600))
         .map_err(|error| io("preserving native MCP file restrictions", dest, error))
 }
 
-pub(crate) fn sync_directory(path: &Path) -> Result<(), AppError> {
+pub(crate) fn sync_directory(path: &Path) -> Result<()> {
     File::open(path)
         .and_then(|file| file.sync_all())
         .map_err(|error| io("syncing directory", path, error))
 }
 
-fn parent_of(path: &Path) -> Result<&Path, AppError> {
-    path.parent().ok_or_else(|| AppError::UnsafeMcpPath {
-        path: path.to_path_buf(),
-        reason: "file has no parent directory",
+fn parent_of(path: &Path) -> Result<&Path> {
+    path.parent().ok_or_else(|| {
+        anyhow!(
+            "unsafe MCP path '{}': file has no parent directory",
+            path.display()
+        )
     })
 }
 
-fn io(operation: &str, path: &Path, error: std::io::Error) -> AppError {
-    AppError::io(format!("{operation} '{}'", path.display()), error)
+fn io(operation: &str, path: &Path, error: std::io::Error) -> anyhow::Error {
+    anyhow::Error::new(error).context(format!("{operation} '{}'", path.display()))
 }

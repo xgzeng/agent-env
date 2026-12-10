@@ -6,7 +6,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::error::{AppError, HardBlocker};
+use anyhow::{Context, Result, anyhow, bail};
+
 use crate::fs_ops::{atomic_write_bytes, canonicalize_project_root, check_containment};
 use crate::ledger::StateLedger;
 
@@ -85,7 +86,10 @@ pub fn inspect_git_awareness(project_root: &Path, managed_paths: &[PathBuf]) -> 
 
     if tracked_count == 0 && untracked_unignored == 0 && ignored_count > 0 {
         GitAwareness::Ignored
-    } else if tracked_count > 0 && untracked_unignored == 0 && ignored_count == 0 && !mixed_within_dir
+    } else if tracked_count > 0
+        && untracked_unignored == 0
+        && ignored_count == 0
+        && !mixed_within_dir
     {
         GitAwareness::Tracked
     } else if tracked_count == 0 && untracked_unignored == 0 && ignored_count == 0 {
@@ -161,7 +165,7 @@ fn private_state_ignore_entries() -> impl Iterator<Item = String> {
 /// # Errors
 ///
 /// Fails if the shared ignore file is unsafe or unreadable.
-pub fn mcp_ignore_entries(root: &Path, protected: &[PathBuf]) -> Result<Vec<String>, AppError> {
+pub fn mcp_ignore_entries(root: &Path, protected: &[PathBuf]) -> Result<Vec<String>> {
     let path = root.join(".gitignore");
     validate_gitignore_path(root, &path, protected)?;
     let mut entries = BTreeSet::new();
@@ -173,7 +177,7 @@ pub fn mcp_ignore_entries(root: &Path, protected: &[PathBuf]) -> Result<Vec<Stri
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-        Err(error) => return Err(AppError::io(format!("reading '{}'", path.display()), error)),
+        Err(error) => return Err(error).with_context(|| format!("reading '{}'", path.display())),
     }
     entries.extend(private_state_ignore_entries());
     Ok(entries.into_iter().collect())
@@ -201,7 +205,7 @@ pub fn sync_gitignore(
     project_root: &Path,
     entries: &[String],
     protected: &[PathBuf],
-) -> Result<GitignoreOutcome, AppError> {
+) -> Result<GitignoreOutcome> {
     let gitignore_path = project_root.join(".gitignore");
     validate_gitignore_path(project_root, &gitignore_path, protected)?;
 
@@ -218,10 +222,7 @@ pub fn sync_gitignore(
         Ok(s) => Some(s),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => {
-            return Err(AppError::io(
-                format!("reading '{}'", gitignore_path.display()),
-                e,
-            ));
+            return Err(e).with_context(|| format!("reading '{}'", gitignore_path.display()));
         }
     };
 
@@ -250,10 +251,7 @@ pub fn sync_gitignore(
 }
 
 /// Strips the managed fenced block from `<project_root>/.gitignore` while preserving all user lines.
-pub fn remove_gitignore_block(
-    project_root: &Path,
-    protected: &[PathBuf],
-) -> Result<bool, AppError> {
+pub fn remove_gitignore_block(project_root: &Path, protected: &[PathBuf]) -> Result<bool> {
     let gitignore_path = project_root.join(".gitignore");
     validate_gitignore_path(project_root, &gitignore_path, protected)?;
 
@@ -261,10 +259,7 @@ pub fn remove_gitignore_block(
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => {
-            return Err(AppError::io(
-                format!("reading '{}'", gitignore_path.display()),
-                e,
-            ));
+            return Err(e).with_context(|| format!("reading '{}'", gitignore_path.display()));
         }
     };
 
@@ -284,25 +279,27 @@ fn validate_gitignore_path(
     project_root: &Path,
     gitignore_path: &Path,
     protected: &[PathBuf],
-) -> Result<(), AppError> {
+) -> Result<()> {
     let canonical_root = canonicalize_project_root(project_root)?;
-    check_containment(gitignore_path, &canonical_root, protected)?;
+    check_containment(gitignore_path, &canonical_root, protected).map_err(|b| anyhow!("{b}"))?;
     if let Ok(meta) = fs::symlink_metadata(gitignore_path)
         && meta.file_type().is_symlink()
     {
         let resolved = fs::canonicalize(gitignore_path).map_err(|_| {
-            HardBlocker::PathEscapesProject {
-                path: gitignore_path.to_path_buf(),
-                resolved_ancestor: fs::read_link(gitignore_path)
-                    .unwrap_or_else(|_| gitignore_path.to_path_buf()),
-            }
+            let link =
+                fs::read_link(gitignore_path).unwrap_or_else(|_| gitignore_path.to_path_buf());
+            anyhow!(
+                "path '{}' escapes project root (resolved ancestor '{}')",
+                gitignore_path.display(),
+                link.display()
+            )
         })?;
         if !resolved.starts_with(&canonical_root) {
-            return Err(HardBlocker::PathEscapesProject {
-                path: gitignore_path.to_path_buf(),
-                resolved_ancestor: resolved,
-            }
-            .into());
+            bail!(
+                "path '{}' escapes project root (resolved ancestor '{}')",
+                gitignore_path.display(),
+                resolved.display()
+            );
         }
     }
     Ok(())
@@ -360,7 +357,11 @@ fn strip_fenced_block(content: &str) -> Option<String> {
     // Drop a single blank separator line if it was immediately after or before the removed block
     // and would otherwise leave a trailing blank line.
     let after_start = end_idx + 1;
-    if after_start < lines.len() && lines[after_start].is_empty() && start_idx > 0 && lines[start_idx - 1].is_empty() {
+    if after_start < lines.len()
+        && lines[after_start].is_empty()
+        && start_idx > 0
+        && lines[start_idx - 1].is_empty()
+    {
         remaining.extend_from_slice(&lines[after_start + 1..]);
     } else {
         remaining.extend_from_slice(&lines[after_start..]);
@@ -378,7 +379,9 @@ fn strip_fenced_block(content: &str) -> Option<String> {
 }
 
 fn find_marker_span(lines: &[&str]) -> Option<(usize, usize)> {
-    let start = lines.iter().position(|l| l.trim_end() == GITIGNORE_START_MARKER)?;
+    let start = lines
+        .iter()
+        .position(|l| l.trim_end() == GITIGNORE_START_MARKER)?;
     let rel_end = lines[start + 1..]
         .iter()
         .position(|l| l.trim_end() == GITIGNORE_END_MARKER)?;
@@ -413,7 +416,14 @@ fn git_has_untracked_unignored_files(project_root: &Path, rel: &str) -> bool {
     let Ok(output) = Command::new("git")
         .arg("-C")
         .arg(project_root)
-        .args(["ls-files", "-z", "--others", "--exclude-standard", "--", rel])
+        .args([
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--",
+            rel,
+        ])
         .output()
     else {
         return false;
@@ -486,9 +496,8 @@ mod tests {
     use crate::ledger::{DeployedSkill, StateLedger};
 
     use super::{
-        GITIGNORE_END_MARKER, GITIGNORE_START_MARKER, GitAwareness,
-        compute_managed_ignore_entries, inspect_git_awareness, remove_gitignore_block,
-        sync_gitignore,
+        GITIGNORE_END_MARKER, GITIGNORE_START_MARKER, GitAwareness, compute_managed_ignore_entries,
+        inspect_git_awareness, remove_gitignore_block, sync_gitignore,
     };
 
     fn git(dir: &Path, args: &[&str]) {
@@ -610,7 +619,10 @@ mod tests {
         assert!(content.contains(GITIGNORE_END_MARKER));
 
         // Now git-awareness sees Ignored
-        assert_eq!(inspect_git_awareness(&proj, &managed), GitAwareness::Ignored);
+        assert_eq!(
+            inspect_git_awareness(&proj, &managed),
+            GitAwareness::Ignored
+        );
 
         // Update block in place without duplicating user lines
         let entries2 = vec![
@@ -636,9 +648,11 @@ mod tests {
         );
 
         let warn_out = sync_gitignore(&proj, &entries, &[]).unwrap();
-        assert!(warn_out
-            .tracked_paths
-            .contains(&"/.agents/skills/alpha/".to_string()));
+        assert!(
+            warn_out
+                .tracked_paths
+                .contains(&"/.agents/skills/alpha/".to_string())
+        );
         // Still tracked in index (never ran git rm --cached)
         assert_eq!(
             inspect_git_awareness(&proj, &[skill_dir]),

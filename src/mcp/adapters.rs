@@ -2,51 +2,28 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
 
+use anyhow::{Result, anyhow};
 use serde_json::{Map, Value, json};
 use toml_edit::{DocumentMut, Item, Table};
-
-use crate::error::AppError;
 
 use super::capabilities::{Capabilities, Mapping};
 use super::journal::Fingerprint;
 use super::paths::Target;
 use super::registry::{Connection, Server, valid_id};
 
-/// Details of an unavailable server-to-target mapping, with no credential values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum UnsupportedMapping {
-    /// The target's actual client behavior is still awaiting verification.
-    #[error("this transport or credential mapping is unverified for the target and platform")]
-    Unverified,
-    /// The ID cannot be expressed as a native key by this client.
-    #[error("the server ID uses unsupported characters")]
-    ServerId,
-    /// The target cannot forward an environment variable under a different name.
-    #[error("renaming a forwarded stdio environment variable is unverified")]
-    EnvironmentRename,
-    /// The CLI has no verified mapping for explicit stdio environment references.
-    #[error("stdio environment references are unsupported by the Antigravity CLI mapping")]
-    AntigravityEnvironmentReference,
-    /// The CLI has no verified mapping for HTTP authentication references.
-    #[error("HTTP credential references are unsupported by the Antigravity CLI mapping")]
-    AntigravityHttpReference,
-    /// A typed registry entry cannot be represented in the native serialization.
-    #[error("the connection cannot be serialized in the target format")]
-    NativeRepresentation,
+/// Result of rendering a registry server into a target's native representation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RenderOutcome {
+    /// Successfully rendered native entry.
+    Rendered(NativeEntry),
+    /// Unavailable server-to-target mapping (with no credential values).
+    Unsupported(&'static str),
 }
 
 /// Renders a definition using mappings verified for the current platform.
-///
-/// # Errors
-///
-/// Refuses unknown target capabilities and unsupported IDs and reference shapes.
-pub fn render_entry(
-    target: Target,
-    id: &str,
-    server: &Server,
-) -> Result<NativeEntry, UnsupportedMapping> {
+#[must_use]
+pub fn render_entry(target: Target, id: &str, server: &Server) -> RenderOutcome {
     render_with_capabilities(target, id, server, Capabilities::for_target(target))
 }
 
@@ -55,15 +32,18 @@ pub(crate) fn render_with_capabilities(
     id: &str,
     server: &Server,
     capabilities: Capabilities,
-) -> Result<NativeEntry, UnsupportedMapping> {
+) -> RenderOutcome {
     use Mapping::{
         Http, HttpBearer, HttpBearerAndHeaders, HttpHeaders, Stdio, StdioIdentity, StdioRename,
     };
 
     if !valid_id(id) {
-        return Err(UnsupportedMapping::ServerId);
+        return RenderOutcome::Unsupported("the server ID uses unsupported characters");
     }
-    let entry = render_candidate(target, &server.connection)?;
+    let entry = match render_candidate(target, &server.connection) {
+        RenderOutcome::Rendered(entry) => entry,
+        unsupported => return unsupported,
+    };
     let supports = |mapping| capabilities.mappings.contains(&mapping);
     let verified = match &server.connection {
         Connection::Stdio { env, .. } if env.is_empty() => supports(Stdio),
@@ -86,20 +66,21 @@ pub(crate) fn render_with_capabilities(
         },
     };
     if !verified {
-        return Err(UnsupportedMapping::Unverified);
+        return RenderOutcome::Unsupported(
+            "this transport or credential mapping is unverified for the target and platform",
+        );
     }
-    Ok(entry)
+    RenderOutcome::Rendered(entry)
 }
 
-fn render_candidate(
-    target: Target,
-    connection: &Connection,
-) -> Result<NativeEntry, UnsupportedMapping> {
+fn render_candidate(target: Target, connection: &Connection) -> RenderOutcome {
     let mut fields = Map::new();
     match connection {
         Connection::Stdio { command, args, env } => {
             if target == Target::Codex && env.iter().any(|(dest, source)| dest != source) {
-                return Err(UnsupportedMapping::EnvironmentRename);
+                return RenderOutcome::Unsupported(
+                    "renaming a forwarded stdio environment variable is unverified",
+                );
             }
             fields.insert("command".into(), json!(command));
             if !args.is_empty() {
@@ -118,7 +99,9 @@ fn render_candidate(
                         fields.insert("env".into(), json!(expanded));
                     }
                     Target::Antigravity => {
-                        return Err(UnsupportedMapping::AntigravityEnvironmentReference);
+                        return RenderOutcome::Unsupported(
+                            "stdio environment references are unsupported by the Antigravity CLI mapping",
+                        );
                     }
                 }
             }
@@ -159,7 +142,9 @@ fn render_candidate(
                     }
                 }
                 Target::Antigravity if bearer_token_env_var.is_some() || !header_env.is_empty() => {
-                    return Err(UnsupportedMapping::AntigravityHttpReference);
+                    return RenderOutcome::Unsupported(
+                        "HTTP credential references are unsupported by the Antigravity CLI mapping",
+                    );
                 }
                 Target::Antigravity => (),
             }
@@ -167,11 +152,13 @@ fn render_candidate(
     }
     if target == Target::Codex {
         return match toml::Value::try_from(fields) {
-            Ok(toml::Value::Table(fields)) => Ok(NativeEntry::Toml(fields)),
-            _ => Err(UnsupportedMapping::NativeRepresentation),
+            Ok(toml::Value::Table(fields)) => RenderOutcome::Rendered(NativeEntry::Toml(fields)),
+            _ => RenderOutcome::Unsupported(
+                "the connection cannot be serialized in the target format",
+            ),
         };
     }
-    Ok(NativeEntry::Json(fields))
+    RenderOutcome::Rendered(NativeEntry::Json(fields))
 }
 
 fn connection_key(target: Target, key: &str) -> bool {
@@ -242,7 +229,7 @@ impl NativeEntry {
     /// # Errors
     ///
     /// Reports serialization failures without including a native value.
-    pub fn fingerprint(&self, target: Target) -> Result<Fingerprint, AppError> {
+    pub fn fingerprint(&self, target: Target) -> Result<Fingerprint> {
         match self {
             Self::Toml(fields) => toml::to_string(fields)
                 .map(|canonical| Fingerprint::from_bytes(canonical.as_bytes()))
@@ -256,7 +243,7 @@ impl NativeEntry {
     /// # Errors
     ///
     /// Reports serialization failures without including a native value.
-    pub fn connection_fingerprint(&self, target: Target) -> Result<Fingerprint, AppError> {
+    pub fn connection_fingerprint(&self, target: Target) -> Result<Fingerprint> {
         let fields = match self {
             Self::Toml(values) => Self::Toml(
                 values
@@ -312,7 +299,7 @@ impl NativeConfig {
     /// # Errors
     ///
     /// Rejects invalid UTF-8, invalid syntax, and malformed server maps.
-    pub fn parse(target: Target, bytes: Option<&[u8]>) -> Result<Self, AppError> {
+    pub fn parse(target: Target, bytes: Option<&[u8]>) -> Result<Self> {
         let document = match target {
             Target::Codex => {
                 let text = std::str::from_utf8(bytes.unwrap_or_default())
@@ -342,7 +329,7 @@ impl NativeConfig {
     /// # Errors
     ///
     /// Rejects a server map or entry of the wrong structural type.
-    pub fn entries(&self) -> Result<BTreeMap<String, NativeEntry>, AppError> {
+    pub fn entries(&self) -> Result<BTreeMap<String, NativeEntry>> {
         let invalid_map = || {
             invalid(
                 self.target,
@@ -390,7 +377,7 @@ impl NativeConfig {
     /// # Errors
     ///
     /// Reports mismatched formats or entries that cannot be represented in the document.
-    pub fn update(&mut self, id: &str, desired: &NativeEntry) -> Result<(), AppError> {
+    pub fn update(&mut self, id: &str, desired: &NativeEntry) -> Result<()> {
         let invalid_entry = || invalid(self.target, "entry does not fit the native configuration");
         match (&mut self.document, desired) {
             (Document::Toml(doc), NativeEntry::Toml(fields)) => {
@@ -466,7 +453,7 @@ impl NativeConfig {
     /// # Errors
     ///
     /// Reports serialization failures without including configuration values.
-    pub fn to_bytes(&self) -> Result<Vec<u8>, AppError> {
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
         match &self.document {
             Document::Toml(doc) => Ok(doc.to_string().into_bytes()),
             Document::Json(doc) => {
@@ -479,11 +466,8 @@ impl NativeConfig {
     }
 }
 
-fn invalid(target: Target, reason: &'static str) -> AppError {
-    AppError::InvalidMcpConfig {
-        path: PathBuf::from(target.relative_path()),
-        reason,
-    }
+fn invalid(target: Target, reason: &'static str) -> anyhow::Error {
+    anyhow!("invalid MCP config '{}': {reason}", target.relative_path())
 }
 
 #[cfg(test)]
@@ -509,15 +493,16 @@ env_vars = ["OLD_REF"]
 approval = "keep"
 "#;
         let mut doc = NativeConfig::parse(Target::Codex, Some(input)).unwrap();
-        let desired = render_candidate(
+        let super::RenderOutcome::Rendered(desired) = render_candidate(
             Target::Codex,
             &Connection::Http {
                 url: "https://example.test/mcp".into(),
                 bearer_token_env_var: Some("NEW_REF".into()),
                 header_env: Default::default(),
             },
-        )
-        .unwrap();
+        ) else {
+            panic!("expected rendered entry");
+        };
         doc.update("tools", &desired).unwrap();
         let output = String::from_utf8(doc.to_bytes().unwrap()).unwrap();
         assert!(output.contains("model = \"example\" # keep this inline comment"));
@@ -554,15 +539,16 @@ approval = "keep"
                     .unwrap()
             );
 
-            let desired = render_candidate(
+            let super::RenderOutcome::Rendered(desired) = render_candidate(
                 target,
                 &Connection::Http {
                     url: "https://example.test/mcp".into(),
                     bearer_token_env_var: None,
                     header_env: Default::default(),
                 },
-            )
-            .unwrap();
+            ) else {
+                panic!("expected rendered entry");
+            };
             doc.update("example", &desired).unwrap();
             assert_eq!(
                 doc.entries().unwrap()["example"].unrelated_keys(target),

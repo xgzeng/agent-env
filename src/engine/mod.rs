@@ -6,7 +6,8 @@ pub mod state;
 
 use std::path::Path;
 
-use crate::error::AppError;
+use anyhow::Result;
+
 use crate::skills_manager::Catalog;
 
 pub use exec::{CommitOutcome, ExecutionSummary, commit_mutation};
@@ -25,7 +26,7 @@ pub fn run_mutation(
     catalog: &Catalog,
     intent: &MutationIntent,
     force: bool,
-) -> Result<CommitOutcome, AppError> {
+) -> Result<CommitOutcome> {
     let plan = plan_mutation(project_root, catalog, intent)?;
     commit_mutation(project_root, catalog, &plan, None, force)
 }

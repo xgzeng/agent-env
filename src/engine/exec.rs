@@ -1,19 +1,22 @@
 //! Phase 2/3 transactional executor, advisory locking, Phase 3a re-preflight, and fault hooks.
 
 use std::collections::HashSet;
+use std::fmt;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result, anyhow};
+
+use crate::blocker::{ConfirmableBlocker, HardBlocker};
 use crate::config::{self, Manifest};
 use crate::engine::plan::{
     GitignorePlan, MutationIntent, PlannedMutation, PlannedSkillOp, SkillOpKind,
     plan_mutation_with_protected,
 };
-use crate::error::{AppError, ConfirmableBlocker, HardBlocker};
 use crate::fs_ops::{
-    CleanupOp, PendingCleanup, ProjectLock, canonicalize_project_root, check_containment,
-    cleanup_recorded_entries, copy_skill_staged_with_hook, ensure_dir_contained,
+    CleanupOp, LockOutcome, PendingCleanup, ProjectLock, canonicalize_project_root,
+    check_containment, cleanup_recorded_entries, copy_skill_staged_with_hook, ensure_dir_contained,
     is_managed_symlink, relative_symlink_target, remove_dir_atomic,
 };
 use crate::git::{compute_managed_ignore_entries, remove_gitignore_block, sync_gitignore};
@@ -73,12 +76,25 @@ pub enum CommitOutcome {
     },
 }
 
+/// Marker error type for deterministic fault injection in concurrency and crash-recovery tests.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InjectedFault(pub String);
+
+impl fmt::Display for InjectedFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "injected fault: {}", self.0)
+    }
+}
+
+impl std::error::Error for InjectedFault {}
+
 /// Deterministic fault-injection hooks for concurrency and crash-recovery tests.
 #[doc(hidden)]
 pub enum FaultHook {
     None,
-    BeforeLockRePreflight(Option<Box<dyn FnOnce() -> Result<(), AppError>>>),
-    AfterLockedRePreflight(Option<Box<dyn FnOnce() -> Result<(), AppError>>>),
+    BeforeLockRePreflight(Option<Box<dyn FnOnce() -> Result<()>>>),
+    AfterLockedRePreflight(Option<Box<dyn FnOnce() -> Result<()>>>),
     FailManifestWrite,
     FailAfterNthSkill(usize),
     AbortBetweenSwapRenames(String),
@@ -94,7 +110,7 @@ pub fn commit_mutation(
     plan: &PlannedMutation,
     confirmed: Option<&HashSet<ConfirmableBlocker>>,
     force: bool,
-) -> Result<CommitOutcome, AppError> {
+) -> Result<CommitOutcome> {
     let home = std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
@@ -121,7 +137,7 @@ pub fn commit_mutation_with_hook(
     force: bool,
     protected: &[PathBuf],
     hook: &mut FaultHook,
-) -> Result<CommitOutcome, AppError> {
+) -> Result<CommitOutcome> {
     // Phase 2: Gate on Phase 1 blockers with zero disk writes.
     if !plan.hard_blockers.is_empty() {
         return Ok(CommitOutcome::HardBlocked(plan.hard_blockers.clone()));
@@ -169,25 +185,20 @@ pub fn commit_mutation_with_hook(
     }
 
     // Phase 3a: Acquire advisory ProjectLock, verify snapshots, and re-run full preflight.
-    let lock = match ProjectLock::try_acquire(project_root, protected) {
-        Ok(l) => l,
-        Err(AppError::HardBlocked(hb)) => return Ok(CommitOutcome::HardBlocked(vec![hb])),
-        Err(e) => return Err(e),
+    let lock = match ProjectLock::try_acquire(project_root, protected)? {
+        LockOutcome::Acquired(l) => l,
+        LockOutcome::Blocked(hb) => return Ok(CommitOutcome::HardBlocked(vec![hb])),
     };
 
     let toml_path = Manifest::path_in(project_root);
     if config::snapshot_hash(&toml_path)? != plan.toml_snapshot {
         return Ok(CommitOutcome::HardBlocked(vec![
-            HardBlocker::StaleSnapshot {
-                changed_file: ".agent-env.toml".to_string(),
-            },
+            HardBlocker::stale_snapshot(".agent-env.toml"),
         ]));
     }
     if StateLedger::read_snapshot(project_root, protected)?.1 != plan.ledger_snapshot {
         return Ok(CommitOutcome::HardBlocked(vec![
-            HardBlocker::StaleSnapshot {
-                changed_file: ProjectLock::REL_PATH.to_string(),
-            },
+            HardBlocker::stale_snapshot(ProjectLock::REL_PATH),
         ]));
     }
 
@@ -201,9 +212,7 @@ pub fn commit_mutation_with_hook(
         && plan.target_manifest != refreshed_plan.target_manifest
     {
         return Ok(CommitOutcome::HardBlocked(vec![
-            HardBlocker::StaleSnapshot {
-                changed_file: registry_path.display().to_string(),
-            },
+            HardBlocker::stale_snapshot(registry_path.display()),
         ]));
     }
 
@@ -257,7 +266,9 @@ pub fn commit_mutation_with_hook(
     // Phase 3b: Write .agent-env.toml atomically FIRST.
     if refreshed_plan.manifest_changed {
         if matches!(hook, FaultHook::FailManifestWrite) {
-            return Err(AppError::FaultInjected("FailManifestWrite".to_string()));
+            return Err(anyhow::Error::new(InjectedFault(
+                "FailManifestWrite".to_string(),
+            )));
         }
         refreshed_plan
             .target_manifest
@@ -278,20 +289,34 @@ pub fn commit_mutation_with_hook(
         &mut progress,
     );
     match remaining {
-        Ok(()) => Ok(CommitOutcome::Applied(progress.summary)),
+        Ok(ApplyOutcome::Applied) => Ok(CommitOutcome::Applied(progress.summary)),
+        Ok(ApplyOutcome::Blocked(blocker)) => {
+            if refreshed_plan.mcp.is_some() {
+                let pending = progress.pending(&refreshed_plan);
+                Ok(CommitOutcome::Partial {
+                    summary: progress.summary,
+                    pending,
+                    error: blocker.to_string(),
+                })
+            } else {
+                Ok(CommitOutcome::HardBlocked(vec![blocker]))
+            }
+        }
         Err(error) if refreshed_plan.mcp.is_some() => {
             let pending = progress.pending(&refreshed_plan);
             Ok(CommitOutcome::Partial {
                 summary: progress.summary,
                 pending,
-                error: error.to_string(),
+                error: format!("{error:#}"),
             })
-        }
-        Err(AppError::HardBlocked(blocker)) if !progress.skill_cleanup_done => {
-            Ok(CommitOutcome::HardBlocked(vec![blocker]))
         }
         Err(error) => Err(error),
     }
+}
+
+enum ApplyOutcome {
+    Applied,
+    Blocked(HardBlocker),
 }
 
 #[derive(Default)]
@@ -355,7 +380,7 @@ fn apply_deployments(
     approval: crate::mcp::exec::Approval,
     hook: &FaultHook,
     progress: &mut ApplyProgress,
-) -> Result<(), AppError> {
+) -> Result<ApplyOutcome> {
     if refreshed_plan
         .mcp
         .as_ref()
@@ -373,7 +398,11 @@ fn apply_deployments(
         MutationIntent::DisableMissingMcp { .. }
     ) {
         if !ledger.pending_cleanup.is_empty() {
-            cleanup_recorded_entries(project_root, &ledger.pending_cleanup, protected)?;
+            if let Some(blocker) =
+                cleanup_recorded_entries(project_root, &ledger.pending_cleanup, protected)?
+            {
+                return Ok(ApplyOutcome::Blocked(blocker));
+            }
             ledger.pending_cleanup.clear();
             ledger.save(lock, protected)?;
         }
@@ -394,7 +423,9 @@ fn apply_deployments(
             if let FaultHook::FailAfterNthSkill(n) = hook
                 && idx + 1 == *n
             {
-                return Err(AppError::FaultInjected(format!("FailAfterNthSkill({n})")));
+                return Err(anyhow::Error::new(InjectedFault(format!(
+                    "FailAfterNthSkill({n})"
+                ))));
             }
         }
     }
@@ -446,7 +477,7 @@ fn apply_deployments(
         }
     }
 
-    Ok(())
+    Ok(ApplyOutcome::Applied)
 }
 
 fn execute_skill_op(
@@ -457,7 +488,7 @@ fn execute_skill_op(
     ledger: &mut StateLedger,
     summary: &mut ExecutionSummary,
     hook: &FaultHook,
-) -> Result<(), AppError> {
+) -> Result<()> {
     let project_root = canonical_root;
     let canonical_dest = project_root.join(".agents/skills").join(&op.skill);
 
@@ -474,10 +505,10 @@ fn execute_skill_op(
             // 2. Delete canonical skill directory via recorded PendingCleanup if present.
             if *on_disk {
                 if matches!(hook, FaultHook::AbortBeforeDirDelete(s) if s == &op.skill) {
-                    return Err(AppError::FaultInjected(format!(
+                    return Err(anyhow::Error::new(InjectedFault(format!(
                         "AbortBeforeDirDelete({})",
                         op.skill
-                    )));
+                    ))));
                 }
 
                 let del_rec = PendingCleanup::new(CleanupOp::Del, &op.skill);
@@ -490,10 +521,10 @@ fn execute_skill_op(
 
                 if matches!(hook, FaultHook::AbortAfterDirDelete(s) if s == &op.skill) {
                     ledger.save(lock, protected)?;
-                    return Err(AppError::FaultInjected(format!(
+                    return Err(anyhow::Error::new(InjectedFault(format!(
                         "AbortAfterDirDelete({})",
                         op.skill
-                    )));
+                    ))));
                 }
             }
 
@@ -526,20 +557,20 @@ fn execute_skill_op(
                 protected,
                 || {
                     if matches!(hook, FaultHook::AbortBetweenSwapRenames(s) if s == &op.skill) {
-                        return Err(AppError::FaultInjected(format!(
+                        return Err(anyhow::Error::new(InjectedFault(format!(
                             "AbortBetweenSwapRenames({})",
                             op.skill
-                        )));
+                        ))));
                     }
                     Ok(())
                 },
             )?;
 
             if matches!(hook, FaultHook::AbortAfterCopySwap(s) if s == &op.skill) {
-                return Err(AppError::FaultInjected(format!(
+                return Err(anyhow::Error::new(InjectedFault(format!(
                     "AbortAfterCopySwap({})",
                     op.skill
-                )));
+                ))));
             }
 
             reconcile_symlinks(project_root, canonical_root, protected, op, &canonical_dest)?;
@@ -604,13 +635,12 @@ fn unlink_if_managed(
     protected: &[PathBuf],
     rel_link: &str,
     skill: &str,
-) -> Result<(), AppError> {
+) -> Result<()> {
     let abs = project_root.join(rel_link);
-    check_containment(&abs, canonical_root, protected)?;
+    check_containment(&abs, canonical_root, protected).map_err(|b| anyhow!("{b}"))?;
     if is_managed_symlink(&abs, project_root, skill)? {
-        fs::remove_file(&abs).map_err(|e| {
-            AppError::io(format!("removing managed symlink '{}'", abs.display()), e)
-        })?;
+        fs::remove_file(&abs)
+            .with_context(|| format!("removing managed symlink '{}'", abs.display()))?;
     }
     Ok(())
 }
@@ -621,14 +651,14 @@ fn reconcile_symlinks(
     protected: &[PathBuf],
     op: &PlannedSkillOp,
     canonical_dest: &Path,
-) -> Result<(), AppError> {
+) -> Result<()> {
     for old_rel in &op.obsolete_links {
         unlink_if_managed(project_root, canonical_root, protected, old_rel, &op.skill)?;
     }
 
     for des_rel in &op.desired_links {
         let abs = project_root.join(des_rel);
-        check_containment(&abs, canonical_root, protected)?;
+        check_containment(&abs, canonical_root, protected).map_err(|b| anyhow!("{b}"))?;
         if let Some(parent) = abs.parent() {
             ensure_dir_contained(parent, canonical_root, protected)?;
         }
@@ -640,34 +670,26 @@ fn reconcile_symlinks(
                 }
                 if op.foreign_links_to_replace.contains(des_rel) {
                     if meta.is_dir() && !meta.file_type().is_symlink() {
-                        fs::remove_dir_all(&abs).map_err(|e| {
-                            AppError::io(
-                                format!("replacing foreign directory '{}'", abs.display()),
-                                e,
-                            )
+                        fs::remove_dir_all(&abs).with_context(|| {
+                            format!("replacing foreign directory '{}'", abs.display())
                         })?;
                     } else {
-                        fs::remove_file(&abs).map_err(|e| {
-                            AppError::io(format!("replacing foreign entry '{}'", abs.display()), e)
+                        fs::remove_file(&abs).with_context(|| {
+                            format!("replacing foreign entry '{}'", abs.display())
                         })?;
                     }
                     let target = relative_symlink_target(&abs, canonical_dest);
-                    symlink(&target, &abs).map_err(|e| {
-                        AppError::io(format!("creating symlink '{}'", abs.display()), e)
-                    })?;
+                    symlink(&target, &abs)
+                        .with_context(|| format!("creating symlink '{}'", abs.display()))?;
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let target = relative_symlink_target(&abs, canonical_dest);
-                symlink(&target, &abs).map_err(|e| {
-                    AppError::io(format!("creating symlink '{}'", abs.display()), e)
-                })?;
+                symlink(&target, &abs)
+                    .with_context(|| format!("creating symlink '{}'", abs.display()))?;
             }
             Err(e) => {
-                return Err(AppError::io(
-                    format!("inspecting symlink '{}'", abs.display()),
-                    e,
-                ));
+                return Err(e).with_context(|| format!("inspecting symlink '{}'", abs.display()));
             }
         }
     }
@@ -683,10 +705,13 @@ mod tests {
 
     use tempfile::TempDir;
 
+    use crate::blocker::ConfirmableBlocker;
     use crate::config::Manifest;
     use crate::engine::plan::{MutationIntent, plan_mutation_with_protected};
     use crate::engine::state::{SkillStatus, evaluate_project};
-    use crate::error::{AppError, ConfirmableBlocker, HardBlocker};
+    use crate::fs_ops::LockOutcome;
+
+    use super::InjectedFault;
     use crate::fs_ops::ProjectLock;
     use crate::ledger::StateLedger;
     use crate::skills_manager::{AgentInfo, Catalog, SkillInfo};
@@ -766,7 +791,7 @@ mod tests {
             &mut FaultHook::FailManifestWrite,
         )
         .unwrap_err();
-        assert!(matches!(err, AppError::FaultInjected(_)));
+        assert!(err.is::<InjectedFault>());
         assert!(!Manifest::path_in(&proj).exists());
         assert!(!proj.join(".agents/skills/skill-a").exists());
 
@@ -781,7 +806,7 @@ mod tests {
             &mut FaultHook::FailAfterNthSkill(1),
         )
         .unwrap_err();
-        assert!(matches!(err, AppError::FaultInjected(_)));
+        assert!(err.is::<InjectedFault>());
         assert!(proj.join(".agents/skills/skill-a").exists());
         assert!(!proj.join(".agents/skills/skill-b").exists());
 
@@ -832,7 +857,7 @@ mod tests {
             &mut FaultHook::AbortBetweenSwapRenames("skill-a".into()),
         )
         .unwrap_err();
-        assert!(matches!(err, AppError::FaultInjected(_)));
+        assert!(err.is::<InjectedFault>());
         assert!(!proj.join(".agents/skills/skill-a").exists());
 
         // skill-a is NeedRepair (!on_disk) and skill-b is still Outdated
@@ -900,7 +925,7 @@ mod tests {
             &mut FaultHook::AbortAfterCopySwap("skill-b".into()),
         )
         .unwrap_err();
-        assert!(matches!(err, AppError::FaultInjected(_)));
+        assert!(err.is::<InjectedFault>());
         let st_after_swap = evaluate_project(
             &proj,
             &catalog,
@@ -950,7 +975,7 @@ mod tests {
             &mut FaultHook::AbortBeforeDirDelete("skill-a".into()),
         )
         .unwrap_err();
-        assert!(matches!(err, AppError::FaultInjected(_)));
+        assert!(err.is::<InjectedFault>());
         assert!(proj.join(".agents/skills/skill-a").exists());
         assert!(
             StateLedger::load(&proj)
@@ -977,7 +1002,7 @@ mod tests {
             &mut FaultHook::AbortAfterDirDelete("skill-a".into()),
         )
         .unwrap_err();
-        assert!(matches!(err, AppError::FaultInjected(_)));
+        assert!(err.is::<InjectedFault>());
         assert!(!proj.join(".agents/skills/skill-a").exists());
         assert!(
             StateLedger::load(&proj)
@@ -1106,8 +1131,10 @@ mod tests {
             other => panic!("expected revised NeedsConfirmation, got {other:?}"),
         }
 
-        // Lock contention returns HardBlocked(LockHeld)
-        let _held = ProjectLock::try_acquire(&proj, &[]).unwrap();
+        // Lock contention returns HardBlocked
+        let LockOutcome::Acquired(_held) = ProjectLock::try_acquire(&proj, &[]).unwrap() else {
+            panic!("expected lock acquisition");
+        };
         let dis_plan = plan_mutation_with_protected(
             &proj,
             &catalog,
@@ -1127,7 +1154,8 @@ mod tests {
         .unwrap();
         assert!(matches!(
             locked_out,
-            CommitOutcome::HardBlocked(ref v) if matches!(v.as_slice(), [HardBlocker::LockHeld { .. }])
+            CommitOutcome::HardBlocked(ref v)
+                if v.len() == 1 && v[0].to_string().contains("is held by another agent-env process")
         ));
     }
 }

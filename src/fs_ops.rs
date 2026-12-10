@@ -7,11 +7,12 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
-use crate::error::{AppError, HardBlocker};
+use crate::blocker::HardBlocker;
 
 static NONCE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -32,26 +33,34 @@ impl Drop for ProjectLock {
     }
 }
 
+/// Outcome of attempting to acquire the project advisory lock.
+#[derive(Debug)]
+pub enum LockOutcome {
+    Acquired(ProjectLock),
+    Blocked(HardBlocker),
+}
+
 impl ProjectLock {
     /// Path to the project lock and deployment state.
     pub const REL_PATH: &str = ".agent-env.lock";
 
     /// Acquires an exclusive non-blocking advisory lock on
     /// `<project_root>/.agent-env.lock`.
-    pub fn try_acquire(project_root: &Path, protected: &[PathBuf]) -> Result<Self, AppError> {
+    pub fn try_acquire(project_root: &Path, protected: &[PathBuf]) -> Result<LockOutcome> {
         let canonical_root = canonicalize_project_root(project_root)?;
         let lock_path = canonical_root.join(Self::REL_PATH);
-        check_containment(&lock_path, &canonical_root, protected)?;
+        if let Err(blocker) = check_containment(&lock_path, &canonical_root, protected) {
+            return Ok(LockOutcome::Blocked(blocker));
+        }
 
         // Reject symlinked lock file itself so a pre-planted symlink cannot redirect writes.
         if let Ok(meta) = fs::symlink_metadata(&lock_path)
             && meta.file_type().is_symlink()
         {
-            return Err(HardBlocker::PathEscapesProject {
-                path: lock_path.clone(),
-                resolved_ancestor: fs::read_link(&lock_path).unwrap_or(lock_path),
-            }
-            .into());
+            let resolved = fs::read_link(&lock_path).unwrap_or_else(|_| lock_path.clone());
+            return Ok(LockOutcome::Blocked(path_escapes_blocker(
+                &lock_path, &resolved,
+            )));
         }
 
         use rustix::fs::{Mode, OFlags, openat};
@@ -65,33 +74,32 @@ impl ProjectLock {
             Mode::RUSR | Mode::WUSR,
         )
         .map(File::from)
-        .map_err(|e| {
-            AppError::io(
-                format!("opening lock file '{}'", lock_path.display()),
-                e.into(),
-            )
-        })?;
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("opening lock file '{}'", lock_path.display()))?;
 
-        let metadata = file.metadata().map_err(|e| {
-            AppError::io(format!("inspecting lock file '{}'", lock_path.display()), e)
-        })?;
+        let metadata = file
+            .metadata()
+            .with_context(|| format!("inspecting lock file '{}'", lock_path.display()))?;
         if !metadata.is_file() || metadata.nlink() != 1 {
-            return Err(AppError::InvalidProjectRoot {
-                path: lock_path,
-                reason: "project lock must be a regular file with one link".into(),
-            });
+            bail!(
+                "invalid project root '{}': project lock must be a regular file with one link",
+                lock_path.display()
+            );
         }
 
         match file.try_lock() {
-            Ok(()) => Ok(Self {
+            Ok(()) => Ok(LockOutcome::Acquired(Self {
                 file,
                 path: lock_path,
-            }),
+            })),
             Err(std::fs::TryLockError::WouldBlock) => {
-                Err(HardBlocker::LockHeld { lock_path }.into())
+                Ok(LockOutcome::Blocked(HardBlocker::new(format!(
+                    "project lock '{}' is held by another agent-env process",
+                    lock_path.display()
+                ))))
             }
             Err(std::fs::TryLockError::Error(e)) => {
-                Err(AppError::io(format!("acquiring lock '{}'", lock_path.display()), e))
+                Err(e).with_context(|| format!("acquiring lock '{}'", lock_path.display()))
             }
         }
     }
@@ -177,21 +185,21 @@ impl PendingCleanup {
         project_root: &Path,
         protected: &[PathBuf],
     ) -> Result<PathBuf, HardBlocker> {
-        validate_skill_name(&self.skill).map_err(|_| HardBlocker::InvalidCleanupRecord {
-            reason: format!("invalid skill name '{}' in cleanup record", self.skill),
+        validate_skill_name(&self.skill).map_err(|_| {
+            invalid_cleanup_blocker(format!(
+                "invalid skill name '{}' in cleanup record",
+                self.skill
+            ))
         })?;
 
         if !is_valid_nonce_hex16(&self.nonce) {
-            return Err(HardBlocker::InvalidCleanupRecord {
-                reason: format!(
-                    "invalid nonce '{}' (expected 16 lowercase hex chars)",
-                    self.nonce
-                ),
-            });
+            return Err(invalid_cleanup_blocker(format!(
+                "invalid nonce '{}' (expected 16 lowercase hex chars)",
+                self.nonce
+            )));
         }
 
-        let canonical_root =
-            canonicalize_project_root_blocker(project_root)?;
+        let canonical_root = canonicalize_project_root_blocker(project_root)?;
         let skills_dir = project_root.join(".agents").join("skills");
         let entry_name = self.entry_name();
         let full_path = skills_dir.join(&entry_name);
@@ -205,18 +213,12 @@ impl PendingCleanup {
         if let Ok(meta) = fs::symlink_metadata(&skills_dir) {
             if meta.file_type().is_symlink() {
                 let resolved = fs::canonicalize(&skills_dir).unwrap_or_else(|_| skills_dir.clone());
-                return Err(HardBlocker::PathEscapesProject {
-                    path: full_path,
-                    resolved_ancestor: resolved,
-                });
+                return Err(path_escapes_blocker(&full_path, &resolved));
             }
             if let Ok(canonical_skills_dir) = fs::canonicalize(&skills_dir)
                 && canonical_skills_dir != expected_parent
             {
-                return Err(HardBlocker::PathEscapesProject {
-                    path: full_path,
-                    resolved_ancestor: canonical_skills_dir,
-                });
+                return Err(path_escapes_blocker(&full_path, &canonical_skills_dir));
             }
         }
 
@@ -262,25 +264,46 @@ fn is_valid_nonce_hex16(nonce: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+fn invalid_segment_blocker(value: impl std::fmt::Display, reason: &str) -> HardBlocker {
+    HardBlocker::new(format!("invalid path segment '{value}': {reason}"))
+}
+
+fn path_escapes_blocker(path: &Path, resolved_ancestor: &Path) -> HardBlocker {
+    HardBlocker::new(format!(
+        "path '{}' escapes project root (resolved ancestor '{}')",
+        path.display(),
+        resolved_ancestor.display()
+    ))
+}
+
+fn path_overlaps_blocker(path: &Path, protected: &Path) -> HardBlocker {
+    HardBlocker::new(format!(
+        "path '{}' overlaps protected directory '{}'",
+        path.display(),
+        protected.display()
+    ))
+}
+
+fn invalid_cleanup_blocker(reason: impl std::fmt::Display) -> HardBlocker {
+    HardBlocker::new(format!("invalid pending_cleanup record: {reason}"))
+}
+
 /// Validates that a skill name is a single safe path segment.
 pub fn validate_skill_name(name: &str) -> Result<(), HardBlocker> {
     if name.is_empty() {
-        return Err(HardBlocker::InvalidPathSegment {
-            value: name.to_string(),
-            reason: "skill name cannot be empty".to_string(),
-        });
+        return Err(invalid_segment_blocker(name, "skill name cannot be empty"));
     }
     if name == "." || name == ".." {
-        return Err(HardBlocker::InvalidPathSegment {
-            value: name.to_string(),
-            reason: "skill name cannot be '.' or '..'".to_string(),
-        });
+        return Err(invalid_segment_blocker(
+            name,
+            "skill name cannot be '.' or '..'",
+        ));
     }
     if name.contains('/') || name.contains('\\') || name.contains('\0') {
-        return Err(HardBlocker::InvalidPathSegment {
-            value: name.to_string(),
-            reason: "skill name cannot contain path separators or NUL bytes".to_string(),
-        });
+        return Err(invalid_segment_blocker(
+            name,
+            "skill name cannot contain path separators or NUL bytes",
+        ));
     }
     Ok(())
 }
@@ -289,16 +312,16 @@ pub fn validate_skill_name(name: &str) -> Result<(), HardBlocker> {
 pub fn validate_relative_path(rel: &Path) -> Result<(), HardBlocker> {
     let raw = rel.to_string_lossy();
     if raw.is_empty() {
-        return Err(HardBlocker::InvalidPathSegment {
-            value: raw.into_owned(),
-            reason: "relative path cannot be empty".to_string(),
-        });
+        return Err(invalid_segment_blocker(
+            &raw,
+            "relative path cannot be empty",
+        ));
     }
     if raw.contains('\0') {
-        return Err(HardBlocker::InvalidPathSegment {
-            value: raw.into_owned(),
-            reason: "relative path cannot contain NUL bytes".to_string(),
-        });
+        return Err(invalid_segment_blocker(
+            &raw,
+            "relative path cannot contain NUL bytes",
+        ));
     }
     let mut has_normal = false;
     for comp in rel.components() {
@@ -306,36 +329,30 @@ pub fn validate_relative_path(rel: &Path) -> Result<(), HardBlocker> {
             Component::Normal(_) => has_normal = true,
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(HardBlocker::InvalidPathSegment {
-                    value: raw.into_owned(),
-                    reason: "relative path cannot contain '..', root, or prefix components"
-                        .to_string(),
-                });
+                return Err(invalid_segment_blocker(
+                    &raw,
+                    "relative path cannot contain '..', root, or prefix components",
+                ));
             }
         }
     }
     if !has_normal {
-        return Err(HardBlocker::InvalidPathSegment {
-            value: raw.into_owned(),
-            reason: "relative path must contain at least one normal segment".to_string(),
-        });
+        return Err(invalid_segment_blocker(
+            &raw,
+            "relative path must contain at least one normal segment",
+        ));
     }
     Ok(())
 }
 
-/// Canonicalizes `project_root`, mapping errors to [`AppError`].
-pub fn canonicalize_project_root(project_root: &Path) -> Result<PathBuf, AppError> {
-    fs::canonicalize(project_root).map_err(|e| AppError::InvalidProjectRoot {
-        path: project_root.to_path_buf(),
-        reason: e.to_string(),
-    })
+/// Canonicalizes `project_root`.
+pub fn canonicalize_project_root(project_root: &Path) -> Result<PathBuf> {
+    fs::canonicalize(project_root)
+        .map_err(|e| anyhow!("invalid project root '{}': {e}", project_root.display()))
 }
 
 fn canonicalize_project_root_blocker(project_root: &Path) -> Result<PathBuf, HardBlocker> {
-    fs::canonicalize(project_root).map_err(|_| HardBlocker::PathEscapesProject {
-        path: project_root.to_path_buf(),
-        resolved_ancestor: project_root.to_path_buf(),
-    })
+    fs::canonicalize(project_root).map_err(|_| path_escapes_blocker(project_root, project_root))
 }
 
 /// Enforces the resolved-path containment invariant (02_DESIGN.md §5.1).
@@ -352,19 +369,19 @@ pub fn check_containment(
 ) -> Result<(), HardBlocker> {
     let raw = target.to_string_lossy();
     if raw.contains('\0') {
-        return Err(HardBlocker::InvalidPathSegment {
-            value: raw.into_owned(),
-            reason: "path cannot contain NUL bytes".to_string(),
-        });
+        return Err(invalid_segment_blocker(
+            &raw,
+            "path cannot contain NUL bytes",
+        ));
     }
     if target
         .components()
         .any(|c| matches!(c, Component::ParentDir))
     {
-        return Err(HardBlocker::InvalidPathSegment {
-            value: raw.into_owned(),
-            reason: "path cannot contain '..' components".to_string(),
-        });
+        return Err(invalid_segment_blocker(
+            &raw,
+            "path cannot contain '..' components",
+        ));
     }
 
     let mut tail_rev: Vec<std::ffi::OsString> = Vec::new();
@@ -376,16 +393,10 @@ pub fn check_containment(
     let (resolved_ancestor, resolved_target) = loop {
         match cur {
             None => {
-                return Err(HardBlocker::PathEscapesProject {
-                    path: target.to_path_buf(),
-                    resolved_ancestor: target.to_path_buf(),
-                });
+                return Err(path_escapes_blocker(target, target));
             }
             Some(ancestor) if ancestor.as_os_str().is_empty() => {
-                return Err(HardBlocker::PathEscapesProject {
-                    path: target.to_path_buf(),
-                    resolved_ancestor: ancestor.to_path_buf(),
-                });
+                return Err(path_escapes_blocker(target, ancestor));
             }
             Some(ancestor) => match fs::symlink_metadata(ancestor) {
                 Ok(meta) => {
@@ -399,21 +410,14 @@ pub fn check_containment(
                                 break (resolved, full);
                             }
                             Err(_) => {
-                                let link_dest =
-                                    fs::read_link(ancestor).unwrap_or_else(|_| ancestor.to_path_buf());
-                                return Err(HardBlocker::PathEscapesProject {
-                                    path: target.to_path_buf(),
-                                    resolved_ancestor: link_dest,
-                                });
+                                let link_dest = fs::read_link(ancestor)
+                                    .unwrap_or_else(|_| ancestor.to_path_buf());
+                                return Err(path_escapes_blocker(target, &link_dest));
                             }
                         }
                     } else {
-                        let resolved = fs::canonicalize(ancestor).map_err(|_| {
-                            HardBlocker::PathEscapesProject {
-                                path: target.to_path_buf(),
-                                resolved_ancestor: ancestor.to_path_buf(),
-                            }
-                        })?;
+                        let resolved = fs::canonicalize(ancestor)
+                            .map_err(|_| path_escapes_blocker(target, ancestor))?;
                         let mut full = resolved.clone();
                         for seg in tail_rev.iter().rev() {
                             full.push(seg);
@@ -428,30 +432,22 @@ pub fn check_containment(
                     cur = ancestor.parent();
                 }
                 Err(_) => {
-                    return Err(HardBlocker::PathEscapesProject {
-                        path: target.to_path_buf(),
-                        resolved_ancestor: ancestor.to_path_buf(),
-                    });
+                    return Err(path_escapes_blocker(target, ancestor));
                 }
             },
         }
     };
 
     if !resolved_ancestor.starts_with(canonical_root) {
-        return Err(HardBlocker::PathEscapesProject {
-            path: target.to_path_buf(),
-            resolved_ancestor,
-        });
+        return Err(path_escapes_blocker(target, &resolved_ancestor));
     }
 
     for prot in protected {
         let prot_resolved = canonicalize_or_lexical(prot);
-        if resolved_target.starts_with(&prot_resolved) || prot_resolved.starts_with(&resolved_target)
+        if resolved_target.starts_with(&prot_resolved)
+            || prot_resolved.starts_with(&resolved_target)
         {
-            return Err(HardBlocker::PathOverlapsProtected {
-                path: target.to_path_buf(),
-                protected: prot.clone(),
-            });
+            return Err(path_overlaps_blocker(target, prot));
         }
     }
 
@@ -464,47 +460,33 @@ pub fn ensure_dir_contained(
     dir: &Path,
     canonical_root: &Path,
     protected: &[PathBuf],
-) -> Result<PathBuf, AppError> {
-    check_containment(dir, canonical_root, protected)?;
+) -> Result<PathBuf> {
+    check_containment(dir, canonical_root, protected).map_err(|b| anyhow!("{b}"))?;
 
     // Also check if `dir` itself already exists as a symlink before create_dir_all.
     if let Ok(meta) = fs::symlink_metadata(dir)
         && meta.file_type().is_symlink()
     {
-        let resolved = fs::canonicalize(dir).map_err(|_| HardBlocker::PathEscapesProject {
-            path: dir.to_path_buf(),
-            resolved_ancestor: fs::read_link(dir).unwrap_or_else(|_| dir.to_path_buf()),
+        let resolved = fs::canonicalize(dir).map_err(|_| {
+            let link = fs::read_link(dir).unwrap_or_else(|_| dir.to_path_buf());
+            anyhow!("{}", path_escapes_blocker(dir, &link))
         })?;
         if !resolved.starts_with(canonical_root) {
-            return Err(HardBlocker::PathEscapesProject {
-                path: dir.to_path_buf(),
-                resolved_ancestor: resolved,
-            }
-            .into());
+            bail!("{}", path_escapes_blocker(dir, &resolved));
         }
     }
 
-    fs::create_dir_all(dir)
-        .map_err(|e| AppError::io(format!("creating directory '{}'", dir.display()), e))?;
+    fs::create_dir_all(dir).with_context(|| format!("creating directory '{}'", dir.display()))?;
 
-    let resolved = fs::canonicalize(dir).map_err(|e| {
-        AppError::io(format!("canonicalizing directory '{}'", dir.display()), e)
-    })?;
+    let resolved = fs::canonicalize(dir)
+        .with_context(|| format!("canonicalizing directory '{}'", dir.display()))?;
     if !resolved.starts_with(canonical_root) {
-        return Err(HardBlocker::PathEscapesProject {
-            path: dir.to_path_buf(),
-            resolved_ancestor: resolved,
-        }
-        .into());
+        bail!("{}", path_escapes_blocker(dir, &resolved));
     }
     for prot in protected {
         let prot_resolved = canonicalize_or_lexical(prot);
         if resolved.starts_with(&prot_resolved) || prot_resolved.starts_with(&resolved) {
-            return Err(HardBlocker::PathOverlapsProtected {
-                path: dir.to_path_buf(),
-                protected: prot.clone(),
-            }
-            .into());
+            bail!("{}", path_overlaps_blocker(dir, prot));
         }
     }
     Ok(resolved)
@@ -541,19 +523,12 @@ pub fn relative_symlink_target(link_path: &Path, canonical_skill_path: &Path) ->
 
 /// Returns `true` iff `link_path` exists as a symlink (`lstat`) whose target resolved
 /// relative to `link_path.parent()` lexical-normalizes to `<project_root>/.agents/skills/<skill>`.
-pub fn is_managed_symlink(
-    link_path: &Path,
-    project_root: &Path,
-    skill: &str,
-) -> Result<bool, AppError> {
+pub fn is_managed_symlink(link_path: &Path, project_root: &Path, skill: &str) -> Result<bool> {
     let meta = match fs::symlink_metadata(link_path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => {
-            return Err(AppError::io(
-                format!("stat symlink '{}'", link_path.display()),
-                e,
-            ));
+            return Err(e).with_context(|| format!("stat symlink '{}'", link_path.display()));
         }
     };
     if !meta.file_type().is_symlink() {
@@ -561,7 +536,7 @@ pub fn is_managed_symlink(
     }
 
     let raw_target = fs::read_link(link_path)
-        .map_err(|e| AppError::io(format!("reading symlink '{}'", link_path.display()), e))?;
+        .with_context(|| format!("reading symlink '{}'", link_path.display()))?;
     let base_dir = link_path.parent().unwrap_or(project_root);
     let resolved = lexical_normalize(&base_dir.join(&raw_target));
     let expected = lexical_normalize(&project_root.join(".agents").join("skills").join(skill));
@@ -578,15 +553,14 @@ pub fn is_managed_symlink(
 }
 
 /// Atomically writes `bytes` to `dest` via a unique sibling temp file + `sync_data` + `rename`.
-pub fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> Result<(), AppError> {
-    let parent = dest.parent().ok_or_else(|| AppError::InvalidProjectRoot {
-        path: dest.to_path_buf(),
-        reason: "destination path has no parent directory".to_string(),
+pub fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = dest.parent().ok_or_else(|| {
+        anyhow!(
+            "invalid project root '{}': destination path has no parent directory",
+            dest.display()
+        )
     })?;
-    let file_name = dest
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("file");
+    let file_name = dest.file_name().and_then(|s| s.to_str()).unwrap_or("file");
     let nonce = generate_nonce_hex16();
     let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{nonce}", std::process::id()));
 
@@ -604,10 +578,7 @@ pub fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> Result<(), AppError> {
 
     if let Err(err) = write_res {
         let _ = fs::remove_file(&tmp_path);
-        return Err(AppError::io(
-            format!("atomic write to '{}'", dest.display()),
-            err,
-        ));
+        return Err(err).with_context(|| format!("atomic write to '{}'", dest.display()));
     }
     Ok(())
 }
@@ -624,7 +595,7 @@ pub fn copy_skill_staged(
     tmp: &PendingCleanup,
     old: &PendingCleanup,
     protected: &[PathBuf],
-) -> Result<(), AppError> {
+) -> Result<()> {
     copy_skill_staged_with_hook(project_root, src, dest, tmp, old, protected, || Ok(()))
 }
 
@@ -639,22 +610,27 @@ pub fn copy_skill_staged_with_hook<F>(
     old: &PendingCleanup,
     protected: &[PathBuf],
     before_second_rename: F,
-) -> Result<(), AppError>
+) -> Result<()>
 where
-    F: FnOnce() -> Result<(), AppError>,
+    F: FnOnce() -> Result<()>,
 {
     if tmp.op != CleanupOp::Tmp || old.op != CleanupOp::Old || tmp.skill != old.skill {
-        return Err(HardBlocker::InvalidCleanupRecord {
-            reason: "copy_skill_staged requires matching Tmp and Old records for the same skill"
-                .to_string(),
-        }
-        .into());
+        bail!(
+            "{}",
+            invalid_cleanup_blocker(
+                "copy_skill_staged requires matching Tmp and Old records for the same skill"
+            )
+        );
     }
 
     let canonical_root = canonicalize_project_root(project_root)?;
-    let tmp_path = tmp.resolve_path(project_root, protected)?;
-    let old_path = old.resolve_path(project_root, protected)?;
-    check_containment(dest, &canonical_root, protected)?;
+    let tmp_path = tmp
+        .resolve_path(project_root, protected)
+        .map_err(|b| anyhow!("{b}"))?;
+    let old_path = old
+        .resolve_path(project_root, protected)
+        .map_err(|b| anyhow!("{b}"))?;
+    check_containment(dest, &canonical_root, protected).map_err(|b| anyhow!("{b}"))?;
 
     let skills_dir = project_root.join(".agents").join("skills");
     ensure_dir_contained(&skills_dir, &canonical_root, protected)?;
@@ -672,14 +648,11 @@ where
     if dest_exists {
         fs::rename(dest, &old_path).map_err(|e| {
             let _ = fs::remove_dir_all(&tmp_path);
-            AppError::io(
-                format!(
-                    "moving existing '{}' to backup '{}'",
-                    dest.display(),
-                    old_path.display()
-                ),
-                e,
-            )
+            anyhow::Error::new(e).context(format!(
+                "moving existing '{}' to backup '{}'",
+                dest.display(),
+                old_path.display()
+            ))
         })?;
 
         // Fault-injection hook runs here to simulate a crash between the two renames;
@@ -689,34 +662,26 @@ where
         if let Err(err) = fs::rename(&tmp_path, dest) {
             let _ = fs::rename(&old_path, dest);
             let _ = fs::remove_dir_all(&tmp_path);
-            return Err(AppError::io(
+            return Err(err).with_context(|| {
                 format!(
                     "renaming staged '{}' into '{}'",
                     tmp_path.display(),
                     dest.display()
-                ),
-                err,
-            ));
+                )
+            });
         }
 
-        fs::remove_dir_all(&old_path).map_err(|e| {
-            AppError::io(
-                format!("removing backup directory '{}'", old_path.display()),
-                e,
+        fs::remove_dir_all(&old_path)
+            .with_context(|| format!("removing backup directory '{}'", old_path.display()))?;
+    } else if let Err(err) = fs::rename(&tmp_path, dest) {
+        let _ = fs::remove_dir_all(&tmp_path);
+        return Err(err).with_context(|| {
+            format!(
+                "renaming staged '{}' into '{}'",
+                tmp_path.display(),
+                dest.display()
             )
-        })?;
-    } else {
-        if let Err(err) = fs::rename(&tmp_path, dest) {
-            let _ = fs::remove_dir_all(&tmp_path);
-            return Err(AppError::io(
-                format!(
-                    "renaming staged '{}' into '{}'",
-                    tmp_path.display(),
-                    dest.display()
-                ),
-                err,
-            ));
-        }
+        });
     }
 
     Ok(())
@@ -728,26 +693,26 @@ pub fn remove_dir_atomic(
     dir: &Path,
     del: &PendingCleanup,
     protected: &[PathBuf],
-) -> Result<(), AppError> {
+) -> Result<()> {
     if del.op != CleanupOp::Del {
-        return Err(HardBlocker::InvalidCleanupRecord {
-            reason: "remove_dir_atomic requires a Del cleanup record".to_string(),
-        }
-        .into());
+        bail!(
+            "{}",
+            invalid_cleanup_blocker("remove_dir_atomic requires a Del cleanup record")
+        );
     }
 
     let canonical_root = canonicalize_project_root(project_root)?;
-    check_containment(dir, &canonical_root, protected)?;
-    let del_path = del.resolve_path(project_root, protected)?;
+    check_containment(dir, &canonical_root, protected).map_err(|b| anyhow!("{b}"))?;
+    let del_path = del
+        .resolve_path(project_root, protected)
+        .map_err(|b| anyhow!("{b}"))?;
 
     let meta = match fs::symlink_metadata(dir) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => {
-            return Err(AppError::io(
-                format!("checking directory '{}' before removal", dir.display()),
-                e,
-            ));
+            return Err(e)
+                .with_context(|| format!("checking directory '{}' before removal", dir.display()));
         }
     };
 
@@ -756,25 +721,19 @@ pub fn remove_dir_atomic(
     }
 
     if meta.is_dir() {
-        fs::rename(dir, &del_path).map_err(|e| {
-            AppError::io(
-                format!(
-                    "moving '{}' to staging delete path '{}'",
-                    dir.display(),
-                    del_path.display()
-                ),
-                e,
+        fs::rename(dir, &del_path).with_context(|| {
+            format!(
+                "moving '{}' to staging delete path '{}'",
+                dir.display(),
+                del_path.display()
             )
         })?;
-        fs::remove_dir_all(&del_path).map_err(|e| {
-            AppError::io(
-                format!("removing staged delete directory '{}'", del_path.display()),
-                e,
-            )
+        fs::remove_dir_all(&del_path).with_context(|| {
+            format!("removing staged delete directory '{}'", del_path.display())
         })?;
     } else {
         fs::remove_file(dir)
-            .map_err(|e| AppError::io(format!("removing file/symlink '{}'", dir.display()), e))?;
+            .with_context(|| format!("removing file/symlink '{}'", dir.display()))?;
     }
 
     Ok(())
@@ -782,17 +741,18 @@ pub fn remove_dir_atomic(
 
 /// Validates **every** [`PendingCleanup`] record via `resolve_path` before deleting anything.
 ///
-/// Aborts immediately with a Class A [`HardBlocker`] if any record is invalid, leaving
-/// all entries untouched on disk.
+/// Returns `Ok(Some(blocker))` if any record is invalid, leaving all entries untouched on disk.
 pub fn cleanup_recorded_entries(
     project_root: &Path,
     records: &[PendingCleanup],
     protected: &[PathBuf],
-) -> Result<(), AppError> {
+) -> Result<Option<HardBlocker>> {
     let mut resolved_targets = Vec::with_capacity(records.len());
     for record in records {
-        let path = record.resolve_path(project_root, protected)?;
-        resolved_targets.push(path);
+        match record.resolve_path(project_root, protected) {
+            Ok(path) => resolved_targets.push(path),
+            Err(blocker) => return Ok(Some(blocker)),
+        }
     }
 
     for path in resolved_targets {
@@ -800,42 +760,33 @@ pub fn cleanup_recorded_entries(
             Ok(_) => remove_any_entry(&path)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                return Err(AppError::io(
-                    format!("inspecting cleanup entry '{}'", path.display()),
-                    e,
-                ));
+                return Err(e)
+                    .with_context(|| format!("inspecting cleanup entry '{}'", path.display()));
             }
         }
     }
 
-    Ok(())
+    Ok(None)
 }
 
-fn remove_any_entry(path: &Path) -> Result<(), AppError> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| AppError::io(format!("stat '{}'", path.display()), e))?;
+fn remove_any_entry(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path).with_context(|| format!("stat '{}'", path.display()))?;
     if meta.is_dir() && !meta.file_type().is_symlink() {
         fs::remove_dir_all(path)
-            .map_err(|e| AppError::io(format!("removing directory '{}'", path.display()), e))?;
+            .with_context(|| format!("removing directory '{}'", path.display()))?;
     } else {
-        fs::remove_file(path)
-            .map_err(|e| AppError::io(format!("removing entry '{}'", path.display()), e))?;
+        fs::remove_file(path).with_context(|| format!("removing entry '{}'", path.display()))?;
     }
     Ok(())
 }
 
-fn copy_skill_tree(src: &Path, dst: &Path) -> Result<(), AppError> {
-    fs::create_dir_all(dst)
-        .map_err(|e| AppError::io(format!("creating staging dir '{}'", dst.display()), e))?;
+fn copy_skill_tree(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst).with_context(|| format!("creating staging dir '{}'", dst.display()))?;
 
     let mut iter = WalkDir::new(src).follow_links(false).into_iter();
     while let Some(entry_res) = iter.next() {
-        let entry = entry_res.map_err(|e| {
-            let io_err = e
-                .into_io_error()
-                .unwrap_or_else(|| std::io::Error::other("walkdir failure"));
-            AppError::io(format!("walking skill source '{}'", src.display()), io_err)
-        })?;
+        let entry =
+            entry_res.with_context(|| format!("walking skill source '{}'", src.display()))?;
 
         let name = entry.file_name().to_string_lossy();
         if entry.depth() > 0 && (name == ".DS_Store" || name == ".git") {
@@ -852,43 +803,35 @@ fn copy_skill_tree(src: &Path, dst: &Path) -> Result<(), AppError> {
         let rel = entry
             .path()
             .strip_prefix(src)
-            .map_err(|e| AppError::io("stripping skill source prefix", std::io::Error::other(e)))?;
+            .context("stripping skill source prefix")?;
         let target = dst.join(rel);
 
         let ftype = entry.file_type();
         if ftype.is_dir() {
-            fs::create_dir_all(&target).map_err(|e| {
-                AppError::io(format!("creating directory '{}'", target.display()), e)
-            })?;
+            fs::create_dir_all(&target)
+                .with_context(|| format!("creating directory '{}'", target.display()))?;
         } else if ftype.is_symlink() {
-            let link_target = fs::read_link(entry.path()).map_err(|e| {
-                AppError::io(format!("reading symlink '{}'", entry.path().display()), e)
-            })?;
-            symlink(&link_target, &target).map_err(|e| {
-                AppError::io(format!("creating symlink '{}'", target.display()), e)
-            })?;
+            let link_target = fs::read_link(entry.path())
+                .with_context(|| format!("reading symlink '{}'", entry.path().display()))?;
+            symlink(&link_target, &target)
+                .with_context(|| format!("creating symlink '{}'", target.display()))?;
         } else if ftype.is_file() {
-            fs::copy(entry.path(), &target).map_err(|e| {
-                AppError::io(
-                    format!(
-                        "copying '{}' to '{}'",
-                        entry.path().display(),
-                        target.display()
-                    ),
-                    e,
+            fs::copy(entry.path(), &target).with_context(|| {
+                format!(
+                    "copying '{}' to '{}'",
+                    entry.path().display(),
+                    target.display()
                 )
             })?;
-            let src_meta = fs::symlink_metadata(entry.path()).map_err(|e| {
-                AppError::io(format!("reading metadata '{}'", entry.path().display()), e)
-            })?;
+            let src_meta = fs::symlink_metadata(entry.path())
+                .with_context(|| format!("reading metadata '{}'", entry.path().display()))?;
             let mode = if src_meta.permissions().mode() & 0o111 != 0 {
                 0o755
             } else {
                 0o644
             };
-            fs::set_permissions(&target, fs::Permissions::from_mode(mode)).map_err(|e| {
-                AppError::io(format!("setting permissions on '{}'", target.display()), e)
-            })?;
+            fs::set_permissions(&target, fs::Permissions::from_mode(mode))
+                .with_context(|| format!("setting permissions on '{}'", target.display()))?;
         }
     }
 
@@ -957,43 +900,54 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use crate::error::{AppError, HardBlocker};
-
     use super::{
-        CleanupOp, PendingCleanup, ProjectLock, atomic_write_bytes, canonicalize_project_root,
-        check_containment, cleanup_recorded_entries, copy_skill_staged, is_managed_symlink,
-        relative_symlink_target, remove_dir_atomic, validate_relative_path, validate_skill_name,
+        CleanupOp, LockOutcome, PendingCleanup, ProjectLock, atomic_write_bytes,
+        canonicalize_project_root, check_containment, cleanup_recorded_entries, copy_skill_staged,
+        is_managed_symlink, relative_symlink_target, remove_dir_atomic, validate_relative_path,
+        validate_skill_name,
     };
 
     #[test]
     fn skill_name_and_relative_path_validation_rejects_traversal() {
         assert!(validate_skill_name("rust-review").is_ok());
-        assert!(matches!(
-            validate_skill_name(""),
-            Err(HardBlocker::InvalidPathSegment { .. })
-        ));
-        assert!(matches!(
-            validate_skill_name(".."),
-            Err(HardBlocker::InvalidPathSegment { .. })
-        ));
-        assert!(matches!(
-            validate_skill_name("a/b"),
-            Err(HardBlocker::InvalidPathSegment { .. })
-        ));
-        assert!(matches!(
-            validate_skill_name("a\\b"),
-            Err(HardBlocker::InvalidPathSegment { .. })
-        ));
+        assert!(
+            validate_skill_name("")
+                .unwrap_err()
+                .to_string()
+                .contains("invalid path segment")
+        );
+        assert!(
+            validate_skill_name("..")
+                .unwrap_err()
+                .to_string()
+                .contains("invalid path segment")
+        );
+        assert!(
+            validate_skill_name("a/b")
+                .unwrap_err()
+                .to_string()
+                .contains("invalid path segment")
+        );
+        assert!(
+            validate_skill_name("a\\b")
+                .unwrap_err()
+                .to_string()
+                .contains("invalid path segment")
+        );
 
         assert!(validate_relative_path(Path::new(".codex/skills")).is_ok());
-        assert!(matches!(
-            validate_relative_path(Path::new("../outside")),
-            Err(HardBlocker::InvalidPathSegment { .. })
-        ));
-        assert!(matches!(
-            validate_relative_path(Path::new("/abs/path")),
-            Err(HardBlocker::InvalidPathSegment { .. })
-        ));
+        assert!(
+            validate_relative_path(Path::new("../outside"))
+                .unwrap_err()
+                .to_string()
+                .contains("invalid path segment")
+        );
+        assert!(
+            validate_relative_path(Path::new("/abs/path"))
+                .unwrap_err()
+                .to_string()
+                .contains("invalid path segment")
+        );
     }
 
     #[test]
@@ -1013,7 +967,7 @@ mod tests {
         symlink(&outside, project.join(".codex/skills")).unwrap();
         let escaped = project.join(".codex/skills/my-skill");
         let err = check_containment(&escaped, &canonical_root, &protected).unwrap_err();
-        assert!(matches!(err, HardBlocker::PathEscapesProject { .. }));
+        assert!(err.to_string().contains("escapes project root"));
 
         // Contained path passes.
         let safe = project.join(".agents/skills/my-skill");
@@ -1027,12 +981,13 @@ mod tests {
             &protected,
         )
         .unwrap_err();
-        assert!(matches!(
-            err,
-            HardBlocker::PathEscapesProject { .. } | HardBlocker::PathOverlapsProtected { .. }
-        ));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("escapes project root") || msg.contains("overlaps protected directory"),
+            "{msg}"
+        );
 
-        // Direct overlap with protected path inside project root is caught as PathOverlapsProtected.
+        // Direct overlap with protected path inside project root is caught as overlap.
         let inner_prot = project.join(".skills-manager");
         fs::create_dir_all(&inner_prot).unwrap();
         let inner_prot_canon = fs::canonicalize(&inner_prot).unwrap();
@@ -1042,7 +997,7 @@ mod tests {
             &[inner_prot_canon],
         )
         .unwrap_err();
-        assert!(matches!(err, HardBlocker::PathOverlapsProtected { .. }));
+        assert!(err.to_string().contains("overlaps protected directory"));
     }
 
     #[test]
@@ -1051,7 +1006,9 @@ mod tests {
         let project = tmp.path().join("proj");
         fs::create_dir_all(&project).unwrap();
 
-        let lock1 = ProjectLock::try_acquire(&project, &[]).unwrap();
+        let LockOutcome::Acquired(lock1) = ProjectLock::try_acquire(&project, &[]).unwrap() else {
+            panic!("expected lock acquisition");
+        };
         let lock_path = lock1.path().to_path_buf();
         assert_eq!(
             lock_path,
@@ -1060,15 +1017,24 @@ mod tests {
         assert!(lock_path.is_file());
         assert!(!project.join(".agents").exists());
 
-        let err = ProjectLock::try_acquire(&project, &[]).unwrap_err();
-        assert!(matches!(err, AppError::HardBlocked(HardBlocker::LockHeld { .. })));
+        let LockOutcome::Blocked(blocker) = ProjectLock::try_acquire(&project, &[]).unwrap() else {
+            panic!("expected lock contention blocker");
+        };
+        assert!(
+            blocker
+                .to_string()
+                .contains("is held by another agent-env process")
+        );
 
         drop(lock1);
         // Lock file remains on disk after drop to avoid flock inode race.
         assert!(lock_path.exists());
 
         // Re-acquiring succeeds once dropped.
-        let _lock2 = ProjectLock::try_acquire(&project, &[]).unwrap();
+        assert!(matches!(
+            ProjectLock::try_acquire(&project, &[]).unwrap(),
+            LockOutcome::Acquired(_)
+        ));
     }
 
     #[test]
@@ -1114,7 +1080,10 @@ mod tests {
         assert!(dest.join("SKILL.md").exists());
         assert!(!dest.join(".git").exists());
         assert!(!dest.join(".DS_Store").exists());
-        let mode = fs::metadata(dest.join("run.sh")).unwrap().permissions().mode();
+        let mode = fs::metadata(dest.join("run.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_ne!(mode & 0o111, 0);
 
         // Simulate second rename failure: place a directory at `dest` via hook? Actually if we
@@ -1143,7 +1112,7 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(matches!(err, AppError::Io { .. }));
+        assert!(err.downcast_ref::<std::io::Error>().is_some());
         assert!(dest.join("existing.txt").exists());
         assert!(!old_path2.exists());
         assert!(!tmp_path2.exists());
@@ -1178,16 +1147,22 @@ mod tests {
                 nonce: "0123456789abcdef".to_string(),
             },
         ];
-        let err = cleanup_recorded_entries(&project, &bad_records, &[]).unwrap_err();
-        assert!(matches!(
-            err,
-            AppError::HardBlocked(HardBlocker::InvalidCleanupRecord { .. })
-        ));
+        let blocker = cleanup_recorded_entries(&project, &bad_records, &[])
+            .unwrap()
+            .expect("expected invalid cleanup record blocker");
+        assert!(
+            blocker
+                .to_string()
+                .contains("invalid pending_cleanup record")
+        );
         assert!(valid_tmp.exists());
         assert!(docs.join("keep.md").exists());
 
         // Valid cleanup deletes only the recorded entry and preserves .old-review-notes.
-        cleanup_recorded_entries(&project, &bad_records[..1], &[]).unwrap();
+        assert_eq!(
+            cleanup_recorded_entries(&project, &bad_records[..1], &[]).unwrap(),
+            None
+        );
         assert!(!valid_tmp.exists());
         assert!(notes.join("SKILL.md").exists());
 

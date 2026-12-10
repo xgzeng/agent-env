@@ -3,10 +3,10 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
 
-use agent_env::engine::MutationIntent;
 use crate::tui::app::{
     AppState, ListItem, MainTab, ModalState, PresetFold, StatusFilter, ViewMode,
 };
+use agent_env::engine::MutationIntent;
 
 use super::ui::MouseTargets;
 

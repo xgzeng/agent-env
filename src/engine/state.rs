@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result};
+
 use crate::config::Manifest;
-use crate::error::AppError;
 use crate::fs_ops::is_managed_symlink;
 use crate::git::{GitAwareness, inspect_git_awareness};
 use crate::hash::{find_embedded_git, hash_skill_dir};
@@ -180,7 +181,7 @@ pub fn evaluate_project(
     catalog: &Catalog,
     manifest: &Manifest,
     ledger: &StateLedger,
-) -> Result<ProjectState, AppError> {
+) -> Result<ProjectState> {
     evaluate_project_with_known_mcp_presets(
         project_root,
         catalog,
@@ -198,7 +199,7 @@ pub fn evaluate_project_with_known_mcp_presets(
     manifest: &Manifest,
     ledger: &StateLedger,
     known_mcp_presets: &BTreeSet<String>,
-) -> Result<ProjectState, AppError> {
+) -> Result<ProjectState> {
     // 1. Preset resolution & membership map
     let mut preset_members: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for preset in &catalog.presets {
@@ -421,10 +422,8 @@ pub fn evaluate_project_with_known_mcp_presets(
                         missing_links.push(rel.clone());
                     }
                     Err(e) => {
-                        return Err(AppError::io(
-                            format!("inspecting symlink '{}'", abs.display()),
-                            e,
-                        ));
+                        return Err(e)
+                            .with_context(|| format!("inspecting symlink '{}'", abs.display()));
                     }
                     Ok(_) => {
                         if !is_managed_symlink(&abs, project_root, &name)? {

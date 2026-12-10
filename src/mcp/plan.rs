@@ -4,11 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Result, anyhow};
+
+use crate::blocker::ConfirmableBlocker;
 use crate::config::Manifest;
-use crate::error::{AppError, ConfirmableBlocker};
 use crate::skills_manager::Catalog;
 
-use super::adapters::{NativeConfig, NativeEntry, render_with_capabilities};
+use super::adapters::{NativeConfig, NativeEntry, RenderOutcome, render_with_capabilities};
 use super::capabilities::Capabilities;
 use super::eligible_agents;
 use super::journal::{
@@ -219,7 +221,7 @@ impl Snapshot {
         registry_path: &Path,
         catalog: &Catalog,
         protected: &[PathBuf],
-    ) -> Result<Self, AppError> {
+    ) -> Result<Self> {
         let state = State::read_snapshot(root, protected)?;
         let files = Target::ALL
             .into_iter()
@@ -291,7 +293,7 @@ impl Snapshot {
                     .unwrap_or_else(|| {
                         Err("Target eligibility changed. Refresh the project.".into())
                     })
-                    .map_err(|reason| AppError::McpApply { reason })
+                    .map_err(|reason| anyhow!("MCP apply stopped: {reason}"))
             },
         )
     }
@@ -300,11 +302,11 @@ impl Snapshot {
 fn plan_from(
     registry_path: &Path,
     load: &registry::RegistryLoad,
-    state: Result<(State, Option<Fingerprint>), AppError>,
+    state: Result<(State, Option<Fingerprint>)>,
     manifest: &Manifest,
     catalog: &Catalog,
     capabilities: impl Fn(Target) -> Capabilities,
-    read: impl Fn(Target) -> Result<Option<Vec<u8>>, AppError>,
+    read: impl Fn(Target) -> Result<Option<Vec<u8>>>,
 ) -> Plan {
     plan_scoped_from(
         registry_path,
@@ -320,11 +322,11 @@ fn plan_from(
 fn plan_scoped_from(
     registry_path: &Path,
     load: &registry::RegistryLoad,
-    state: Result<(State, Option<Fingerprint>), AppError>,
+    state: Result<(State, Option<Fingerprint>)>,
     scope: (&Manifest, Option<&BTreeSet<String>>),
     catalog: &Catalog,
     capabilities: impl Fn(Target) -> Capabilities,
-    read: impl Fn(Target) -> Result<Option<Vec<u8>>, AppError>,
+    read: impl Fn(Target) -> Result<Option<Vec<u8>>>,
 ) -> Plan {
     let (manifest, scope) = scope;
     let supported = Target::ALL
@@ -451,7 +453,7 @@ fn plan_file(
     inputs: FileInputs<'_>,
     source: Option<&[u8]>,
     blockers: &mut Vec<String>,
-) -> Result<FilePlan, AppError> {
+) -> Result<FilePlan> {
     let target = inputs.target;
     if inputs.pending.is_some() {
         inputs.capabilities.require_recovery(target)?;
@@ -525,9 +527,9 @@ fn plan_file(
                     &inputs.registry.servers[&id],
                     inputs.capabilities,
                 ) {
-                    Ok(entry) => entry,
-                    Err(error) => {
-                        blockers.push(entry_error(target, &id, &error.to_string()));
+                    RenderOutcome::Rendered(entry) => entry,
+                    RenderOutcome::Unsupported(reason) => {
+                        blockers.push(entry_error(target, &id, reason));
                         file.statuses
                             .insert(id, DeploymentStatus::UnsupportedMapping);
                         continue;
@@ -633,11 +635,11 @@ pub(crate) fn read_native(
     root: &Path,
     target: Target,
     protected: &[PathBuf],
-) -> Result<Option<Vec<u8>>, AppError> {
+) -> Result<Option<Vec<u8>>> {
     read_project_file(root, Path::new(target.relative_path()), protected)
 }
 
-fn entry_state(target: Target, entry: Option<&NativeEntry>) -> Result<EntryState, AppError> {
+fn entry_state(target: Target, entry: Option<&NativeEntry>) -> Result<EntryState> {
     match entry {
         Some(entry) => Ok(EntryState::Present(entry.fingerprint(target)?)),
         None => Ok(EntryState::Absent),

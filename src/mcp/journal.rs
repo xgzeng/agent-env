@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::error::AppError;
 use crate::fs_ops::ProjectLock;
 use crate::project_state::{self, Section};
 
@@ -192,14 +192,14 @@ impl State {
     /// # Errors
     ///
     /// Reports unsafe paths, unreadable state, invalid records, and unsupported versions.
-    pub fn load(root: &Path, protected: &[PathBuf]) -> Result<Self, AppError> {
+    pub fn load(root: &Path, protected: &[PathBuf]) -> Result<Self> {
         Self::read_snapshot(root, protected).map(|(state, _)| state)
     }
 
     pub(crate) fn read_snapshot(
         root: &Path,
         protected: &[PathBuf],
-    ) -> Result<(Self, Option<Fingerprint>), AppError> {
+    ) -> Result<(Self, Option<Fingerprint>)> {
         match project_state::read_section(root, protected, Section::Mcp)? {
             Some(section) => {
                 let snapshot = Fingerprint::from_bytes(section.to_string().as_bytes());
@@ -213,7 +213,7 @@ impl State {
     }
 
     /// Writes MCP ownership and recovery state under the acquired project lock.
-    pub fn save(&self, lock: &ProjectLock, protected: &[PathBuf]) -> Result<(), AppError> {
+    pub fn save(&self, lock: &ProjectLock, protected: &[PathBuf]) -> Result<()> {
         project_state::write_section(lock, protected, Section::Mcp, self)
     }
 
@@ -222,20 +222,19 @@ impl State {
     /// # Errors
     ///
     /// Rejects invalid records and unknown versions.
-    fn decode(path: &Path, section: toml::Table) -> Result<Self, AppError> {
-        let invalid = |reason| AppError::InvalidMcpState {
-            path: path.to_path_buf(),
-            reason,
-        };
+    fn decode(path: &Path, section: toml::Table) -> Result<Self> {
+        let invalid =
+            |reason: &'static str| anyhow!("invalid MCP state '{}': {reason}", path.display());
         let state: Self = section
             .try_into()
             .map_err(|_| invalid("invalid state structure"))?;
         if state.version != STATE_VERSION {
-            return Err(AppError::UnsupportedVersion {
-                path: path.to_path_buf(),
-                found: state.version,
-                max_supported: STATE_VERSION,
-            });
+            bail!(
+                "unsupported schema version {} in '{}' (max supported: {}); please upgrade agent-env",
+                state.version,
+                path.display(),
+                STATE_VERSION
+            );
         }
         if state
             .owned
@@ -272,7 +271,6 @@ mod tests {
     use serde_json::json;
 
     use super::{EntryState, Fingerprint, Ownership, Recovery, State, Transition};
-    use crate::error::AppError;
 
     #[test]
     fn classifies_each_entry_and_binds_approval_to_the_exact_change() {
@@ -321,8 +319,9 @@ mod tests {
         );
         let invalid = format!(r#"version = "{secret}""#).parse().unwrap();
         let err = State::decode(Path::new(".agent-env.lock"), invalid).unwrap_err();
-        assert!(matches!(err, AppError::InvalidMcpState { .. }));
-        assert!(!err.to_string().contains(secret));
+        let msg = format!("{err:#}");
+        assert!(msg.contains("invalid MCP state"), "{msg}");
+        assert!(!msg.contains(secret));
     }
 
     #[test]
@@ -333,12 +332,9 @@ mod tests {
 [pending.codex.staging]
 filename = "../config.toml"
 "#;
-        assert!(matches!(
-            State::decode(Path::new(".agent-env.lock"), data.parse().unwrap()),
-            Err(AppError::InvalidMcpState {
-                reason: "invalid staging filename",
-                ..
-            })
-        ));
+        let err = State::decode(Path::new(".agent-env.lock"), data.parse().unwrap()).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("invalid MCP state"), "{msg}");
+        assert!(msg.contains("invalid staging filename"), "{msg}");
     }
 }

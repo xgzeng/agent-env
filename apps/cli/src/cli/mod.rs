@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::anyhow;
 use clap::{Args, Parser, Subcommand};
 
+use crate::tui;
 use agent_env::config::{Manifest, resolve_project_root};
 use agent_env::engine::plan::SelectionAction;
 use agent_env::engine::{
@@ -22,7 +23,6 @@ use agent_env::mcp::{
     plan as mcp_plan, registry,
 };
 use agent_env::skills_manager::{Catalog, load_agents_catalog, load_catalog};
-use crate::tui;
 
 /// Manage project-level coding agent skills and MCP servers.
 #[derive(Debug, Parser)]
@@ -444,7 +444,7 @@ pub fn run() -> anyhow::Result<()> {
     }
 }
 
-fn sync_intent(update: bool, skills_only: bool) -> Result<MutationIntent, agent_env::error::AppError> {
+fn sync_intent(update: bool, skills_only: bool) -> anyhow::Result<MutationIntent> {
     let skills = MutationIntent::Sync { update };
     if skills_only {
         Ok(skills)
@@ -612,7 +612,7 @@ fn sync_mcp(
         } else {
             print!("{preview}");
         }
-        return mcp_commands::validate(&plan, approval).map_err(Into::into);
+        return mcp_commands::validate(&plan, approval);
     }
 
     let outcome = mcp_commands::sync(root, &path, catalog, &protected, approval)?;

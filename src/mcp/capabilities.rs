@@ -59,17 +59,15 @@ impl Capabilities {
         }
     }
 
-    pub fn require_recovery(self, target: Target) -> Result<(), crate::error::AppError> {
+    pub fn require_recovery(self, target: Target) -> anyhow::Result<()> {
         if self.recovery {
             Ok(())
         } else {
-            Err(crate::error::AppError::McpApply {
-                reason: format!(
-                    "MCP recovery for {} at '{}' is unverified on this platform",
-                    target.agent_key(),
-                    target.relative_path()
-                ),
-            })
+            anyhow::bail!(
+                "MCP apply stopped: MCP recovery for {} at '{}' is unverified on this platform",
+                target.agent_key(),
+                target.relative_path()
+            )
         }
     }
 }

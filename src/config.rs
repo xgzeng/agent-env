@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::error::AppError;
 use crate::fs_ops::{
     atomic_write_bytes, canonicalize_project_root, check_containment, lexical_normalize,
 };
@@ -220,30 +220,26 @@ impl Manifest {
     ///
     /// Rejects unreadable or malformed manifests, unknown top-level fields, and
     /// unsupported schema versions. Unknown selection keys inside tables are preserved.
-    pub fn load(project_root: &Path) -> Result<Self, AppError> {
+    pub fn load(project_root: &Path) -> Result<Self> {
         let path = Self::path_in(project_root);
         let raw = match fs::read_to_string(&path) {
             Ok(s) => s,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => {
-                return Err(AppError::io(
-                    format!("reading manifest '{}'", path.display()),
-                    e,
-                ));
+                return Err(e).with_context(|| format!("reading manifest '{}'", path.display()));
             }
         };
 
-        let manifest: Self = toml::from_str(&raw).map_err(|source| AppError::ConfigParse {
-            path: path.clone(),
-            source,
-        })?;
+        let manifest: Self = toml::from_str(&raw)
+            .with_context(|| format!("failed to parse manifest '{}'", path.display()))?;
 
         if manifest.version == 0 || manifest.version > CURRENT_MANIFEST_VERSION {
-            return Err(AppError::UnsupportedVersion {
-                path,
-                found: manifest.version,
-                max_supported: CURRENT_MANIFEST_VERSION,
-            });
+            bail!(
+                "unsupported schema version {} in '{}' (max supported: {}); please upgrade agent-env",
+                manifest.version,
+                path.display(),
+                CURRENT_MANIFEST_VERSION
+            );
         }
 
         Ok(manifest)
@@ -255,18 +251,18 @@ impl Manifest {
     pub fn normalize(&mut self) {}
 
     /// Serializes a normalized copy of this manifest to deterministic TOML text.
-    pub fn to_toml_string(&self) -> Result<String, AppError> {
+    pub fn to_toml_string(&self) -> Result<String> {
         let mut normalized = self.clone();
         normalized.normalize();
-        let body = toml::to_string_pretty(&normalized)?;
+        let body = toml::to_string_pretty(&normalized).context("failed to serialize manifest")?;
         Ok(format!("{MANIFEST_HEADER}{body}"))
     }
 
     /// Containment-checks and atomically writes `.agent-env.toml`.
-    pub fn save(&self, project_root: &Path, protected: &[PathBuf]) -> Result<(), AppError> {
+    pub fn save(&self, project_root: &Path, protected: &[PathBuf]) -> Result<()> {
         let path = Self::path_in(project_root);
         let canonical_root = canonicalize_project_root(project_root)?;
-        check_containment(&path, &canonical_root, protected)?;
+        check_containment(&path, &canonical_root, protected).map_err(|b| anyhow!("{b}"))?;
         let content = self.to_toml_string()?;
         atomic_write_bytes(&path, content.as_bytes())
     }
@@ -277,7 +273,7 @@ impl Manifest {
 /// # Errors
 ///
 /// Returns an error if the explicit path is missing, inaccessible, or not a directory.
-pub fn resolve_project_root(explicit: Option<&Path>, cwd: &Path) -> Result<PathBuf, AppError> {
+pub fn resolve_project_root(explicit: Option<&Path>, cwd: &Path) -> Result<PathBuf> {
     let Some(path) = explicit else {
         return Ok(cwd.to_path_buf());
     };
@@ -286,28 +282,23 @@ pub fn resolve_project_root(explicit: Option<&Path>, cwd: &Path) -> Result<PathB
     } else {
         lexical_normalize(&cwd.join(path))
     };
-    let metadata = fs::metadata(&candidate).map_err(|error| AppError::InvalidProjectRoot {
-        path: candidate.clone(),
-        reason: error.to_string(),
-    })?;
+    let metadata = fs::metadata(&candidate)
+        .map_err(|error| anyhow!("invalid project root '{}': {error}", candidate.display()))?;
     if !metadata.is_dir() {
-        return Err(AppError::InvalidProjectRoot {
-            path: candidate,
-            reason: "path is not a directory".to_string(),
-        });
+        bail!(
+            "invalid project root '{}': path is not a directory",
+            candidate.display()
+        );
     }
     Ok(candidate)
 }
 
 /// Computes the SHA-256 hash of raw file bytes at `path`, or `Ok(None)` if absent.
-pub fn snapshot_hash(path: &Path) -> Result<Option<[u8; 32]>, AppError> {
+pub fn snapshot_hash(path: &Path) -> Result<Option<[u8; 32]>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(Sha256::digest(&bytes).into())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(AppError::io(
-            format!("reading snapshot file '{}'", path.display()),
-            e,
-        )),
+        Err(e) => Err(e).with_context(|| format!("reading snapshot file '{}'", path.display())),
     }
 }
 
@@ -316,8 +307,6 @@ mod tests {
     use std::fs;
 
     use tempfile::TempDir;
-
-    use crate::error::AppError;
 
     use super::{MANIFEST_FILE_NAME, Manifest, resolve_project_root, snapshot_hash};
 
@@ -350,7 +339,9 @@ mod tests {
         );
         for invalid in [tmp.path().join("does-not-exist"), manifest] {
             let err = resolve_project_root(Some(&invalid), &nested).unwrap_err();
-            assert!(matches!(err, AppError::InvalidProjectRoot { path, .. } if path == invalid));
+            let msg = format!("{err:#}");
+            assert!(msg.contains("invalid project root"), "{msg}");
+            assert!(msg.contains(&invalid.display().to_string()), "{msg}");
         }
     }
 
@@ -420,14 +411,9 @@ mod tests {
         // Unsupported version fails fast
         fs::write(Manifest::path_in(&proj), "version = 99\n").unwrap();
         let err = Manifest::load(&proj).unwrap_err();
-        assert!(matches!(
-            err,
-            AppError::UnsupportedVersion {
-                found: 99,
-                max_supported: 1,
-                ..
-            }
-        ));
+        let msg = format!("{err:#}");
+        assert!(msg.contains("unsupported schema version 99"), "{msg}");
+        assert!(msg.contains("max supported: 1"), "{msg}");
     }
 
     #[test]
@@ -504,10 +490,8 @@ cursor = true
 
         // Legacy [mcp] section is rejected
         fs::write(&path, "version = 1\n[mcp.servers]\nfoo = true\n").unwrap();
-        assert!(matches!(
-            Manifest::load(tmp.path()),
-            Err(AppError::ConfigParse { .. })
-        ));
+        let err = Manifest::load(tmp.path()).unwrap_err();
+        assert!(format!("{err:#}").contains("failed to parse manifest"));
 
         // Unknown fields inside table entry are rejected
         fs::write(
@@ -515,9 +499,7 @@ cursor = true
             "version = 1\n[skills]\nfoo = { enabled = true, extra = 1 }\n",
         )
         .unwrap();
-        assert!(matches!(
-            Manifest::load(tmp.path()),
-            Err(AppError::ConfigParse { .. })
-        ));
+        let err = Manifest::load(tmp.path()).unwrap_err();
+        assert!(format!("{err:#}").contains("failed to parse manifest"));
     }
 }

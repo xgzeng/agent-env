@@ -5,9 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
-
-use crate::error::AppError;
 
 /// Complete catalog loaded from `skills-manager-cli --json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,65 +147,57 @@ pub fn resolve_cli_path_with_env(
         .join("skills-manager-cli")
 }
 
+fn preflight_err(missing_path: &Path, reason: impl std::fmt::Display) -> anyhow::Error {
+    anyhow!(
+        "Skills Manager pre-flight failed at '{}': {reason}. Install or initialize Skills Manager first: https://skillsmanager.dev",
+        missing_path.display()
+    )
+}
+
 /// Pure read-only pre-flight check before ever spawning `skills-manager-cli`.
 ///
 /// Refuses to spawn `skills-manager-cli` unless:
 /// 1. `$HOME/.skills-manager` exists and is a directory.
 /// 2. The resolved `cli_path` exists, is a regular file (following symlinks), and is executable.
 /// 3. `$HOME/.skills-manager/skills-manager.db` exists, is a regular file, and is non-empty.
-pub fn preflight_skills_manager(home: &Path, cli_path: &Path) -> Result<(), AppError> {
+pub fn preflight_skills_manager(home: &Path, cli_path: &Path) -> Result<()> {
     let sm_dir = home.join(".skills-manager");
-    let sm_meta = fs::metadata(&sm_dir).map_err(|e| AppError::SkillsManagerPreflight {
-        missing_path: sm_dir.clone(),
-        reason: e.to_string(),
-    })?;
+    let sm_meta = fs::metadata(&sm_dir).map_err(|e| preflight_err(&sm_dir, e))?;
     if !sm_meta.is_dir() {
-        return Err(AppError::SkillsManagerPreflight {
-            missing_path: sm_dir,
-            reason: "expected a directory".to_string(),
-        });
+        return Err(preflight_err(&sm_dir, "expected a directory"));
     }
 
-    let cli_meta = fs::metadata(cli_path).map_err(|e| AppError::SkillsManagerPreflight {
-        missing_path: cli_path.to_path_buf(),
-        reason: e.to_string(),
-    })?;
+    let cli_meta = fs::metadata(cli_path).map_err(|e| preflight_err(cli_path, e))?;
     if !cli_meta.is_file() {
-        return Err(AppError::SkillsManagerPreflight {
-            missing_path: cli_path.to_path_buf(),
-            reason: "skills-manager-cli path is not a regular file".to_string(),
-        });
+        return Err(preflight_err(
+            cli_path,
+            "skills-manager-cli path is not a regular file",
+        ));
     }
     if cli_meta.permissions().mode() & 0o111 == 0 {
-        return Err(AppError::SkillsManagerPreflight {
-            missing_path: cli_path.to_path_buf(),
-            reason: "skills-manager-cli binary is not executable".to_string(),
-        });
+        return Err(preflight_err(
+            cli_path,
+            "skills-manager-cli binary is not executable",
+        ));
     }
 
     let db_path = sm_dir.join("skills-manager.db");
-    let db_meta = fs::metadata(&db_path).map_err(|e| AppError::SkillsManagerPreflight {
-        missing_path: db_path.clone(),
-        reason: e.to_string(),
-    })?;
+    let db_meta = fs::metadata(&db_path).map_err(|e| preflight_err(&db_path, e))?;
     if !db_meta.is_file() {
-        return Err(AppError::SkillsManagerPreflight {
-            missing_path: db_path,
-            reason: "expected a regular database file".to_string(),
-        });
+        return Err(preflight_err(&db_path, "expected a regular database file"));
     }
     if db_meta.len() == 0 {
-        return Err(AppError::SkillsManagerPreflight {
-            missing_path: db_path,
-            reason: "skills-manager.db is empty (0 bytes)".to_string(),
-        });
+        return Err(preflight_err(
+            &db_path,
+            "skills-manager.db is empty (0 bytes)",
+        ));
     }
 
     Ok(())
 }
 
 /// Loads the Skills Manager catalog using `$HOME` from the process environment.
-pub fn load_catalog(cli_override: Option<&Path>) -> Result<Catalog, AppError> {
+pub fn load_catalog(cli_override: Option<&Path>) -> Result<Catalog> {
     load_catalog_with_home(&catalog_home()?, cli_override)
 }
 
@@ -215,7 +206,7 @@ pub fn load_catalog(cli_override: Option<&Path>) -> Result<Catalog, AppError> {
 /// # Errors
 ///
 /// Reports Skills Manager preflight failures and invalid agent discovery output.
-pub fn load_agents_catalog(cli_override: Option<&Path>) -> Result<Catalog, AppError> {
+pub fn load_agents_catalog(cli_override: Option<&Path>) -> Result<Catalog> {
     let home = catalog_home()?;
     let cli_path = resolve_cli_path(cli_override, &home);
     preflight_skills_manager(&home, &cli_path)?;
@@ -226,28 +217,27 @@ pub fn load_agents_catalog(cli_override: Option<&Path>) -> Result<Catalog, AppEr
     })
 }
 
-fn catalog_home() -> Result<PathBuf, AppError> {
+fn catalog_home() -> Result<PathBuf> {
     env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .ok_or_else(|| AppError::SkillsManagerPreflight {
-            missing_path: PathBuf::from("$HOME/.skills-manager"),
-            reason: "HOME environment variable is not set".to_string(),
+        .ok_or_else(|| {
+            preflight_err(
+                Path::new("$HOME/.skills-manager"),
+                "HOME environment variable is not set",
+            )
         })
 }
 
 /// Runs pure read-only pre-flight checks and sequentially executes
 /// `agents list`, `skills list`, and `presets list` with `--json` (never `--skills-root`).
-pub fn load_catalog_with_home(
-    home: &Path,
-    cli_override: Option<&Path>,
-) -> Result<Catalog, AppError> {
+pub fn load_catalog_with_home(home: &Path, cli_override: Option<&Path>) -> Result<Catalog> {
     let cli_path = resolve_cli_path(cli_override, home);
     load_catalog_with_paths(home, &cli_path)
 }
 
 /// Runs pre-flight and sequential CLI queries against an explicit `home` and `cli_path`.
-pub fn load_catalog_with_paths(home: &Path, cli_path: &Path) -> Result<Catalog, AppError> {
+pub fn load_catalog_with_paths(home: &Path, cli_path: &Path) -> Result<Catalog> {
     preflight_skills_manager(home, cli_path)?;
 
     // Sequential execution is mandatory because skills-manager-cli acquires
@@ -267,16 +257,13 @@ fn run_cli_json<T: for<'de> Deserialize<'de>>(
     home: &Path,
     cli_path: &Path,
     args: &[&str],
-) -> Result<T, AppError> {
+) -> Result<T> {
     let cmd_desc = format!("{} {}", cli_path.display(), args.join(" "));
     let output = Command::new(cli_path)
         .args(args)
         .env("HOME", home)
         .output()
-        .map_err(|e| AppError::SkillsManagerExec {
-            command: cmd_desc.clone(),
-            detail: e.to_string(),
-        })?;
+        .with_context(|| format!("failed running '{cmd_desc}'"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -285,14 +272,11 @@ fn run_cli_json<T: for<'de> Deserialize<'de>>(
         } else {
             format!("exited with status {}: {stderr}", output.status)
         };
-        return Err(AppError::SkillsManagerExec {
-            command: cmd_desc,
-            detail,
-        });
+        bail!("failed running '{cmd_desc}': {detail}");
     }
 
     serde_json::from_slice(&output.stdout)
-        .map_err(|e| AppError::json(format!("parsing output of '{cmd_desc}'"), e))
+        .with_context(|| format!("JSON error (parsing output of '{cmd_desc}')"))
 }
 
 #[cfg(test)]
@@ -302,8 +286,6 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use tempfile::TempDir;
-
-    use crate::error::AppError;
 
     use super::{
         Catalog, load_catalog_with_paths, preflight_skills_manager, resolve_cli_path_with_env,
@@ -339,7 +321,9 @@ mod tests {
 
         // 1. Missing .skills-manager directory
         let err = preflight_skills_manager(&home, &cli_path).unwrap_err();
-        assert!(matches!(err, AppError::SkillsManagerPreflight { .. }));
+        let msg = format!("{err:#}");
+        assert!(msg.contains("Skills Manager pre-flight failed"), "{msg}");
+        assert!(msg.contains("https://skillsmanager.dev"), "{msg}");
         assert!(!home.join(".skills-manager").exists());
 
         // 2. Non-executable CLI
@@ -348,16 +332,20 @@ mod tests {
         fs::set_permissions(&cli_path, fs::Permissions::from_mode(0o644)).unwrap();
         fs::write(home.join(".skills-manager/skills-manager.db"), b"sqlite").unwrap();
         let err = preflight_skills_manager(&home, &cli_path).unwrap_err();
-        assert!(matches!(err, AppError::SkillsManagerPreflight { .. }));
+        assert!(format!("{err:#}").contains("not executable"));
 
         // 3. Empty (0-byte) database
         fs::set_permissions(&cli_path, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(home.join(".skills-manager/skills-manager.db"), b"").unwrap();
         let err = preflight_skills_manager(&home, &cli_path).unwrap_err();
-        assert!(matches!(err, AppError::SkillsManagerPreflight { .. }));
+        assert!(format!("{err:#}").contains("empty (0 bytes)"));
 
         // 4. Valid initialized state passes
-        fs::write(home.join(".skills-manager/skills-manager.db"), b"sqlite-data").unwrap();
+        fs::write(
+            home.join(".skills-manager/skills-manager.db"),
+            b"sqlite-data",
+        )
+        .unwrap();
         preflight_skills_manager(&home, &cli_path).unwrap();
     }
 

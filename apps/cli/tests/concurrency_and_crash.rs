@@ -7,14 +7,20 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 use agent_env::config::Manifest;
-use agent_env::engine::exec::{CommitOutcome, FaultHook, commit_mutation_with_hook};
+use agent_env::engine::exec::{CommitOutcome, FaultHook, InjectedFault, commit_mutation_with_hook};
 use agent_env::engine::plan::{MutationIntent, plan_mutation_with_protected};
 use agent_env::engine::{SkillStatus, evaluate_project};
-use agent_env::error::{AppError, HardBlocker};
-use agent_env::fs_ops::{CleanupOp, PendingCleanup, ProjectLock};
+use agent_env::fs_ops::{CleanupOp, LockOutcome, PendingCleanup, ProjectLock};
 use agent_env::ledger::StateLedger;
 use agent_env::skills_manager::Catalog;
 use agent_env_cli::tui::app::{AppState, ModalState};
+
+fn acquire_lock(root: &std::path::Path) -> ProjectLock {
+    match ProjectLock::try_acquire(root, &[]).unwrap() {
+        LockOutcome::Acquired(lock) => lock,
+        LockOutcome::Blocked(blocker) => panic!("unexpected lock blocker: {blocker}"),
+    }
+}
 
 #[test]
 fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
@@ -80,7 +86,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     .unwrap();
     assert!(matches!(
         stale_out,
-        CommitOutcome::HardBlocked(ref v) if matches!(v.as_slice(), [HardBlocker::StaleSnapshot { .. }])
+        CommitOutcome::HardBlocked(ref v) if v.len() == 1 && v[0].is_stale()
     ));
     assert!(
         Manifest::load(&ws2.project)
@@ -152,7 +158,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     );
 
     // Lock contention test via ProjectLock (even with --force, Phase 3a aborts on LockHeld)
-    let _lock = ProjectLock::try_acquire(&ws3.project, &[]).unwrap();
+    let _lock = acquire_lock(&ws3.project);
     let blocked_cli = ws3.run_cli(&["--force", "disable", "skill-a"]);
     assert!(!blocked_cli.status.success());
     let locked_err = String::from_utf8_lossy(&blocked_cli.stderr);
@@ -191,7 +197,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
         &mut FaultHook::FailManifestWrite,
     )
     .unwrap_err();
-    assert!(matches!(err, AppError::FaultInjected(_)));
+    assert!(err.is::<InjectedFault>());
     assert!(!Manifest::path_in(&ws.project).exists());
     assert!(!ws.project.join(".agents/skills/s1").exists());
     assert_eq!(
@@ -210,7 +216,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
         &mut FaultHook::FailAfterNthSkill(1),
     )
     .unwrap_err();
-    assert!(matches!(err, AppError::FaultInjected(_)));
+    assert!(err.is::<InjectedFault>());
     assert!(Manifest::path_in(&ws.project).is_file());
     assert!(ws.project.join(".agents/skills/s1").is_dir());
     assert!(!ws.project.join(".agents/skills/s2").exists());
@@ -245,7 +251,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
         &mut FaultHook::AbortBetweenSwapRenames("s1".into()),
     )
     .unwrap_err();
-    assert!(matches!(err, AppError::FaultInjected(_)));
+    assert!(err.is::<InjectedFault>());
     assert!(!ws.project.join(".agents/skills/s1").exists());
 
     // Also test malformed pending_cleanup aborts recovery with zero deletions
@@ -257,9 +263,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
         skill: "../docs".into(),
         nonce: "0123456789abcdef".into(),
     });
-    bad_ledger
-        .save(&ProjectLock::try_acquire(&ws.project, &[]).unwrap(), &[])
-        .unwrap();
+    bad_ledger.save(&acquire_lock(&ws.project), &[]).unwrap();
 
     let abort_sync = ws.run_cli(&["sync"]);
     assert!(!abort_sync.status.success());
@@ -271,9 +275,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     // Restore valid pending_cleanup and run plain sync -> recovers s1, cleans recorded backups,
     // preserves .old-review-notes/ and leaves Outdated s2 untouched!
     bad_ledger.pending_cleanup = backup_recs;
-    bad_ledger
-        .save(&ProjectLock::try_acquire(&ws.project, &[]).unwrap(), &[])
-        .unwrap();
+    bad_ledger.save(&acquire_lock(&ws.project), &[]).unwrap();
     assert!(ws.run_cli(&["sync"]).status.success());
     assert_eq!(
         fs::read_to_string(ws.project.join(".agents/skills/s1/SKILL.md")).unwrap(),
@@ -309,7 +311,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
         &mut FaultHook::AbortAfterCopySwap("s2".into()),
     )
     .unwrap_err();
-    assert!(matches!(err, AppError::FaultInjected(_)));
+    assert!(err.is::<InjectedFault>());
     let st = evaluate_project(
         &ws.project,
         &catalog,
@@ -344,7 +346,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
         &mut FaultHook::FailAfterNthSkill(1),
     )
     .unwrap_err();
-    assert!(matches!(err, AppError::FaultInjected(_)));
+    assert!(err.is::<InjectedFault>());
 
     let s2_hash_before = StateLedger::load(&ws.project).unwrap().deployed["s2"]
         .content_hash
@@ -390,7 +392,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
         &mut FaultHook::AbortBeforeDirDelete("s1".into()),
     )
     .unwrap_err();
-    assert!(matches!(err, AppError::FaultInjected(_)));
+    assert!(err.is::<InjectedFault>());
     assert!(ws.project.join(".agents/skills/s1").is_dir());
     assert!(ws.run_cli(&["disable", "s1"]).status.success());
     assert!(!ws.project.join(".agents/skills/s1").exists());
@@ -419,7 +421,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
         &mut FaultHook::AbortAfterDirDelete("s2".into()),
     )
     .unwrap_err();
-    assert!(matches!(err, AppError::FaultInjected(_)));
+    assert!(err.is::<InjectedFault>());
     assert!(!ws.project.join(".agents/skills/s2").exists());
     assert!(
         StateLedger::load(&ws.project)
@@ -450,8 +452,7 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
     use std::os::unix::fs::PermissionsExt;
 
     use agent_env::config::Manifest;
-    use agent_env::error::AppError;
-    use agent_env::fs_ops::ProjectLock;
+    use agent_env::engine::exec::InjectedFault;
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
     use agent_env::mcp::journal::{STATE_PATH, State};
     use agent_env::mcp::paths::Target;
@@ -496,7 +497,7 @@ command = "fixture-command"
         assert!(!native.exists());
 
         {
-            let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+            let lock = acquire_lock(&ws.project);
             let interrupted = apply_locked_with_hook(
                 &ws.project,
                 &[],
@@ -505,7 +506,7 @@ command = "fixture-command"
                 &lock,
                 |boundary, _| {
                     if point == boundary {
-                        Err(AppError::FaultInjected(format!("{point:?}")))
+                        Err(anyhow::Error::new(InjectedFault(format!("{point:?}"))))
                     } else {
                         Ok(())
                     }
@@ -568,7 +569,7 @@ command = "fixture-command"
             }
         }
         assert_eq!(std::fs::read(&journal_path).unwrap(), before_preview);
-        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let lock = acquire_lock(&ws.project);
         let applied = apply_locked(&ws.project, &[], &retry, Approval::None, &lock);
         assert!(applied.failure.is_none(), "{:?}", applied.failure);
         assert_eq!(stage.exists(), point == FaultPoint::BeforeStagingIdentity);
@@ -583,8 +584,7 @@ command = "fixture-command"
 #[test]
 fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
     use agent_env::config::Manifest;
-    use agent_env::error::AppError;
-    use agent_env::fs_ops::ProjectLock;
+    use agent_env::engine::exec::InjectedFault;
     use agent_env::mcp::commands::{apply_relinquishment, review_relinquishment};
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
     use agent_env::mcp::journal::State;
@@ -623,7 +623,7 @@ command = "second-command"
     ws.write_catalog_cli(&catalog);
     let first = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     {
-        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let lock = acquire_lock(&ws.project);
         let interrupted = apply_locked_with_hook(
             &ws.project,
             &[],
@@ -632,7 +632,7 @@ command = "second-command"
             &lock,
             |boundary, _| {
                 if boundary == FaultPoint::AfterRename {
-                    Err(AppError::FaultInjected("after rename".into()))
+                    Err(anyhow::Error::new(InjectedFault("after rename".into())))
                 } else {
                     Ok(())
                 }
@@ -719,7 +719,6 @@ command = "second-command"
 #[test]
 fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
     use agent_env::config::Manifest;
-    use agent_env::fs_ops::ProjectLock;
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
     use agent_env::mcp::journal::State;
     use agent_env::mcp::paths::Target;
@@ -743,7 +742,7 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
     assert!(first_plan.blockers.is_empty());
     let second_path = ws.project.join(Target::ClaudeCode.relative_path());
     let unrelated = br#"{"unrelated":true}"#;
-    let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+    let lock = acquire_lock(&ws.project);
     let partial = apply_locked_with_hook(
         &ws.project,
         &[],
@@ -779,7 +778,6 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
 #[test]
 fn mcp_retries_approved_removal_without_persisting_native_credentials() {
     use agent_env::config::Manifest;
-    use agent_env::fs_ops::ProjectLock;
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
     use agent_env::mcp::journal::{STATE_PATH, State};
     use agent_env::mcp::paths::Target;
@@ -796,7 +794,7 @@ fn mcp_retries_approved_removal_without_persisting_native_credentials() {
             .collect(),
         ..Default::default()
     };
-    let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+    let lock = acquire_lock(&ws.project);
     let mut manifest = Manifest::default();
     manifest.mcps.enable("remote");
     let first = plan(&ws.project, &registry, &manifest, &catalog, &[]);
@@ -886,7 +884,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
     let native = ws.project.join(Target::Codex.relative_path());
     set_definition("first");
     {
-        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let lock = acquire_lock(&ws.project);
         let create = plan(&ws.project, &registry, &manifest, &catalog, &[]);
         assert!(
             apply_locked(&ws.project, &[], &create, Approval::None, &lock)
@@ -896,7 +894,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
     }
     let interrupted_update = |command| {
         set_definition(command);
-        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let lock = acquire_lock(&ws.project);
         let update = plan(&ws.project, &registry, &manifest, &catalog, &[]);
         assert_eq!(update.files[0].actions[0].kind, ActionKind::Update);
         let result = apply_locked_with_hook(
@@ -907,7 +905,9 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
             &lock,
             |point, _| {
                 if point == FaultPoint::AfterRename {
-                    Err(AppError::FaultInjected("after managed update".into()))
+                    Err(anyhow::Error::new(InjectedFault(
+                        "after managed update".into(),
+                    )))
                 } else {
                     Ok(())
                 }
@@ -918,7 +918,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
     };
     set_definition("second");
     {
-        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let lock = acquire_lock(&ws.project);
         let update = plan(&ws.project, &registry, &manifest, &catalog, &[]);
         let initial_bytes = fs::read_to_string(&native).unwrap();
         let obsolete = apply_locked_with_hook(
@@ -958,7 +958,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
         let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
         assert_eq!(retry.files[0].actions[0].kind, ActionKind::Recover);
         assert!(retry.files[0].replacement.is_none());
-        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let lock = acquire_lock(&ws.project);
         assert!(
             apply_locked(&ws.project, &[], &retry, Approval::None, &lock)
                 .failure
@@ -992,7 +992,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
     assert_eq!(fs::read(&native).unwrap(), edited);
     manifest.mcps.disable("example");
     {
-        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let lock = acquire_lock(&ws.project);
         let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
         assert!(retry.blockers.is_empty());
         assert!(
@@ -1172,7 +1172,7 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
     fs::write(&native, &user_config).unwrap();
     fs::set_permissions(&native, fs::Permissions::from_mode(0o400)).unwrap();
 
-    let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+    let lock = acquire_lock(&ws.project);
     let first = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     assert!(!format!("{first:?}").contains(literal));
     let result = apply_locked_with_hook(
@@ -1183,7 +1183,9 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
         &lock,
         |point, _| {
             if point == FaultPoint::BeforeRename {
-                Err(AppError::FaultInjected("before native rename".into()))
+                Err(anyhow::Error::new(InjectedFault(
+                    "before native rename".into(),
+                )))
             } else {
                 Ok(())
             }
@@ -1281,7 +1283,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     let manifest = Manifest::load(&ws.project).unwrap();
     let preview = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     {
-        let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+        let lock = acquire_lock(&ws.project);
         let interrupted = apply_locked_with_hook(
             &ws.project,
             &[],
@@ -1290,7 +1292,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
             &lock,
             |point, _| {
                 if point == FaultPoint::AfterRename {
-                    Err(AppError::FaultInjected("after rename".into()))
+                    Err(anyhow::Error::new(InjectedFault("after rename".into())))
                 } else {
                     Ok(())
                 }
@@ -1378,7 +1380,7 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
             state.pending.insert(target, pending);
         }
         let ledger = {
-            let lock = ProjectLock::try_acquire(&ws.project, &[]).unwrap();
+            let lock = acquire_lock(&ws.project);
             state.save(&lock, &[]).unwrap();
             lock.path().to_owned()
         };

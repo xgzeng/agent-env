@@ -3,11 +3,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Result, anyhow, bail};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::error::AppError;
 use crate::fs_ops::{PendingCleanup, ProjectLock};
 use crate::project_state::{self, Section};
 
@@ -54,31 +54,32 @@ impl StateLedger {
     }
 
     /// Loads the skill section of project state, defaulting to an empty ledger.
-    pub fn load(project_root: &Path) -> Result<Self, AppError> {
+    pub fn load(project_root: &Path) -> Result<Self> {
         Self::read_snapshot(project_root, &[]).map(|(ledger, _)| ledger)
     }
 
     pub(crate) fn read_snapshot(
         root: &Path,
         protected: &[PathBuf],
-    ) -> Result<(Self, Option<[u8; 32]>), AppError> {
+    ) -> Result<(Self, Option<[u8; 32]>)> {
         let Some(section) = project_state::read_section(root, protected, Section::Skills)? else {
             return Ok((Self::default(), None));
         };
         let path = Self::path_in(root);
         let snapshot = Sha256::digest(section.to_string().as_bytes()).into();
-        let ledger: Self = section
-            .try_into()
-            .map_err(|_| AppError::InvalidProjectState {
-                path: path.clone(),
-                reason: "invalid skill state structure",
-            })?;
+        let ledger: Self = section.try_into().map_err(|_| {
+            anyhow!(
+                "invalid project state '{}': invalid skill state structure",
+                path.display()
+            )
+        })?;
         if ledger.version == 0 || ledger.version > CURRENT_LEDGER_VERSION {
-            return Err(AppError::UnsupportedVersion {
-                path,
-                found: ledger.version,
-                max_supported: CURRENT_LEDGER_VERSION,
-            });
+            bail!(
+                "unsupported schema version {} in '{}' (max supported: {}); please upgrade agent-env",
+                ledger.version,
+                path.display(),
+                CURRENT_LEDGER_VERSION
+            );
         }
 
         Ok((ledger, Some(snapshot)))
@@ -93,7 +94,7 @@ impl StateLedger {
     }
 
     /// Writes skill deployment state under the already acquired project lock.
-    pub fn save(&self, lock: &ProjectLock, protected: &[PathBuf]) -> Result<(), AppError> {
+    pub fn save(&self, lock: &ProjectLock, protected: &[PathBuf]) -> Result<()> {
         let mut normalized = self.clone();
         normalized.normalize();
         project_state::write_section(lock, protected, Section::Skills, &normalized)
@@ -111,15 +112,21 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use crate::error::{AppError, HardBlocker};
-    use crate::fs_ops::{CleanupOp, PendingCleanup, ProjectLock};
+    use crate::fs_ops::{CleanupOp, LockOutcome, PendingCleanup, ProjectLock};
     use crate::project_state::{self, Section};
 
     use super::{DeployedSkill, StateLedger, now_utc_rfc3339};
 
+    fn acquire_lock(root: &std::path::Path) -> ProjectLock {
+        match ProjectLock::try_acquire(root, &[]).unwrap() {
+            LockOutcome::Acquired(lock) => lock,
+            LockOutcome::Blocked(blocker) => panic!("unexpected lock blocker: {blocker}"),
+        }
+    }
+
     fn write_section(root: &std::path::Path, source: &str) {
         let value: toml::Table = source.parse().unwrap();
-        let lock = ProjectLock::try_acquire(root, &[]).unwrap();
+        let lock = acquire_lock(root);
         project_state::write_section(&lock, &[], Section::Skills, &value).unwrap();
     }
 
@@ -136,17 +143,13 @@ mod tests {
         // Invalid skill state fails cleanly
         fs::create_dir_all(proj.join(".agents")).unwrap();
         write_section(&proj, r#"version = "not a ledger""#);
-        assert!(matches!(
-            StateLedger::load(&proj).unwrap_err(),
-            AppError::InvalidProjectState { .. }
-        ));
+        let msg = format!("{:#}", StateLedger::load(&proj).unwrap_err());
+        assert!(msg.contains("invalid project state"), "{msg}");
 
         // Unsupported version fails fast
         write_section(&proj, "version = 42");
-        assert!(matches!(
-            StateLedger::load(&proj).unwrap_err(),
-            AppError::UnsupportedVersion { found: 42, .. }
-        ));
+        let msg = format!("{:#}", StateLedger::load(&proj).unwrap_err());
+        assert!(msg.contains("unsupported schema version 42"), "{msg}");
 
         // Older file omitting pending_cleanup defaults to []
         write_section(
@@ -181,9 +184,7 @@ links = []"#,
             .pending_cleanup
             .push(PendingCleanup::new(CleanupOp::Tmp, "rust-review"));
 
-        ledger
-            .save(&ProjectLock::try_acquire(&proj, &[]).unwrap(), &[])
-            .unwrap();
+        ledger.save(&acquire_lock(&proj), &[]).unwrap();
         assert!(StateLedger::read_snapshot(&proj, &[]).unwrap().1.is_some());
 
         let reloaded = StateLedger::load(&proj).unwrap();
@@ -209,10 +210,8 @@ op = "evil"
 skill = "x"
 nonce = "0123456789abcdef""#,
         );
-        assert!(matches!(
-            StateLedger::load(&proj).unwrap_err(),
-            AppError::InvalidProjectState { .. }
-        ));
+        let msg = format!("{:#}", StateLedger::load(&proj).unwrap_err());
+        assert!(msg.contains("invalid project state"), "{msg}");
 
         // Traversal skill name deserializes cleanly and is caught by PendingCleanup::resolve_path
         write_section(
@@ -227,6 +226,6 @@ nonce = "0123456789abcdef""#,
         let err = loaded.pending_cleanup[0]
             .resolve_path(&proj, &[])
             .unwrap_err();
-        assert!(matches!(err, HardBlocker::InvalidCleanupRecord { .. }));
+        assert!(err.to_string().contains("invalid pending_cleanup record"));
     }
 }

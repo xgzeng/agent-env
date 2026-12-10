@@ -982,7 +982,11 @@ command = "{command}"
         assert_eq!(app.view_mode, ViewMode::List);
         assert_eq!(app.preview_scroll, 0);
 
-        app.apply_item(agent_env::library::Kind::Skill, "skill-000".into(), Some(true));
+        app.apply_item(
+            agent_env::library::Kind::Skill,
+            "skill-000".into(),
+            Some(true),
+        );
         assert!(app.state.effective_enabled.contains("skill-000"));
         let local_md = proj.join(".agents/skills/skill-000/SKILL.md");
         fs::write(&local_md, "# Modified v1\n").unwrap();

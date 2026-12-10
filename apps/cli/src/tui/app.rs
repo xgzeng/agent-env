@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
+use agent_env::blocker::{ConfirmableBlocker, HardBlocker};
 use agent_env::config::Manifest;
 use agent_env::engine::exec::{CommitOutcome, FaultHook, commit_mutation_with_hook};
 use agent_env::engine::plan::{DraftSnapshot, MutationIntent, PlannedMutation};
 use agent_env::engine::{AgentState, ProjectState};
-use agent_env::error::{AppError, ConfirmableBlocker, HardBlocker};
 use agent_env::hash::{SkillDoc, parse_skill_md};
 pub use agent_env::library::StatusFilter;
 use agent_env::library::{self, Kind, Rows, Snapshot};
@@ -158,7 +158,7 @@ impl AppState {
         project_root: &Path,
         catalog: Catalog,
         cli_override: Option<PathBuf>,
-    ) -> Result<Self, AppError> {
+    ) -> anyhow::Result<Self> {
         let home = std::env::var_os("HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
@@ -178,7 +178,7 @@ impl AppState {
         catalog: Catalog,
         cli_override: Option<PathBuf>,
         protected_paths: Vec<PathBuf>,
-    ) -> Result<Self, AppError> {
+    ) -> anyhow::Result<Self> {
         Self::with_inputs(project_root, catalog, cli_override, protected_paths, None)
     }
 
@@ -188,7 +188,7 @@ impl AppState {
         cli_override: Option<PathBuf>,
         protected_paths: Vec<PathBuf>,
         registry_path: Option<PathBuf>,
-    ) -> Result<Self, AppError> {
+    ) -> anyhow::Result<Self> {
         let snapshot = DraftSnapshot::load(
             project_root,
             &catalog,
@@ -250,7 +250,7 @@ impl AppState {
     }
 
     /// Re-evaluates manifest, ledger, and filesystem state without spawning Skills Manager CLI.
-    pub fn refresh_local(&mut self) -> Result<(), AppError> {
+    pub fn refresh_local(&mut self) -> anyhow::Result<()> {
         self.reload(
             self.catalog.clone(),
             self.protected_paths.clone(),
@@ -258,7 +258,7 @@ impl AppState {
         )
     }
 
-    fn reload_inputs(&mut self) -> Result<(), AppError> {
+    fn reload_inputs(&mut self) -> anyhow::Result<()> {
         if self.uses_skills_manager {
             self.refresh_from_skills_manager()
         } else {
@@ -271,7 +271,7 @@ impl AppState {
         catalog: Catalog,
         protected: Vec<PathBuf>,
         path: Option<PathBuf>,
-    ) -> Result<(), AppError> {
+    ) -> anyhow::Result<()> {
         let snapshot =
             DraftSnapshot::load(&self.project_root, &catalog, path.as_deref(), &protected)?;
         let base = snapshot.draft(&catalog, &[], &protected)?;
@@ -332,7 +332,7 @@ impl AppState {
     }
 
     /// Refreshes catalog sequentially from `skills-manager-cli` and re-evaluates local state.
-    pub fn refresh_from_skills_manager(&mut self) -> Result<(), AppError> {
+    pub fn refresh_from_skills_manager(&mut self) -> anyhow::Result<()> {
         let catalog = load_catalog(self.cli_override.as_deref())?;
         let home = std::env::var_os("HOME")
             .filter(|v| !v.is_empty())
@@ -1219,9 +1219,7 @@ impl AppState {
                 });
             }
             Ok(CommitOutcome::HardBlocked(blockers)) => {
-                let stale = blockers
-                    .iter()
-                    .any(|b| matches!(b, HardBlocker::StaleSnapshot { .. }));
+                let stale = blockers.iter().any(HardBlocker::is_stale);
                 if stale && let Err(reason) = self.reload_inputs() {
                     self.reload_required = true;
                     self.toast = Some(format!("Refresh failed: {reason}"));

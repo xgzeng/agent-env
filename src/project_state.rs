@@ -5,12 +5,12 @@ use std::io::{Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use anyhow::{Result, anyhow, bail};
 use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, statat, unlinkat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use toml::Table;
 
-use crate::error::{AppError, HardBlocker};
 use crate::fs_ops::{ProjectLock, generate_nonce_hex16};
 use crate::hash::to_lower_hex;
 use crate::mcp::paths::{checked_file_path, open_parent, read_project_file};
@@ -52,7 +52,7 @@ pub(crate) fn read_section(
     root: &Path,
     protected: &[PathBuf],
     section: Section,
-) -> Result<Option<Table>, AppError> {
+) -> Result<Option<Table>> {
     let state = load(root, protected)?;
     Ok(match section {
         Section::Skills => state.skills,
@@ -60,7 +60,7 @@ pub(crate) fn read_section(
     })
 }
 
-fn load(root: &Path, protected: &[PathBuf]) -> Result<State, AppError> {
+fn load(root: &Path, protected: &[PathBuf]) -> Result<State> {
     let relative = Path::new(ProjectLock::REL_PATH);
     let path = checked_file_path(root, relative, protected)?;
     let recovery = Path::new(RECOVERY_PATH);
@@ -84,7 +84,7 @@ fn load(root: &Path, protected: &[PathBuf]) -> Result<State, AppError> {
     unreachable!("last attempt returns the decode result")
 }
 
-fn encode(path: &Path, state: &State) -> Result<Vec<u8>, AppError> {
+fn encode(path: &Path, state: &State) -> Result<Vec<u8>> {
     let payload =
         toml::to_string_pretty(state).map_err(|_| invalid_state(path, "cannot serialize TOML"))?;
     let mut bytes = CHECKSUM_PREFIX.as_bytes().to_vec();
@@ -93,7 +93,7 @@ fn encode(path: &Path, state: &State) -> Result<Vec<u8>, AppError> {
     Ok(bytes)
 }
 
-fn decode(path: &Path, bytes: &[u8]) -> Result<State, AppError> {
+fn decode(path: &Path, bytes: &[u8]) -> Result<State> {
     let (digest, payload) = bytes
         .strip_prefix(CHECKSUM_PREFIX.as_bytes())
         .and_then(|bytes| bytes.split_at_checked(CHECKSUM_LINE_LEN))
@@ -105,20 +105,18 @@ fn decode(path: &Path, bytes: &[u8]) -> Result<State, AppError> {
         std::str::from_utf8(payload).map_err(|_| invalid_state(path, "expected UTF-8 TOML"))?;
     let state: State = toml::from_str(payload).map_err(|_| invalid_state(path, "invalid TOML"))?;
     if state.version != STATE_VERSION {
-        return Err(AppError::UnsupportedVersion {
-            path: path.to_path_buf(),
-            found: state.version,
-            max_supported: STATE_VERSION,
-        });
+        bail!(
+            "unsupported schema version {} in '{}' (max supported: {}); please upgrade agent-env",
+            state.version,
+            path.display(),
+            STATE_VERSION
+        );
     }
     Ok(state)
 }
 
-fn invalid_state(path: &Path, reason: &'static str) -> AppError {
-    AppError::InvalidProjectState {
-        path: path.to_path_buf(),
-        reason,
-    }
+fn invalid_state(path: &Path, reason: &'static str) -> anyhow::Error {
+    anyhow!("invalid project state '{}': {reason}", path.display())
 }
 
 fn checksum_line(payload: &[u8]) -> String {
@@ -132,7 +130,7 @@ pub(crate) fn recovery_pending(root: &Path) -> bool {
 }
 
 /// Completes a published state write under the advisory lock.
-pub(crate) fn recover(lock: &ProjectLock, protected: &[PathBuf]) -> Result<(), AppError> {
+pub(crate) fn recover(lock: &ProjectLock, protected: &[PathBuf]) -> Result<()> {
     let Some(bytes) = read_project_file(lock.project_root(), Path::new(RECOVERY_PATH), protected)?
     else {
         return Ok(());
@@ -146,7 +144,7 @@ pub(crate) fn write_section(
     protected: &[PathBuf],
     section: Section,
     value: &impl Serialize,
-) -> Result<(), AppError> {
+) -> Result<()> {
     let root = lock.project_root();
     let mut state = load(root, protected)?;
     let value = Table::try_from(value)
@@ -162,7 +160,7 @@ pub(crate) fn write_section(
     persist(lock, protected, &state)
 }
 
-fn persist(lock: &ProjectLock, protected: &[PathBuf], state: &State) -> Result<(), AppError> {
+fn persist(lock: &ProjectLock, protected: &[PathBuf], state: &State) -> Result<()> {
     let path = lock.path();
     let bytes = encode(path, state)?;
     let parent = locked_parent(lock, protected)?;
@@ -195,7 +193,7 @@ fn recovery_name() -> &'static std::ffi::OsStr {
         .expect("recovery path includes filename")
 }
 
-fn locked_parent(lock: &ProjectLock, protected: &[PathBuf]) -> Result<File, AppError> {
+fn locked_parent(lock: &ProjectLock, protected: &[PathBuf]) -> Result<File> {
     let relative = Path::new(ProjectLock::REL_PATH);
     let parent = open_parent(lock.project_root(), relative, protected)?;
     let lock_name = relative.file_name().expect("lock path includes filename");
@@ -207,15 +205,15 @@ fn locked_parent(lock: &ProjectLock, protected: &[PathBuf]) -> Result<File, AppE
         || i128::from(live.st_ino) != i128::from(metadata.ino())
         || metadata.nlink() != 1
     {
-        return Err(HardBlocker::StaleSnapshot {
-            changed_file: ProjectLock::REL_PATH.into(),
-        }
-        .into());
+        bail!(
+            "project state changed on disk since planning ('{}'); re-run to refresh",
+            ProjectLock::REL_PATH
+        );
     }
     Ok(File::from(parent))
 }
 
-fn install(lock: &ProjectLock, directory: &File, bytes: &[u8]) -> Result<(), AppError> {
+fn install(lock: &ProjectLock, directory: &File, bytes: &[u8]) -> Result<()> {
     let io_error = |error| state_io_error(lock.path(), error);
     directory.sync_all().map_err(io_error)?;
 
@@ -229,11 +227,8 @@ fn install(lock: &ProjectLock, directory: &File, bytes: &[u8]) -> Result<(), App
     directory.sync_all().map_err(io_error)
 }
 
-fn state_io_error(path: &Path, error: std::io::Error) -> AppError {
-    AppError::io(
-        format!("persisting project state '{}'", path.display()),
-        error,
-    )
+fn state_io_error(path: &Path, error: std::io::Error) -> anyhow::Error {
+    anyhow::Error::new(error).context(format!("persisting project state '{}'", path.display()))
 }
 
 #[cfg(test)]
@@ -243,18 +238,24 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use crate::error::{AppError, HardBlocker};
-    use crate::fs_ops::ProjectLock;
+    use crate::fs_ops::{LockOutcome, ProjectLock};
     use crate::ledger::StateLedger;
     use crate::mcp::journal;
 
     use super::{RECOVERY_PATH, Section, checksum_line, load, recover, write_section};
 
+    fn acquire_lock(root: &std::path::Path) -> ProjectLock {
+        match ProjectLock::try_acquire(root, &[]).unwrap() {
+            LockOutcome::Acquired(lock) => lock,
+            LockOutcome::Blocked(blocker) => panic!("unexpected lock blocker: {blocker}"),
+        }
+    }
+
     #[test]
     fn recovers_a_torn_state_write_without_replacing_the_locked_inode() {
         let project = TempDir::new().unwrap();
         let root = project.path();
-        let lock = ProjectLock::try_acquire(root, &[]).unwrap();
+        let lock = acquire_lock(root);
         let inode = fs::metadata(lock.path()).unwrap().ino();
         let skills = StateLedger::default();
         let mcp = journal::State::default();
@@ -277,14 +278,14 @@ mod tests {
             recovery_path.is_file(),
             "read-only loads leave the recovery copy on disk"
         );
-        let lock = ProjectLock::try_acquire(root, &[]).unwrap();
+        let lock = acquire_lock(root);
         recover(&lock, &[]).unwrap();
         assert_eq!(fs::read(lock.path()).unwrap(), expected);
         assert_eq!(fs::metadata(lock.path()).unwrap().ino(), inode);
         assert!(!recovery_path.exists());
         assert!(matches!(
-            ProjectLock::try_acquire(root, &[]),
-            Err(AppError::HardBlocked(HardBlocker::LockHeld { .. }))
+            ProjectLock::try_acquire(root, &[]).unwrap(),
+            LockOutcome::Blocked(ref b) if b.to_string().contains("is held by another agent-env process")
         ));
 
         fs::write(lock.path(), &expected[..70]).unwrap();
@@ -294,17 +295,15 @@ mod tests {
         let mut bytes = checksum_line(json).into_bytes();
         bytes.extend_from_slice(json);
         fs::write(lock.path(), bytes).unwrap();
-        assert!(matches!(
-            StateLedger::load(root),
-            Err(AppError::InvalidProjectState { .. })
-        ));
+        let msg = format!("{:#}", StateLedger::load(root).unwrap_err());
+        assert!(msg.contains("invalid project state"), "{msg}");
     }
 
     #[test]
     fn scoped_writes_preserve_sections_they_cannot_decode() {
         let project = TempDir::new().unwrap();
         let root = project.path();
-        let lock = ProjectLock::try_acquire(root, &[]).unwrap();
+        let lock = acquire_lock(root);
         let unsupported_skills: toml::Table = r#"version = 42
 future = ["skills"]"#
             .parse()
@@ -314,10 +313,8 @@ future = ["skills"]"#
 
         let state = load(root, &[]).unwrap();
         assert_eq!(state.skills.unwrap(), unsupported_skills);
-        assert!(matches!(
-            StateLedger::load(root),
-            Err(AppError::UnsupportedVersion { found: 42, .. })
-        ));
+        let msg = format!("{:#}", StateLedger::load(root).unwrap_err());
+        assert!(msg.contains("unsupported schema version 42"), "{msg}");
 
         let unsupported_mcp: toml::Table = r#"version = 42
 future = ["mcp"]"#
