@@ -12,7 +12,7 @@ use agent_env::engine::{MutationIntent, SkillStatus, evaluate_project};
 use agent_env::fs_ops::relative_symlink_target;
 use agent_env::ledger::StateLedger;
 use agent_env::skills_manager::{AgentInfo, Catalog};
-use agent_env::tui::app::{AppState, ModalState};
+use agent_env_cli::tui::app::{AppState, ModalState};
 
 #[test]
 fn sync_dry_run_previews_changes_without_writing() {

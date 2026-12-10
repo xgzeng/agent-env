@@ -12,7 +12,7 @@ with `skills-manager-cli` 1.44.0 or newer. [Download Skills Manager](https://ski
 Run this command from the checkout.
 
 ```sh
-cargo install --path . --locked
+cargo install --path apps/cli --locked
 ```
 
 ## Desktop (Linux and macOS)

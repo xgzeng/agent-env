@@ -6,15 +6,15 @@ use std::path::{Path, PathBuf};
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
-use crate::config::Manifest;
-use crate::engine::exec::{CommitOutcome, FaultHook, commit_mutation_with_hook};
-use crate::engine::plan::{DraftSnapshot, MutationIntent, PlannedMutation};
-use crate::engine::{AgentState, ProjectState};
-use crate::error::{AppError, ConfirmableBlocker, HardBlocker};
-use crate::hash::{SkillDoc, parse_skill_md};
-pub use crate::library::StatusFilter;
-use crate::library::{self, Kind, Rows, Snapshot};
-use crate::skills_manager::{Catalog, load_catalog};
+use agent_env::config::Manifest;
+use agent_env::engine::exec::{CommitOutcome, FaultHook, commit_mutation_with_hook};
+use agent_env::engine::plan::{DraftSnapshot, MutationIntent, PlannedMutation};
+use agent_env::engine::{AgentState, ProjectState};
+use agent_env::error::{AppError, ConfirmableBlocker, HardBlocker};
+use agent_env::hash::{SkillDoc, parse_skill_md};
+pub use agent_env::library::StatusFilter;
+use agent_env::library::{self, Kind, Rows, Snapshot};
+use agent_env::skills_manager::{Catalog, load_catalog};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainTab {
@@ -43,37 +43,6 @@ impl PendingSkillChange {
             Self::Disable => "Pending disable",
             Self::Edit => "Pending",
             Self::Links => "Pending link changes",
-        }
-    }
-}
-
-impl StatusFilter {
-    pub(super) const OPTIONS: [Self; 5] = [
-        Self::All,
-        Self::ProjectEnabled,
-        Self::DriftedOrNeedRepair,
-        Self::Global,
-        Self::Available,
-    ];
-
-    pub(super) fn index(self) -> usize {
-        self as usize
-    }
-
-    pub(super) fn move_highlight(self, delta: isize) -> Self {
-        Self::OPTIONS[self
-            .index()
-            .saturating_add_signed(delta)
-            .min(Self::OPTIONS.len() - 1)]
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::ProjectEnabled => "Project Enabled",
-            Self::DriftedOrNeedRepair => "Drifted / NeedRepair",
-            Self::Global => "Global",
-            Self::Available => "Available",
         }
     }
 }
@@ -131,7 +100,7 @@ pub enum ModalState {
         blockers: Vec<HardBlocker>,
     },
     Partial {
-        summary: Box<crate::engine::ExecutionSummary>,
+        summary: Box<agent_env::engine::ExecutionSummary>,
         pending: Vec<String>,
         error: String,
     },
@@ -175,11 +144,11 @@ pub struct AppState {
     pub library: Rows,
     registry_readable: bool,
     saved_manifest: Manifest,
-    saved_mcp: Option<crate::mcp::plan::Plan>,
+    saved_mcp: Option<agent_env::mcp::plan::Plan>,
     saved_state: ProjectState,
     pub(super) registry_path: Option<PathBuf>,
-    pub(super) mcp_registry: crate::mcp::registry::Registry,
-    pub(super) mcp_plan: Option<crate::mcp::plan::Plan>,
+    pub(super) mcp_registry: agent_env::mcp::registry::Registry,
+    pub(super) mcp_plan: Option<agent_env::mcp::plan::Plan>,
     matcher: Matcher,
 }
 
@@ -199,7 +168,7 @@ impl AppState {
             catalog,
             cli_override,
             protected,
-            Some(crate::mcp::commands::registry_path()?),
+            Some(agent_env::mcp::commands::registry_path()?),
         )
     }
 
@@ -229,7 +198,7 @@ impl AppState {
         let plan = snapshot.draft(&catalog, &[], &protected_paths)?;
         let registry = snapshot
             .registry()
-            .and_then(crate::mcp::registry::RegistryLoad::registry);
+            .and_then(agent_env::mcp::registry::RegistryLoad::registry);
         let registry_readable = snapshot.registry().is_none() || registry.is_some();
         let mcp_registry = registry.cloned().unwrap_or_default();
         let manifest = plan.initial_manifest;
@@ -313,7 +282,7 @@ impl AppState {
         };
         self.mcp_registry = snapshot
             .registry()
-            .and_then(crate::mcp::registry::RegistryLoad::registry)
+            .and_then(agent_env::mcp::registry::RegistryLoad::registry)
             .cloned()
             .unwrap_or_default();
         self.registry_readable = snapshot.registry().is_none_or(|r| r.registry().is_some());
@@ -358,7 +327,7 @@ impl AppState {
         }
     }
 
-    pub(super) fn mcp_selection(&self) -> crate::mcp::McpSelection {
+    pub(super) fn mcp_selection(&self) -> agent_env::mcp::McpSelection {
         self.mcp_registry.selection(&self.manifest, &self.catalog)
     }
 
@@ -885,7 +854,7 @@ impl AppState {
         })
     }
 
-    pub(super) fn displayed_skill(&self, name: &str) -> &crate::engine::EvaluatedSkill {
+    pub(super) fn displayed_skill(&self, name: &str) -> &agent_env::engine::EvaluatedSkill {
         if self.pending_skill_change(name).is_none()
             && let Some(skill) = self.saved_state.skills.get(name)
         {
@@ -1040,12 +1009,12 @@ impl AppState {
                 .library
                 .get(&Kind::SkillPreset)
                 .and_then(|items| items.get(&name))
-                .is_some_and(crate::library::Row::can_sync);
+                .is_some_and(agent_env::library::Row::can_sync);
             let mcp_can = self
                 .library
                 .get(&Kind::McpPreset)
                 .and_then(|items| items.get(&mcp_id))
-                .is_some_and(crate::library::Row::can_sync);
+                .is_some_and(agent_env::library::Row::can_sync);
             if skill_can || mcp_can {
                 if let Err(error) = self.refresh_local() {
                     self.toast = Some(format!("Could not refresh the item: {error}"));
@@ -1068,7 +1037,7 @@ impl AppState {
             .library
             .get(&kind)
             .and_then(|items| items.get(id))
-            .is_some_and(crate::library::Row::can_sync)
+            .is_some_and(agent_env::library::Row::can_sync)
         {
             let id = id.clone();
             if let Err(error) = self.refresh_local() {
@@ -1144,7 +1113,7 @@ impl AppState {
             && !plan
                 .mcp
                 .as_ref()
-                .is_some_and(crate::mcp::plan::Plan::has_changes)
+                .is_some_and(agent_env::mcp::plan::Plan::has_changes)
         {
             self.toast = Some("No unsaved changes".to_string());
             return;
@@ -1153,7 +1122,7 @@ impl AppState {
             || plan
                 .mcp
                 .as_ref()
-                .is_some_and(crate::mcp::plan::Plan::has_changes)
+                .is_some_and(agent_env::mcp::plan::Plan::has_changes)
         {
             self.preview_scroll = 0;
             let blockers = plan.confirmable_blockers.clone();

@@ -8,20 +8,20 @@ use std::path::{Path, PathBuf};
 use anyhow::anyhow;
 use clap::{Args, Parser, Subcommand};
 
-use crate::config::{Manifest, resolve_project_root};
-use crate::engine::plan::SelectionAction;
-use crate::engine::{
+use agent_env::config::{Manifest, resolve_project_root};
+use agent_env::engine::plan::SelectionAction;
+use agent_env::engine::{
     CommitOutcome, MutationIntent, commit_mutation, evaluate_project,
     evaluate_project_with_known_mcp_presets, plan_mutation, run_mutation,
 };
-use crate::ledger::StateLedger;
-use crate::mcp::{
+use agent_env::ledger::StateLedger;
+use agent_env::mcp::{
     commands::{self as mcp_commands, RegistryListing},
     exec::Approval,
     paths::Target,
     plan as mcp_plan, registry,
 };
-use crate::skills_manager::{Catalog, load_agents_catalog, load_catalog};
+use agent_env::skills_manager::{Catalog, load_agents_catalog, load_catalog};
 use crate::tui;
 
 /// Manage project-level coding agent skills and MCP servers.
@@ -444,7 +444,7 @@ pub fn run() -> anyhow::Result<()> {
     }
 }
 
-fn sync_intent(update: bool, skills_only: bool) -> Result<MutationIntent, crate::error::AppError> {
+fn sync_intent(update: bool, skills_only: bool) -> Result<MutationIntent, agent_env::error::AppError> {
     let skills = MutationIntent::Sync { update };
     if skills_only {
         Ok(skills)
@@ -683,7 +683,7 @@ fn check_mcp(
         }
     }
 
-    let mut results = crate::mcp::probe::check_servers(&to_probe, timeout)
+    let mut results = agent_env::mcp::probe::check_servers(&to_probe, timeout)
         .into_iter()
         .collect::<std::collections::HashMap<_, _>>();
 

@@ -1,13 +1,13 @@
 //! Human-readable CLI output and error rendering.
 
-use crate::config::Manifest;
-use crate::engine::{
-    CommitOutcome, ExecutionSummary, GitignorePlan, PlannedMutation, ProjectState, SkillOpKind,
-    SkillProvenance, SkillStatus,
+use agent_env::config::Manifest;
+use agent_env::engine::{
+    CommitOutcome, GitignorePlan, PlannedMutation, ProjectState, SkillOpKind, SkillProvenance,
+    SkillStatus,
 };
-use crate::error::{ConfirmableBlocker, HardBlocker};
-use crate::git::GitAwareness;
-use crate::skills_manager::Catalog;
+use agent_env::error::{ConfirmableBlocker, HardBlocker};
+use agent_env::git::GitAwareness;
+use agent_env::skills_manager::Catalog;
 
 /// Formats `agent-env status` output.
 pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
@@ -320,82 +320,9 @@ pub(super) fn format_sync_preview(plan: &PlannedMutation) -> String {
 }
 
 /// Formats an [`ExecutionSummary`] after a successful commit.
-pub fn format_summary(summary: &ExecutionSummary, state_after: Option<&ProjectState>) -> String {
-    let mut lines = Vec::new();
-    if summary.manifest_written {
-        lines.push("Updated .agent-env.toml".to_string());
-    }
-    if !summary.copied_or_updated.is_empty() {
-        lines.push(format!(
-            "Deployed/updated: {}",
-            summary.copied_or_updated.join(", ")
-        ));
-    }
-    if !summary.adopted.is_empty() {
-        lines.push(format!("Adopted: {}", summary.adopted.join(", ")));
-    }
-    if !summary.repaired_links.is_empty() {
-        lines.push(format!(
-            "Repaired links: {}",
-            summary.repaired_links.join(", ")
-        ));
-    }
-    if !summary.removed.is_empty() {
-        lines.push(format!("Removed: {}", summary.removed.join(", ")));
-    }
-    if !summary.unlinked_dangling.is_empty() {
-        lines.push(format!(
-            "Unlinked dangling symlinks: {}",
-            summary.unlinked_dangling.join(", ")
-        ));
-    }
-    lines.extend(
-        summary
-            .mcp_actions
-            .iter()
-            .map(|(target, action)| format_mcp_action(*target, action)),
-    );
-    if summary.gitignore_updated {
-        lines.push("Updated managed block in .gitignore".to_string());
-    }
-    if summary.gitignore_removed {
-        lines.push("Removed managed block from .gitignore".to_string());
-    }
-    if let Some(st) = state_after {
-        for agent in &st.agents {
-            if agent.project_disabled && agent.dir_actively_linked {
-                lines.push(format!(
-                    "Note: {} disabled (shared dir {} still linked via {})",
-                    agent.info.key,
-                    agent.target_dir,
-                    agent.shared_active_peers.join(", ")
-                ));
-            }
-        }
-    }
-    for warning in &summary.warnings {
-        lines.push(format!("Warning: {warning}"));
-    }
-    if lines.is_empty() {
-        lines.push("Already in sync (no changes).".to_string());
-    }
-    format!("{}\n", lines.join("\n"))
-}
+pub use agent_env::engine::{format_mcp_action, format_summary};
 
-pub(super) fn format_mcp_action(
-    target: crate::mcp::paths::Target,
-    action: &crate::mcp::plan::Action,
-) -> String {
-    format!(
-        "{} MCP server '{}' for {} at {}",
-        action.kind,
-        action.server,
-        target.agent_key(),
-        target.relative_path()
-    )
-}
-
-pub(super) fn format_mcp_plan(plan: &crate::mcp::plan::Plan) -> String {
+pub(super) fn format_mcp_plan(plan: &agent_env::mcp::plan::Plan) -> String {
     use std::fmt::Write;
 
     let mut output = String::new();
@@ -423,7 +350,7 @@ pub(super) fn format_mcp_plan(plan: &crate::mcp::plan::Plan) -> String {
     output
 }
 
-pub(super) fn format_mcp_status(plan: &crate::mcp::plan::Plan) -> String {
+pub(super) fn format_mcp_status(plan: &agent_env::mcp::plan::Plan) -> String {
     use std::fmt::Write;
 
     let mut output = String::new();
@@ -498,7 +425,7 @@ pub fn render_outcome(
     }
 }
 
-fn agent_shared_note(agent: &crate::engine::AgentState) -> String {
+fn agent_shared_note(agent: &agent_env::engine::AgentState) -> String {
     if agent.project_disabled && agent.dir_actively_linked {
         format!(
             " — disabled (shared dir {} still linked via {})",
@@ -515,7 +442,7 @@ fn agent_shared_note(agent: &crate::engine::AgentState) -> String {
     }
 }
 
-fn agent_destination(agent: &crate::engine::AgentState) -> &str {
+fn agent_destination(agent: &agent_env::engine::AgentState) -> &str {
     if agent.target_dir.is_empty() || agent.target_dir == ".agents/skills" {
         "MCP targeting only; canonical skills stay available"
     } else {

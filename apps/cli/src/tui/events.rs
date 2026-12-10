@@ -3,7 +3,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
 
-use crate::engine::MutationIntent;
+use agent_env::engine::MutationIntent;
 use crate::tui::app::{
     AppState, ListItem, MainTab, ModalState, PresetFold, StatusFilter, ViewMode,
 };
@@ -368,7 +368,7 @@ fn handle_navigation(app: &mut AppState, key: KeyEvent) {
 }
 
 fn toggle_selected(app: &mut AppState) {
-    use crate::library::Kind;
+    use agent_env::library::Kind;
 
     match app.tab {
         MainTab::Settings if app.gitignore_selected() => {

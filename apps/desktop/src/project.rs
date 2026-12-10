@@ -352,7 +352,7 @@ impl Project {
                 }
                 format!(
                     "Apply interrupted: {error}\nCompleted: {}\nPending: {}",
-                    agent_env::cli::render::format_summary(&summary, None),
+                    agent_env::engine::format_summary(&summary, None),
                     pending.join(", ")
                 )
             }
@@ -467,7 +467,7 @@ members = ["lookup"]
     #[test]
     fn refresh_preserves_edits_through_registry_and_agent_changes() {
         use agent_env::library::Kind;
-        use agent_env::tui::app::AppState;
+        use agent_env_cli::tui::app::AppState;
         use std::fs;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("project");
@@ -706,8 +706,8 @@ members = ["lookup"]
                 journal::{Fingerprint, State},
                 paths::Target,
             },
-            tui::app::AppState,
         };
+        use agent_env_cli::tui::app::AppState;
         use std::fs;
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("project");
@@ -896,7 +896,7 @@ members = ["lookup"]
             ["research"]
         );
         assert_eq!(saved.mcps.disabled_keys().collect::<Vec<_>>(), ["lookup"]);
-        let terminal = agent_env::tui::app::AppState::new_with_protected(
+        let terminal = agent_env_cli::tui::app::AppState::new_with_protected(
             dir.path(),
             Catalog::default(),
             None,
@@ -929,7 +929,7 @@ members = ["lookup"]
     fn desktop_and_terminal_share_library_contract() {
         use agent_env::library::Kind::*;
         use agent_env::library::StatusFilter::*;
-        use agent_env::tui::app::{AppState, ListItem};
+        use agent_env_cli::tui::app::{AppState, ListItem};
         use std::fs;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("project");

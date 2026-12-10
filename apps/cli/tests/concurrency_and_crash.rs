@@ -14,7 +14,7 @@ use agent_env::error::{AppError, HardBlocker};
 use agent_env::fs_ops::{CleanupOp, PendingCleanup, ProjectLock};
 use agent_env::ledger::StateLedger;
 use agent_env::skills_manager::Catalog;
-use agent_env::tui::app::{AppState, ModalState};
+use agent_env_cli::tui::app::{AppState, ModalState};
 
 #[test]
 fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {

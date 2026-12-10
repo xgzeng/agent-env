@@ -20,4 +20,5 @@ nsh-platform-linux = { version = "=0.8.1", default-features = false }
 nsh-platform-macos = { version = "=0.8.1", default-features = false }
 
 [dev-dependencies]
+agent-env-cli = { path = "../cli" }
 tempfile = "3.27"

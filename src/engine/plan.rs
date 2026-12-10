@@ -35,7 +35,7 @@ pub enum SelectionAction {
 }
 
 impl SelectionAction {
-    pub(crate) fn skill_intent(self, names: Vec<String>) -> MutationIntent {
+    pub fn skill_intent(self, names: Vec<String>) -> MutationIntent {
         match self {
             Self::Enable => MutationIntent::EnableSkills(names),
             Self::Disable => MutationIntent::DisableSkills(names),
@@ -44,7 +44,7 @@ impl SelectionAction {
         }
     }
 
-    pub(crate) fn mcp_change(self, id: String) -> commands::SelectionChange {
+    pub fn mcp_change(self, id: String) -> commands::SelectionChange {
         match self {
             Self::Enable => commands::SelectionChange::EnableServer(id),
             Self::Disable => commands::SelectionChange::DisableServer(id),

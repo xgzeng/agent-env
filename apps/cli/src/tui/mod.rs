@@ -17,7 +17,7 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
-use crate::skills_manager::Catalog;
+use agent_env::skills_manager::Catalog;
 
 use app::AppState;
 
@@ -132,10 +132,10 @@ mod tests {
     use ratatui::layout::Position;
     use tempfile::TempDir;
 
-    use crate::config::Manifest;
-    use crate::engine::MutationIntent;
-    use crate::engine::exec::FaultHook;
-    use crate::skills_manager::{AgentInfo, Catalog, PresetInfo, SkillInfo};
+    use agent_env::config::Manifest;
+    use agent_env::engine::MutationIntent;
+    use agent_env::engine::exec::FaultHook;
+    use agent_env::skills_manager::{AgentInfo, Catalog, PresetInfo, SkillInfo};
 
     use super::app::{AfterSave, AppState, ListItem, MainTab, ModalState, StatusFilter, ViewMode};
     use super::events::{handle_key_event, handle_mouse_event};
@@ -564,7 +564,7 @@ command = "{command}"
         assert!(matches!(app.modal, ModalState::None));
         app.save_pending();
         assert!(!native.exists());
-        let ownership = project.join(crate::mcp::journal::STATE_PATH);
+        let ownership = project.join(agent_env::mcp::journal::STATE_PATH);
         let manual_config =
             b"# User-managed configuration\n[mcp_servers.tool]\ncommand = 'revised-command'\n";
         fs::create_dir_all(native.parent().unwrap()).unwrap();
@@ -588,10 +588,10 @@ command = "{command}"
             .iter()
             .flat_map(|file| file.actions.iter().map(|action| action.kind))
             .collect();
-        assert_eq!(actions, [crate::mcp::plan::ActionKind::Adopt]);
+        assert_eq!(actions, [agent_env::mcp::plan::ActionKind::Adopt]);
         assert_eq!(
-            crate::mcp::journal::State::load(&project, &[]).unwrap(),
-            crate::mcp::journal::State::default()
+            agent_env::mcp::journal::State::load(&project, &[]).unwrap(),
+            agent_env::mcp::journal::State::default()
         );
         assert_eq!(fs::read(&native).unwrap(), manual_config);
         app.confirm_modal();
@@ -614,7 +614,7 @@ command = "{command}"
         app.begin_mutation(MutationIntent::EnableSkills(vec!["skill-000".into()]));
         app.save_pending();
         assert!(
-            matches!(&app.modal, ModalState::Confirm { plan, .. } if plan.mcp.as_ref().is_some_and(crate::mcp::plan::Plan::has_changes))
+            matches!(&app.modal, ModalState::Confirm { plan, .. } if plan.mcp.as_ref().is_some_and(agent_env::mcp::plan::Plan::has_changes))
         );
         app.cancel_modal();
         assert!(app.has_pending_changes());
@@ -681,8 +681,8 @@ command = "{command}"
         let gitignore = root.join(".gitignore");
         let initial = format!(
             "target/\n{}\n/.agent-env.lock\n{}\n",
-            crate::git::GITIGNORE_START_MARKER,
-            crate::git::GITIGNORE_END_MARKER,
+            agent_env::git::GITIGNORE_START_MARKER,
+            agent_env::git::GITIGNORE_END_MARKER,
         );
         fs::write(&gitignore, &initial).unwrap();
         let mut app = AppState::new_with_protected(root, Catalog::default(), None, vec![]).unwrap();
@@ -699,7 +699,7 @@ command = "{command}"
         assert!(Manifest::load(root).unwrap().gitignore);
         let saved = fs::read_to_string(&gitignore).unwrap();
         assert!(saved.starts_with("target/\n"));
-        assert!(saved.contains(crate::git::GITIGNORE_START_MARKER));
+        assert!(saved.contains(agent_env::git::GITIGNORE_START_MARKER));
     }
 
     #[test]
@@ -784,7 +784,7 @@ command = "{command}"
         )
         .unwrap();
         app.save_pending();
-        if crate::mcp::paths::Target::Codex.has_verified_mappings() {
+        if agent_env::mcp::paths::Target::Codex.has_verified_mappings() {
             assert!(matches!(
                 app.modal,
                 ModalState::Confirm { revised: false, .. }
@@ -982,12 +982,12 @@ command = "{command}"
         assert_eq!(app.view_mode, ViewMode::List);
         assert_eq!(app.preview_scroll, 0);
 
-        app.apply_item(crate::library::Kind::Skill, "skill-000".into(), Some(true));
+        app.apply_item(agent_env::library::Kind::Skill, "skill-000".into(), Some(true));
         assert!(app.state.effective_enabled.contains("skill-000"));
         let local_md = proj.join(".agents/skills/skill-000/SKILL.md");
         fs::write(&local_md, "# Modified v1\n").unwrap();
         app.refresh_local().unwrap();
-        app.apply_item(crate::library::Kind::Skill, "skill-000".into(), None);
+        app.apply_item(agent_env::library::Kind::Skill, "skill-000".into(), None);
         assert!(matches!(
             app.modal,
             ModalState::Confirm { revised: false, .. }
@@ -1018,7 +1018,7 @@ command = "{command}"
             "# Modified v2 during dialog\n"
         );
 
-        app.apply_item(crate::library::Kind::Skill, "skill-000".into(), None);
+        app.apply_item(agent_env::library::Kind::Skill, "skill-000".into(), None);
         handle_key_event(&mut app, key(KeyCode::Char('y')));
         assert!(!app.has_pending_changes());
         assert_eq!(

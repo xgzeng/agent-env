@@ -1,7 +1,7 @@
 //! `ratatui` rendering for the catalog, project settings, previews, and overlays.
 
-use crate::library::{Kind, TargetStatus};
-use crate::mcp::registry::Connection;
+use agent_env::library::{Kind, TargetStatus};
+use agent_env::mcp::registry::Connection;
 use ratatui::Frame;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -14,8 +14,8 @@ use ratatui::widgets::{
     TableState, Wrap,
 };
 
-use crate::engine::{EvaluatedSkill, RepairReason, SkillProvenance, SkillStatus};
-use crate::git::GitAwareness;
+use agent_env::engine::{EvaluatedSkill, RepairReason, SkillProvenance, SkillStatus};
+use agent_env::git::GitAwareness;
 use crate::tui::app::{
     AfterSave, AppState, ListItem, MainTab, ModalState, PendingSkillChange, StatusFilter, ViewMode,
 };
@@ -1234,7 +1234,7 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
     }
 }
 
-fn mcp_connection_summary(server: &crate::mcp::registry::Server) -> String {
+fn mcp_connection_summary(server: &agent_env::mcp::registry::Server) -> String {
     match &server.connection {
         Connection::Stdio { command, args, .. } => {
             if args.is_empty() {
@@ -1270,7 +1270,7 @@ fn mcp_server_active_preset_names(app: &AppState, server_id: &str) -> Vec<String
         .collect()
 }
 
-fn mcp_server_table_status(row: &crate::library::Row, defined: bool) -> (&'static str, Color) {
+fn mcp_server_table_status(row: &agent_env::library::Row, defined: bool) -> (&'static str, Color) {
     if row.pending {
         ("Pending", Color::Cyan)
     } else if row.registry_unavailable {
@@ -1300,7 +1300,7 @@ fn mcp_server_table_status(row: &crate::library::Row, defined: bool) -> (&'stati
     }
 }
 
-fn mcp_server_preview_status(app: &AppState, id: &str, row: &crate::library::Row) -> &'static str {
+fn mcp_server_preview_status(app: &AppState, id: &str, row: &agent_env::library::Row) -> &'static str {
     let defined = app.mcp_registry.servers.contains_key(id);
     let (short, _) = mcp_server_table_status(row, defined);
     match short {
@@ -1859,8 +1859,8 @@ fn render_footer(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
 fn render_confirm_modal(
     frame: &mut Frame<'_>,
     app: &AppState,
-    plan: &crate::engine::PlannedMutation,
-    blockers: &[crate::error::ConfirmableBlocker],
+    plan: &agent_env::engine::PlannedMutation,
+    blockers: &[agent_env::error::ConfirmableBlocker],
     revised: bool,
     after_save: AfterSave,
     scroll: u16,
@@ -1905,7 +1905,7 @@ fn render_confirm_modal(
     let title = if plan
         .mcp
         .as_ref()
-        .is_some_and(crate::mcp::plan::Plan::has_changes)
+        .is_some_and(agent_env::mcp::plan::Plan::has_changes)
     {
         " Review Pending Actions "
     } else {
@@ -1930,7 +1930,7 @@ fn render_hard_error_modal(
     frame: &mut Frame<'_>,
     app: &AppState,
     title: &str,
-    blockers: &[crate::error::HardBlocker],
+    blockers: &[agent_env::error::HardBlocker],
 ) {
     let area = centered_rect(76, 55, frame.area());
     frame.render_widget(Clear, area);
@@ -1959,7 +1959,7 @@ fn render_hard_error_modal(
 fn render_partial_modal(
     frame: &mut Frame<'_>,
     app: &AppState,
-    summary: &crate::engine::ExecutionSummary,
+    summary: &agent_env::engine::ExecutionSummary,
     pending: &[String],
     error: &str,
     scroll: u16,

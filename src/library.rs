@@ -52,6 +52,44 @@ pub enum StatusFilter {
     Available,
 }
 
+impl StatusFilter {
+    /// Ordered status filter options shown in interactive selectors.
+    pub const OPTIONS: [Self; 5] = [
+        Self::All,
+        Self::ProjectEnabled,
+        Self::DriftedOrNeedRepair,
+        Self::Global,
+        Self::Available,
+    ];
+
+    /// Returns the zero-based index of this filter in [`Self::OPTIONS`].
+    #[must_use]
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Moves the highlighted filter by `delta`, clamped to [`Self::OPTIONS`].
+    #[must_use]
+    pub fn move_highlight(self, delta: isize) -> Self {
+        Self::OPTIONS[self
+            .index()
+            .saturating_add_signed(delta)
+            .min(Self::OPTIONS.len() - 1)]
+    }
+
+    /// Returns the human-readable label for this status filter.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::ProjectEnabled => "Project Enabled",
+            Self::DriftedOrNeedRepair => "Drifted / NeedRepair",
+            Self::Global => "Global",
+            Self::Available => "Available",
+        }
+    }
+}
+
 /// Observed state for one server on one native client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetStatus {
