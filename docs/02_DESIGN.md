@@ -755,10 +755,11 @@ python3 tests/live/mcp_compat.py --interactive --agent-env target/debug/agent-en
   --codex /path/to/codex --claude /path/to/claude
 ```
 
-### 9.5 Live MCP Server Connection Probes (`src/mcp/probe.rs`)
+### 9.5 Live MCP Server Connection Probes & Inspection (`src/mcp/probe.rs`)
 
-Both the CLI (`agent-env check`) and the desktop app (`Check` action in MCP Library and the server editor) share `agent_env::mcp::probe`, built on the official Rust MCP SDK (`rmcp`):
+Both the CLI (`agent-env check`) and the desktop app (`Check` and `Inspect` actions in MCP Library, the server editor, and project server details) share `agent_env::mcp::probe`, built on the official Rust MCP SDK (`rmcp`):
 
-- **Stdio (`Connection::Stdio`)**: Resolves configured `env` mappings from the host environment in memory, spawns the server via `rmcp::transport::TokioChildProcess` with captured `stderr`, performs the MCP `initialize` / `notifications/initialized` handshake, queries `tools/list` when the server advertises tool capabilities, and gracefully shuts down the child.
-- **Streamable HTTP (`Connection::Http`)**: Resolves `bearer_token_env_var` and `header_env` in memory (marking custom header values sensitive), connects via `rmcp::transport::StreamableHttpClientTransport` (`reqwest` with `rustls`), completes the MCP handshake and optional `tools/list`, and cancels the session cleanly.
-- **Batch execution**: `check_servers` probes multiple servers concurrently under a per-server timeout (default `10s`) and returns results in deterministic input order. Missing environment variables fail fast before launching processes or opening network connections, and secret values are never persisted or printed.
+- **Stdio (`Connection::Stdio`)**: Resolves configured `env` mappings from the host environment in memory, spawns the server via `rmcp::transport::TokioChildProcess` with captured `stderr`, performs the MCP `initialize` / `notifications/initialized` handshake, queries advertised capabilities, and gracefully shuts down the child.
+- **Streamable HTTP (`Connection::Http`)**: Resolves `bearer_token_env_var` and `header_env` in memory (marking custom header values sensitive), connects via `rmcp::transport::StreamableHttpClientTransport` (`reqwest` with `rustls`), completes the MCP handshake and capability queries, and cancels the session cleanly.
+- **Batch checks**: `check_servers` probes multiple servers concurrently under a per-server timeout (default `10s`) and returns results in deterministic input order. Missing environment variables fail fast before launching processes or opening network connections, and secret values are never persisted or printed.
+- **Full capability inspection**: `inspect_server` / `inspect_server_async` (default timeout `15s`) reuses the same transport setup to return an `InspectionReport` containing negotiated protocol version, `InspectedServerInfo`, server instructions, `InspectedCapabilities`, and concurrently fetched `tools/list`, `resources/list`, `resources/templates/list` (treating `-32601` Method Not Found as empty), and `prompts/list` results. The desktop app renders this in a dedicated read-only inspector page (`apps/desktop/src/mcp_inspector.rs`) with `Overview`, `Tools`, `Resources`, and `Prompts` tabs, live search filtering, and collapsible JSON schemas.

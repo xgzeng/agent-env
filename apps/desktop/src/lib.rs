@@ -2,6 +2,7 @@
 
 mod inspector;
 mod library;
+mod mcp_inspector;
 use inspector::Detail;
 mod project;
 mod registry;
@@ -56,6 +57,8 @@ struct Workspace {
     prompt: Option<Confirmation>,
     message: String,
     detail: Option<Detail>,
+    mcp_inspector: Option<mcp_inspector::Session>,
+    inspect_seq: u64,
     registry: registry::Editor,
     registry_active: bool,
     skills: skills::Viewer,
@@ -80,6 +83,7 @@ impl Workspace {
     }
 
     fn navigate(&mut self, destination: Destination) {
+        self.mcp_inspector = None;
         match destination {
             Destination::Project(path) => self.open(path),
             Destination::Registry(page) => {
@@ -184,6 +188,7 @@ impl Workspace {
                 self.skills_active = false;
                 self.registry.open(registry::Page::Library);
                 self.detail = None;
+                self.mcp_inspector = None;
                 self.message = save_recent_projects(&self.recent).err().unwrap_or_default();
             }
             Err(e) => self.message = e,
@@ -230,6 +235,9 @@ struct Ui {
     browse: Signal<library::Browse>,
     registry_filter: Signal<registry::Filter>,
     skills_filter: Signal<skills::Filter>,
+    inspector_tab: Signal<mcp_inspector::Tab>,
+    inspector_query: Signal<String>,
+    inspector_expanded: Signal<std::collections::BTreeSet<String>>,
     add_preset: ElementRef,
     owner: Owner,
 }
@@ -764,7 +772,9 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
             .p_3(),
         );
     }
-    if state.registry_active {
+    if let Some(session) = &state.mcp_inspector {
+        right = right.child(mcp_inspector::page(ui, session));
+    } else if state.registry_active {
         right = right.child(registry::page(ui, &state.registry, state.skills.catalog()));
     } else if state.skills_active {
         right = right.child(skills::page(ui, &state.skills, state.registry.registry()));
@@ -994,6 +1004,9 @@ pub fn App() -> impl IntoElement + use<> {
         browse: signal(library::Browse::default()),
         registry_filter: signal(registry::Filter::default()),
         skills_filter: signal(skills::Filter::default()),
+        inspector_tab: signal(mcp_inspector::Tab::default()),
+        inspector_query: signal(String::new()),
+        inspector_expanded: signal(std::collections::BTreeSet::new()),
         add_preset: element_ref(),
         owner: Owner::current(),
     };

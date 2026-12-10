@@ -633,6 +633,7 @@ pub(super) fn server_actions(
     name: &str,
     disabled: bool,
     edit: impl Fn() + 'static,
+    inspect: impl Fn() + 'static,
     check: impl Fn() + 'static,
     delete: impl Fn() + 'static,
 ) -> impl IntoElement {
@@ -671,6 +672,15 @@ pub(super) fn server_actions(
                 .rounded_sm()
                 .on_select(edit)
                 .child(text("Edit").text_sm()),
+        )
+        .child(
+            nsh_base::menu_item()
+                .app_class(PRESSABLE)
+                .px_3()
+                .py_1()
+                .rounded_sm()
+                .on_select(inspect)
+                .child(text("Inspect").text_sm()),
         )
         .child(
             nsh_base::menu_item()
@@ -777,6 +787,18 @@ const SEARCH_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
     fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
     <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
 </svg>"#;
+
+const INSPECT_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/>
+    <circle cx="12" cy="12" r="3"/><path d="m16 16-1.9-1.9"/>
+</svg>"#;
+
+pub(super) fn inspect_icon(size_px: f32) -> impl IntoElement {
+    svg(ImageSrc::svg_markup(INSPECT_ICON))
+        .w(px(size_px))
+        .h(px(size_px))
+}
 
 pub(super) fn transport_svg(transport: Transport, size_px: f32) -> impl IntoElement {
     let icon = match transport {

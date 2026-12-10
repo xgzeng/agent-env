@@ -4,7 +4,7 @@ use agent_env::mcp::registry::Connection;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{Project, Ui, folder_name, ui};
+use super::{Project, Ui, folder_name, mcp_inspector, ui};
 
 #[derive(Clone)]
 pub(super) enum Detail {
@@ -152,10 +152,50 @@ pub(super) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + 
                 }
                 if *kind == Kind::McpServer {
                     if let Some(server) = p.registry().and_then(|r| r.servers.get(id)) {
-                        body = body.child(text(match server.connection {
-                            Connection::Stdio { .. } => "Transport · stdio",
-                            Connection::Http { .. } => "Transport · Streamable HTTP",
-                        }));
+                        let inspect_ui = ui.clone();
+                        let inspect_root = p.root.clone();
+                        let inspect_id = id.clone();
+                        let inspect_name = p.mcp_label(*kind, id).to_owned();
+                        let inspect_server = server.clone();
+                        body = body
+                            .child(text(match server.connection {
+                                Connection::Stdio { .. } => "Transport · stdio",
+                                Connection::Http { .. } => "Transport · Streamable HTTP",
+                            }))
+                            .child(
+                                view().items_start().child(
+                                    nsh_base::button()
+                                        .app_class(ui::PRESSABLE)
+                                        .h(px(34.0))
+                                        .px(px(14.0))
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(ui::WORKSPACE_BORDER)
+                                        .bg(ui::LIBRARY_SURFACE)
+                                        .text_color(ui::STDIO_FOREGROUND)
+                                        .on_press(move || {
+                                            mcp_inspector::open(
+                                                &inspect_ui,
+                                                mcp_inspector::Origin::Project {
+                                                    root: inspect_root.clone(),
+                                                    server_id: inspect_id.clone(),
+                                                },
+                                                inspect_id.clone(),
+                                                inspect_name.clone(),
+                                                inspect_server.clone(),
+                                            );
+                                        })
+                                        .child(ui::inspect_icon(14.0))
+                                        .child(
+                                            text("Inspect server")
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::SEMIBOLD),
+                                        ),
+                                ),
+                            );
                     }
                     for (target, status) in &row.targets {
                         let file = p

@@ -13,7 +13,7 @@ use agent_env::mcp::registry::{
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{Destination, Ui, action, ui};
+use super::{Destination, Ui, action, mcp_inspector, ui};
 
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Filter {
@@ -1071,9 +1071,14 @@ fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl IntoElement 
     content = content.child(card);
 
     let cancel = ui.clone();
+    let inspect_ui = ui.clone();
     let check_ui = ui.clone();
     let save = ui.clone();
     let checking = editor.probe.as_ref().is_some_and(|p| p.running);
+    let server_id = match &editor.page {
+        Page::Server(id) => id.clone(),
+        _ => String::new(),
+    };
     let footer = view()
         .flex_shrink_0()
         .flex_row()
@@ -1107,6 +1112,62 @@ fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl IntoElement 
                     text("Cancel")
                         .text_size(px(13.0))
                         .font_weight(FontWeight::MEDIUM),
+                ),
+        )
+        .child(
+            nsh_base::button()
+                .app_class(ui::PRESSABLE)
+                .h(px(34.0))
+                .px(px(14.0))
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .rounded_md()
+                .border_1()
+                .border_color(ui::WORKSPACE_BORDER)
+                .bg(ui::LIBRARY_SURFACE)
+                .text_color(ui::STDIO_FOREGROUND)
+                .on_press(move || {
+                    let parsed = {
+                        let workspace = inspect_ui.workspace.borrow();
+                        workspace.registry.draft.as_ref().map(|draft| {
+                            let name = if draft.name.trim().is_empty() {
+                                "Unnamed server".to_owned()
+                            } else {
+                                draft.name.trim().to_owned()
+                            };
+                            (name, draft.server())
+                        })
+                    };
+                    if let Some((name, result)) = parsed {
+                        match result {
+                            Ok(server) => mcp_inspector::open(
+                                &inspect_ui,
+                                mcp_inspector::Origin::Server(server_id.clone()),
+                                server_id.clone(),
+                                name,
+                                server,
+                            ),
+                            Err(err) => inspect_ui.edit(|w| {
+                                w.registry.probe_seq += 1;
+                                w.registry.probe = Some(ProbeState {
+                                    run_id: w.registry.probe_seq,
+                                    server_name: name,
+                                    running: false,
+                                    outcome: Some(probe::ProbeOutcome::failed(
+                                        err,
+                                        std::time::Duration::ZERO,
+                                    )),
+                                });
+                            }),
+                        }
+                    }
+                })
+                .child(ui::inspect_icon(14.0))
+                .child(
+                    text("Inspect")
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD),
                 ),
         )
         .child(
@@ -1212,6 +1273,10 @@ fn server_card(
     let meta = server_meta(server);
     let edit_nav = navigate(ui, Page::Server(id.to_owned()));
     let card_nav = navigate(ui, Page::Server(id.to_owned()));
+    let inspect_ui = ui.clone();
+    let inspect_id = id.to_owned();
+    let inspect_name = name.clone();
+    let inspect_server = server.clone();
     let check_ui = ui.clone();
     let check_name = name.clone();
     let check_server = server.clone();
@@ -1295,6 +1360,15 @@ fn server_card(
             &name,
             stale,
             edit_nav,
+            move || {
+                mcp_inspector::open(
+                    &inspect_ui,
+                    mcp_inspector::Origin::Library,
+                    inspect_id.clone(),
+                    inspect_name.clone(),
+                    inspect_server.clone(),
+                );
+            },
             move || start_probe(&check_ui, check_name.clone(), check_server.clone()),
             move || {
                 delete_ui.edit(|w| w.confirm_registry_delete(Delete::Server(delete_id.clone())));
