@@ -28,7 +28,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     let s_a = ws.add_central_skill("skill-a", "# A\n", &["P"]);
     let s_b = ws.add_central_skill("skill-b", "# B\n", &["P"]);
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![s_a, s_b],
         presets: vec![common::preset("P", 2)],
     };
@@ -57,7 +57,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     let sa = ws2.add_central_skill("skill-a", "# A\n", &["P"]);
     let sb = ws2.add_central_skill("skill-b", "# B\n", &["P"]);
     let cat2 = Catalog {
-        agents: ws2.default_agents(),
+        installed_agents: ws2.default_installed_agents(),
         skills: vec![sa, sb],
         presets: vec![common::preset("P", 2)],
     };
@@ -102,7 +102,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     let sa3 = ws3.add_central_skill("skill-a", "# A\n", &["P"]);
     let sb3 = ws3.add_central_skill("skill-b", "# B\n", &["P"]);
     let cat3 = Catalog {
-        agents: ws3.default_agents(),
+        installed_agents: ws3.default_installed_agents(),
         skills: vec![sa3, sb3],
         presets: vec![common::preset("P", 2)],
     };
@@ -173,7 +173,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     let s1 = ws.add_central_skill("s1", "# S1 v1\n", &["P"]);
     let s2 = ws.add_central_skill("s2", "# S2 v1\n", &["P"]);
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![s1, s2],
         presets: vec![common::preset("P", 2)],
     };
@@ -455,7 +455,6 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
     use agent_env::engine::exec::InjectedFault;
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
     use agent_env::mcp::journal::{STATE_PATH, State};
-    use agent_env::mcp::paths::Target;
     use agent_env::mcp::plan::{ActionKind, plan};
 
     for point in [
@@ -479,18 +478,14 @@ command = "fixture-command"
         )
         .unwrap();
         let catalog = agent_env::skills_manager::Catalog {
-            agents: ws
-                .default_agents()
-                .into_iter()
-                .filter(|agent| agent.key == "codex")
-                .collect(),
+            installed_agents: ["codex".into()].into_iter().collect(),
             ..Default::default()
         };
         let mut manifest = Manifest::default();
         manifest.mcps.enable("example");
         manifest.save(&ws.project, &[]).unwrap();
         ws.write_catalog_cli(&catalog);
-        let native = ws.project.join(Target::Codex.relative_path());
+        let native = ws.project.join(".codex/config.toml");
         let journal_path = ws.project.join(STATE_PATH);
         let preview = plan(&ws.project, &registry, &manifest, &catalog, &[]);
         assert!(preview.blockers.is_empty(), "{:?}", preview.blockers);
@@ -518,7 +513,7 @@ command = "fixture-command"
             );
         }
         let journal = State::load(&ws.project, &[]).unwrap();
-        let pending = &journal.pending[&Target::Codex];
+        let pending = &journal.pending["codex"];
         assert!(pending.entries.contains_key("example"));
         let landed = matches!(point, FaultPoint::AfterRename | FaultPoint::BeforeFinalize);
         assert_eq!(native.exists(), landed);
@@ -548,6 +543,8 @@ command = "fixture-command"
             ] {
                 let output = std::process::Command::new(common::bin())
                     .env("HOME", &ws.home)
+                    .env("PATH", &ws.bin_dir)
+                    .env("SHELL", &ws.fake_shell)
                     .env("XDG_CONFIG_HOME", &config_home)
                     .arg("--project")
                     .arg(&ws.project)
@@ -561,9 +558,10 @@ command = "fixture-command"
                     "{args:?}: {}",
                     String::from_utf8_lossy(&output.stderr)
                 );
-                assert!(String::from_utf8_lossy(&output.stdout).contains(
-                    "Recover ownership for MCP server 'example' for codex at .codex/config.toml"
-                ));
+                assert!(
+                    String::from_utf8_lossy(&output.stdout)
+                        .contains("Recover ownership for MCP server 'example' for Codex")
+                );
                 assert_eq!(fs::read(&native).unwrap(), native_before_preview);
                 assert_eq!(fs::read(&journal_path).unwrap(), before_preview);
             }
@@ -573,9 +571,7 @@ command = "fixture-command"
         let applied = apply_locked(&ws.project, &[], &retry, Approval::None, &lock);
         assert!(applied.failure.is_none(), "{:?}", applied.failure);
         assert_eq!(stage.exists(), point == FaultPoint::BeforeStagingIdentity);
-        assert!(
-            State::load(&ws.project, &[]).unwrap().owned[&Target::Codex].contains_key("example")
-        );
+        assert!(State::load(&ws.project, &[]).unwrap().owned["codex"].contains_key("example"));
         assert!(!plan(&ws.project, &registry, &manifest, &catalog, &[]).has_changes());
     }
 }
@@ -588,7 +584,6 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
     use agent_env::mcp::commands::{apply_relinquishment, review_relinquishment};
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
     use agent_env::mcp::journal::State;
-    use agent_env::mcp::paths::Target;
     use agent_env::mcp::plan::{ActionKind, plan};
 
     let ws = common::TestWorkspace::new();
@@ -609,11 +604,7 @@ command = "second-command"
     )
     .unwrap();
     let catalog = agent_env::skills_manager::Catalog {
-        agents: ws
-            .default_agents()
-            .into_iter()
-            .filter(|agent| agent.key == "codex")
-            .collect(),
+        installed_agents: ["codex".into()].into_iter().collect(),
         ..Default::default()
     };
     let mut manifest = Manifest::default();
@@ -640,7 +631,7 @@ command = "second-command"
         );
         assert!(interrupted.failure.is_some());
     }
-    let native = ws.project.join(Target::Codex.relative_path());
+    let native = ws.project.join(".codex/config.toml");
     let edited = std::fs::read_to_string(&native)
         .unwrap()
         .replace("second-command", "manual-command");
@@ -658,19 +649,21 @@ command = "second-command"
             .iter()
             .any(|a| a.server == "first" && a.kind == ActionKind::Recover)
     );
-    let review = review_relinquishment(&ws.project, &[], Target::Codex, "second").unwrap();
+    let review = review_relinquishment(&ws.project, &[], "codex", "second").unwrap();
     let edited = edited.replace("manual-command", "edited-during-review");
     fs::write(&native, &edited).unwrap();
     let stale = apply_relinquishment(review, &[], Approval::Confirmed).unwrap_err();
     assert!(stale.to_string().contains("entry changed"));
     assert!(
-        State::load(&ws.project, &[]).unwrap().pending[&Target::Codex]
+        State::load(&ws.project, &[]).unwrap().pending["codex"]
             .entries
             .contains_key("second")
     );
     let run = |args: &[&str]| {
         std::process::Command::new(common::bin())
             .env("HOME", &ws.home)
+            .env("PATH", &ws.bin_dir)
+            .env("SHELL", &ws.fake_shell)
             .env("XDG_CONFIG_HOME", &config_home)
             .arg("--project")
             .arg(&ws.project)
@@ -683,7 +676,7 @@ command = "second-command"
     let without_confirmation = run(&["relinquish", "codex", "second"]);
     assert!(!without_confirmation.status.success());
     assert!(
-        State::load(&ws.project, &[]).unwrap().pending[&Target::Codex]
+        State::load(&ws.project, &[]).unwrap().pending["codex"]
             .entries
             .contains_key("second")
     );
@@ -710,8 +703,8 @@ command = "second-command"
     }
     assert_eq!(std::fs::read_to_string(&native).unwrap(), edited);
     let state = State::load(&ws.project, &[]).unwrap();
-    assert!(state.owned[&Target::Codex].contains_key("first"));
-    assert!(!state.owned[&Target::Codex].contains_key("second"));
+    assert!(state.owned["codex"].contains_key("first"));
+    assert!(!state.owned["codex"].contains_key("second"));
     assert!(state.pending.is_empty());
 }
 
@@ -721,7 +714,6 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
     use agent_env::config::Manifest;
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
     use agent_env::mcp::journal::State;
-    use agent_env::mcp::paths::Target;
     use agent_env::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
@@ -732,7 +724,7 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
     )
     .unwrap();
     let catalog = agent_env::skills_manager::Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         ..Default::default()
     };
     let mut manifest = Manifest::default();
@@ -740,7 +732,7 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
     let first_plan = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     assert_eq!(first_plan.files.len(), 2);
     assert!(first_plan.blockers.is_empty());
-    let second_path = ws.project.join(Target::ClaudeCode.relative_path());
+    let second_path = ws.project.join(".mcp.json");
     let unrelated = br#"{"unrelated":true}"#;
     let lock = acquire_lock(&ws.project);
     let partial = apply_locked_with_hook(
@@ -750,19 +742,19 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
         Approval::None,
         &lock,
         |point, target| {
-            if point == FaultPoint::BeforeFile && target == Target::ClaudeCode {
+            if point == FaultPoint::BeforeFile && target == "claude_code" {
                 std::fs::write(&second_path, unrelated).unwrap();
             }
             Ok(())
         },
     );
     assert!(partial.failure.is_some());
-    assert_eq!(partial.completed[0].0, Target::Codex);
-    assert_eq!(partial.pending[0].0, Target::ClaudeCode);
+    assert_eq!(partial.completed[0].0, "codex");
+    assert_eq!(partial.pending[0].0, "claude_code");
     assert_eq!(std::fs::read(&second_path).unwrap(), unrelated);
     let state = State::load(&ws.project, &[]).unwrap();
-    assert!(state.owned.contains_key(&Target::Codex));
-    assert!(!state.owned.contains_key(&Target::ClaudeCode));
+    assert!(state.owned.contains_key("codex"));
+    assert!(!state.owned.contains_key("claude_code"));
 
     let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     let completed = apply_locked(&ws.project, &[], &retry, Approval::None, &lock);
@@ -780,18 +772,13 @@ fn mcp_retries_approved_removal_without_persisting_native_credentials() {
     use agent_env::config::Manifest;
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
     use agent_env::mcp::journal::{STATE_PATH, State};
-    use agent_env::mcp::paths::Target;
     use agent_env::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
     let registry = ws.home.join("registry.toml");
     std::fs::write(&registry, "version = 1\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://example.test/mcp'\n").unwrap();
     let catalog = agent_env::skills_manager::Catalog {
-        agents: ws
-            .default_agents()
-            .into_iter()
-            .filter(|agent| agent.key == "codex")
-            .collect(),
+        installed_agents: ["codex".into()].into_iter().collect(),
         ..Default::default()
     };
     let lock = acquire_lock(&ws.project);
@@ -803,7 +790,7 @@ fn mcp_retries_approved_removal_without_persisting_native_credentials() {
             .failure
             .is_none()
     );
-    let native = ws.project.join(Target::Codex.relative_path());
+    let native = ws.project.join(".codex/config.toml");
     let literal = "fixture-authorization-secret";
     let modified = format!(
         "[mcp_servers.remote]\nurl = 'https://example.test/mcp'\nhttp_headers = {{ Authorization = '{literal}' }}\n"
@@ -840,9 +827,7 @@ fn mcp_retries_approved_removal_without_persisting_native_credentials() {
     );
     let journal = std::fs::read_to_string(ws.project.join(STATE_PATH)).unwrap();
     assert!(!journal.contains(literal));
-    assert!(
-        State::load(&ws.project, &[]).unwrap().pending[&Target::Codex].entries["remote"].approved
-    );
+    assert!(State::load(&ws.project, &[]).unwrap().pending["codex"].entries["remote"].approved);
     let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     assert!(retry.confirmable_blockers().is_empty());
     assert!(
@@ -859,11 +844,9 @@ fn mcp_retries_approved_removal_without_persisting_native_credentials() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
-    use agent_env::mcp::adapters::NativeConfig;
     use agent_env::mcp::commands::relinquish;
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
     use agent_env::mcp::journal::State;
-    use agent_env::mcp::paths::Target;
     use agent_env::mcp::plan::{ActionKind, plan};
 
     let ws = common::TestWorkspace::new();
@@ -872,16 +855,12 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
         fs::write(&registry, format!("version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = '{command}'\n")).unwrap();
     };
     let catalog = Catalog {
-        agents: ws
-            .default_agents()
-            .into_iter()
-            .filter(|agent| agent.key == "codex")
-            .collect(),
+        installed_agents: ["codex".into()].into_iter().collect(),
         ..Catalog::default()
     };
     let mut manifest = Manifest::default();
     manifest.mcps.enable("example");
-    let native = ws.project.join(Target::Codex.relative_path());
+    let native = ws.project.join(".codex/config.toml");
     set_definition("first");
     {
         let lock = acquire_lock(&ws.project);
@@ -957,7 +936,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
     {
         let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
         assert_eq!(retry.files[0].actions[0].kind, ActionKind::Recover);
-        assert!(retry.files[0].replacement.is_none());
+        assert!(retry.files[0].changes.is_empty());
         let lock = acquire_lock(&ws.project);
         assert!(
             apply_locked(&ws.project, &[], &retry, Approval::None, &lock)
@@ -968,10 +947,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
     }
 
     interrupted_update("third");
-    let contents = fs::read(&native).unwrap();
-    let mut document = NativeConfig::parse(Target::Codex, Some(&contents)).unwrap();
-    document.remove("example");
-    let edited = document.to_bytes().unwrap();
+    let edited = b"model = 'concurrent-edit'\n".to_vec();
     fs::write(&native, &edited).unwrap();
     let conflict = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     assert!(
@@ -981,14 +957,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
             .any(|blocker| blocker.contains("conflicted interrupted write")
                 && blocker.contains("agent-env relinquish codex example"))
     );
-    relinquish(
-        &ws.project,
-        &[],
-        Target::Codex,
-        "example",
-        Approval::Confirmed,
-    )
-    .unwrap();
+    relinquish(&ws.project, &[], "codex", "example", Approval::Confirmed).unwrap();
     assert_eq!(fs::read(&native).unwrap(), edited);
     manifest.mcps.disable("example");
     {
@@ -1021,7 +990,7 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
     )
     .unwrap();
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![ws.add_central_skill("skill-a", "# Skill", &[])],
         ..Catalog::default()
     };
@@ -1036,10 +1005,14 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
     let preview = plan_mutation_with_protected(&ws.project, &catalog, &intent, &[]).unwrap();
     let project = ws.project.clone();
     let home = ws.home.clone();
+    let bin_dir = ws.bin_dir.clone();
+    let fake_shell = ws.fake_shell.clone();
     let fixture = ws.cli_script.clone();
     let invoke_mcp_only = move || {
         Command::new(common::bin())
             .env("HOME", &home)
+            .env("PATH", &bin_dir)
+            .env("SHELL", &fake_shell)
             .env("XDG_CONFIG_HOME", &config_home)
             .arg("--project")
             .arg(&project)
@@ -1081,7 +1054,7 @@ fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() 
     )
     .unwrap();
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![ws.add_central_skill("skill-a", "# Skill", &[])],
         ..Catalog::default()
     };
@@ -1112,12 +1085,8 @@ fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() 
     assert!(summary.manifest_written);
     assert_eq!(summary.copied_or_updated, ["skill-a"]);
     assert!(summary.mcp_actions.is_empty());
-    assert!(
-        pending
-            .iter()
-            .any(|action| action.contains(".codex/config.toml"))
-    );
-    assert!(pending.iter().any(|action| action.contains(".mcp.json")));
+    assert!(pending.iter().any(|action| action.contains("Codex")));
+    assert!(pending.iter().any(|action| action.contains("Claude Code")));
     assert!(ws.project.join(".agents/skills/skill-a/SKILL.md").is_file());
     assert!(!ws.project.join(".codex/config.toml").exists());
 
@@ -1143,7 +1112,6 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
 
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
     use agent_env::mcp::journal::{STATE_PATH, State};
-    use agent_env::mcp::paths::Target;
     use agent_env::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
@@ -1154,16 +1122,12 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
     )
     .unwrap();
     let catalog = Catalog {
-        agents: ws
-            .default_agents()
-            .into_iter()
-            .filter(|agent| agent.key == "codex")
-            .collect(),
+        installed_agents: ["codex".into()].into_iter().collect(),
         ..Catalog::default()
     };
     let mut manifest = Manifest::default();
     manifest.mcps.enable("example");
-    let native = ws.project.join(Target::Codex.relative_path());
+    let native = ws.project.join(".codex/config.toml");
     fs::create_dir(native.parent().unwrap()).unwrap();
     let literal = "fixture-credential-owned-by-the-user";
     let user_config = format!(
@@ -1193,13 +1157,7 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
     );
     assert!(result.failure.is_some());
     let state = State::load(&ws.project, &[]).unwrap();
-    let stage = native.with_file_name(
-        &state.pending[&Target::Codex]
-            .staging
-            .as_ref()
-            .unwrap()
-            .filename,
-    );
+    let stage = native.with_file_name(&state.pending["codex"].staging.as_ref().unwrap().filename);
     assert!(
         fs::read_to_string(&stage)
             .unwrap()
@@ -1238,7 +1196,6 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
 
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
     use agent_env::mcp::journal::State;
-    use agent_env::mcp::paths::Target;
     use agent_env::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
@@ -1251,11 +1208,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     )
     .unwrap();
     let catalog = Catalog {
-        agents: ws
-            .default_agents()
-            .into_iter()
-            .filter(|agent| agent.key == "codex")
-            .collect(),
+        installed_agents: ["codex".into()].into_iter().collect(),
         skills: vec![ws.add_central_skill("skill-a", "# Skill", &[])],
         ..Catalog::default()
     };
@@ -1263,6 +1216,8 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     let run = |args: &[&str]| {
         let result = Command::new(common::bin())
             .env("HOME", &ws.home)
+            .env("PATH", &ws.bin_dir)
+            .env("SHELL", &ws.fake_shell)
             .env("XDG_CONFIG_HOME", &settings)
             .arg("--project")
             .arg(&ws.project)
@@ -1302,7 +1257,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     }
     assert!(!State::load(&ws.project, &[]).unwrap().pending.is_empty());
     let mcp_before = State::load(&ws.project, &[]).unwrap();
-    let preserved = [Target::Codex.relative_path(), ".agent-env.toml"].map(|path| {
+    let preserved = [".codex/config.toml", ".agent-env.toml"].map(|path| {
         let path = ws.project.join(path);
         let bytes = fs::read(&path).unwrap();
         (path, bytes)
@@ -1328,12 +1283,11 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
     use agent_env::mcp::journal::{
         EntryState, FileIdentity, Fingerprint, Ownership, PendingFile, Staging, State, Transition,
     };
-    use agent_env::mcp::paths::Target;
 
     for scenario in ["owned", "staging", "transition"] {
         let ws = common::TestWorkspace::new();
-        let target = Target::Antigravity;
-        let native = ws.project.join(target.relative_path());
+        let target = "antigravity";
+        let native = ws.project.join(".agents/mcp_config.json");
         fs::create_dir_all(native.parent().unwrap()).unwrap();
         let native_bytes = br#"{"mcpServers":{"example":{"command":"unmanaged"}}}"#;
         fs::write(&native, native_bytes).unwrap();
@@ -1344,7 +1298,7 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
         fs::create_dir_all(registry.parent().unwrap()).unwrap();
         fs::write(&registry, "version = 1").unwrap();
         let catalog = Catalog {
-            agents: ws.default_agents(),
+            installed_agents: ws.default_installed_agents(),
             ..Catalog::default()
         };
         ws.write_catalog_cli(&catalog);
@@ -1373,11 +1327,11 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
         if scenario == "owned" {
             state
                 .owned
-                .entry(target)
+                .entry(target.into())
                 .or_default()
                 .insert("example".into(), Fingerprint::from_bytes(b"fixture"));
         } else {
-            state.pending.insert(target, pending);
+            state.pending.insert(target.into(), pending);
         }
         let ledger = {
             let lock = acquire_lock(&ws.project);
@@ -1391,6 +1345,8 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
         ] {
             let output = std::process::Command::new(common::bin())
                 .env("HOME", &ws.home)
+                .env("PATH", &ws.bin_dir)
+                .env("SHELL", &ws.fake_shell)
                 .env("XDG_CONFIG_HOME", ws.home.join(".config"))
                 .arg("--project")
                 .arg(&ws.project)
@@ -1422,18 +1378,13 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn scoped_mcp_sync_preserves_other_native_entries_and_unrelated_drift() {
+    use agent_env::agent;
     use agent_env::engine::exec::commit_mutation;
     use agent_env::library::Kind;
-    use agent_env::mcp::adapters::NativeConfig;
-    use agent_env::mcp::paths::Target;
 
     let ws = common::TestWorkspace::new();
     let catalog = Catalog {
-        agents: ws
-            .default_agents()
-            .into_iter()
-            .filter(|a| a.key == "codex")
-            .collect(),
+        installed_agents: ["codex".into()].into_iter().collect(),
         ..Default::default()
     };
     let registry = ws.home.join("mcp.toml");
@@ -1456,15 +1407,16 @@ command = "fixture-second"
     manifest.save(&ws.project, &[]).unwrap();
     let manifest_path = Manifest::path_in(&ws.project);
     let original_manifest = fs::read(&manifest_path).unwrap();
-    let native = ws.project.join(Target::Codex.relative_path());
+    let native = ws.project.join(".codex/config.toml");
     fs::create_dir_all(native.parent().unwrap()).unwrap();
     // The second selected server conflicts with a manual native entry.
     fs::write(&native, "[mcp_servers.second]\ncommand = 'unmanaged'\n").unwrap();
     let read_entries = || {
-        NativeConfig::parse(Target::Codex, Some(&fs::read(&native).unwrap()))
+        agent::find("codex")
             .unwrap()
-            .entries()
+            .inspect_mcp(&ws.project, &[])
             .unwrap()
+            .1
     };
     let second = read_entries()["second"].clone();
 

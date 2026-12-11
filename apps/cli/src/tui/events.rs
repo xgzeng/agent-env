@@ -378,7 +378,7 @@ fn toggle_selected(app: &mut AppState) {
         }
         MainTab::Settings => {
             if let Some(agent) = app.selected_agent() {
-                let key = agent.info.key.clone();
+                let key = agent.key.clone();
                 let intent = if agent.project_disabled {
                     MutationIntent::EnableAgents(vec![key])
                 } else {

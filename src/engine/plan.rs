@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 
 use crate::blocker::{ConfirmableBlocker, HardBlocker};
 use crate::config::{self, Manifest};
@@ -1242,38 +1242,7 @@ fn apply_catalog_selection(
 }
 
 fn ensure_agent_eligible(catalog: &Catalog, key: &str) -> Result<()> {
-    let Some(agent) = catalog.find_agent(key) else {
-        bail!(
-            "agent '{key}' is not eligible for project symlink control: agent key not found in Skills Manager catalog"
-        );
-    };
-    if !agent.installed && !crate::mcp::agent_installed_for_mcp(agent) {
-        bail!("agent '{key}' is not eligible for project symlink control: agent is not installed");
-    }
-    if !agent.enabled {
-        bail!(
-            "agent '{key}' is not eligible for project symlink control: agent is disabled globally in Skills Manager"
-        );
-    }
-    if crate::mcp::paths::Target::ALL
-        .iter()
-        .any(|target| target.agent_key() == key)
-    {
-        return Ok(());
-    }
-    let rel = agent
-        .project_relative_skills_dir
-        .as_deref()
-        .map(|s| s.trim_matches('/'));
-    match rel {
-        None | Some("") => bail!(
-            "agent '{key}' is not eligible for project symlink control: agent has no project_relative_skills_dir"
-        ),
-        Some(".agents/skills") => bail!(
-            "agent '{key}' is not eligible for project symlink control: canonical '.agents/skills' agent cannot be disabled for symlinking"
-        ),
-        Some(_) => Ok(()),
-    }
+    crate::agent::check_toggle_eligible(key, &catalog.installed_agents)
 }
 
 fn check_enabled_paths(
@@ -1362,7 +1331,7 @@ mod tests {
     use crate::fs_ops::relative_symlink_target;
     use crate::hash::hash_skill_dir;
     use crate::ledger::{DeployedSkill, StateLedger};
-    use crate::skills_manager::{AgentInfo, Catalog, PresetInfo, SkillInfo};
+    use crate::skills_manager::{Catalog, PresetInfo, SkillInfo};
 
     use super::{MutationIntent, SkillOpKind, plan_mutation_with_protected};
 
@@ -1386,16 +1355,7 @@ mod tests {
             }
         };
         Catalog {
-            agents: vec![AgentInfo {
-                key: "codex".into(),
-                display_name: "Codex".into(),
-                installed: true,
-                enabled: true,
-                skills_dir: None,
-                project_relative_skills_dir: Some(".codex/skills".into()),
-                is_custom: false,
-                category: None,
-            }],
+            installed_agents: ["codex".into()].into(),
             presets: vec![PresetInfo {
                 id: "p-rust".into(),
                 name: "Rust".into(),

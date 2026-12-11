@@ -11,14 +11,14 @@ use agent_env::config::Manifest;
 use agent_env::engine::{MutationIntent, SkillStatus, evaluate_project};
 use agent_env::fs_ops::relative_symlink_target;
 use agent_env::ledger::StateLedger;
-use agent_env::skills_manager::{AgentInfo, Catalog};
+use agent_env::skills_manager::Catalog;
 use agent_env_cli::tui::app::{AppState, ModalState};
 
 #[test]
 fn sync_dry_run_previews_changes_without_writing() {
     let ws = common::TestWorkspace::new();
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![ws.add_central_skill("review", "# Central\n", &[])],
         presets: vec![],
     };
@@ -89,7 +89,7 @@ fn sync_dry_run_previews_changes_without_writing() {
 fn sync_dry_run_reports_hard_blockers_even_with_force() {
     let ws = common::TestWorkspace::new();
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![ws.add_central_skill("review", "# Central\n", &[])],
         presets: vec![],
     };
@@ -118,7 +118,7 @@ fn acceptance_2_missing_preset_safeguards() {
     let s_jeffrey = ws.add_central_skill("jeff-skill", "# Jeff\n", &["Jeffrey"]);
 
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![s_best.clone(), s_review.clone(), s_jeffrey.clone()],
         presets: vec![common::preset("Rust", 2), common::preset("Jeffrey", 1)],
     };
@@ -144,7 +144,7 @@ fn acceptance_2_missing_preset_safeguards() {
 
     // Remove Rust from local catalog
     let catalog_missing_rust = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![s_jeffrey.clone()],
         presets: vec![common::preset("Jeffrey", 1)],
     };
@@ -217,7 +217,7 @@ fn acceptance_2_missing_preset_safeguards() {
     s_best.presets = vec!["Rust".into()];
     let s_extra = ws.add_central_skill("rust-extra", "# Extra\n", &["Rust"]);
     let restored = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![s_best, s_review, s_extra],
         presets: vec![common::preset("Rust", 3)],
     };
@@ -251,7 +251,7 @@ fn acceptance_2_missing_preset_safeguards() {
 
     // Upstream drops rust-extra -> clean member cleaned up on sync
     let dropped = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![ws.add_central_skill("rust-best-practices", "# Best\n", &["Rust"])],
         presets: vec![common::preset("Rust", 1)],
     };
@@ -265,7 +265,7 @@ fn acceptance_3_embedded_git_protection() {
     let ws = common::TestWorkspace::new();
     let s = ws.add_central_skill("git-skill", "# V1\n", &[]);
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![s],
         presets: vec![],
     };
@@ -313,7 +313,7 @@ fn acceptance_7_unmanaged_collision_vs_fresh_clone_adoption() {
     let ws = common::TestWorkspace::new();
     let review = ws.add_central_skill("review", "# Central\n", &[]);
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![review],
         presets: vec![],
     };
@@ -355,7 +355,7 @@ fn acceptance_8_resolved_path_containment_even_with_force() {
     let ws = common::TestWorkspace::new();
     let foo = ws.add_central_skill("foo", "# Foo\n", &[]);
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![foo],
         presets: vec![],
     };
@@ -385,7 +385,7 @@ fn acceptance_9_unconditional_missing_source_blocker() {
     let ws = common::TestWorkspace::new();
     let a = ws.add_central_skill("skill-a", "# A\n", &[]);
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![a],
         presets: vec![],
     };
@@ -417,7 +417,7 @@ fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() 
     let ws = common::TestWorkspace::new();
     let s = ws.add_central_skill("s", "# S\n", &["P"]);
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![s],
         presets: vec![common::preset("P", 1)],
     };
@@ -438,7 +438,7 @@ fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() 
     assert!(Manifest::load(&ws.project).unwrap().skills.is_disabled("s"));
 
     let catalog_without_p_member = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![ws.add_central_skill("s", "# S\n", &[])],
         presets: vec![common::preset("P", 0)],
     };
@@ -457,7 +457,7 @@ fn acceptance_11_all_or_nothing_preflight_and_tui_cancel() {
     let s1 = ws.add_central_skill("s1", "# S1\n", &["P"]);
     let s2 = ws.add_central_skill("s2", "# S2\n", &["P"]);
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![s1, s2],
         presets: vec![common::preset("P", 2)],
     };
@@ -498,48 +498,17 @@ fn acceptance_11_all_or_nothing_preflight_and_tui_cancel() {
 }
 
 #[test]
-fn acceptance_12_obsolete_links_shared_dirs_and_final_skill_gitignore_cleanliness() {
+fn acceptance_12_obsolete_links_unmanaged_preservation_and_final_skill_gitignore_cleanliness() {
     let ws = common::TestWorkspace::new();
     common::init_git_repo(&ws.project);
 
     let s = ws.add_central_skill("alpha", "# Alpha\n", &[]);
-    let custom_old = AgentInfo {
-        key: "foo".into(),
-        display_name: "Foo".into(),
-        installed: true,
-        enabled: true,
-        skills_dir: Some(ws.home.join(".foo/skills")),
-        project_relative_skills_dir: Some(".foo-old/skills".into()),
-        is_custom: true,
-        category: None,
-    };
-    let trae = AgentInfo {
-        key: "trae".into(),
-        display_name: "Trae".into(),
-        installed: true,
-        enabled: true,
-        skills_dir: Some(ws.home.join(".trae/skills")),
-        project_relative_skills_dir: Some(".trae/skills".into()),
-        is_custom: false,
-        category: None,
-    };
-    let trae_cn = AgentInfo {
-        key: "trae_cn".into(),
-        display_name: "Trae CN".into(),
-        installed: true,
-        enabled: true,
-        skills_dir: Some(ws.home.join(".trae/skills")),
-        project_relative_skills_dir: Some(".trae/skills".into()),
-        is_custom: false,
-        category: None,
-    };
-
-    let catalog1 = Catalog {
-        agents: vec![custom_old, trae.clone(), trae_cn.clone()],
-        skills: vec![s.clone()],
+    let catalog = Catalog {
+        installed_agents: ws.default_installed_agents(),
+        skills: vec![s],
         presets: vec![],
     };
-    ws.write_catalog_cli(&catalog1);
+    ws.write_catalog_cli(&catalog);
 
     let m = Manifest {
         gitignore: true,
@@ -548,58 +517,33 @@ fn acceptance_12_obsolete_links_shared_dirs_and_final_skill_gitignore_cleanlines
     m.save(&ws.project, &[]).unwrap();
 
     assert!(ws.run_cli(&["enable", "alpha"]).status.success());
-    assert!(ws.project.join(".foo-old/skills/alpha").is_symlink());
-    assert!(ws.project.join(".trae/skills/alpha").is_symlink());
+    assert!(ws.project.join(".codex/skills/alpha").is_symlink());
+    assert!(ws.project.join(".claude/skills/alpha").is_symlink());
 
-    // Add a non-managed directory in .foo-old/skills that must be preserved untouched
-    let non_managed = ws.project.join(".foo-old/skills/keep-me");
+    // Add a non-managed directory in .codex/skills that must be preserved untouched
+    let non_managed = ws.project.join(".codex/skills/keep-me");
     fs::create_dir_all(&non_managed).unwrap();
     fs::write(non_managed.join("notes.txt"), "keep").unwrap();
 
-    // (a) Change foo's project_relative_skills_dir to .foo-new/skills and run sync
-    let custom_new = AgentInfo {
-        key: "foo".into(),
-        display_name: "Foo".into(),
-        installed: true,
-        enabled: true,
-        skills_dir: Some(ws.home.join(".foo/skills")),
-        project_relative_skills_dir: Some(".foo-new/skills".into()),
-        is_custom: true,
-        category: None,
-    };
-    let catalog2 = Catalog {
-        agents: vec![custom_new, trae, trae_cn],
-        skills: vec![s],
-        presets: vec![],
-    };
-    ws.write_catalog_cli(&catalog2);
-
-    assert!(ws.run_cli(&["sync"]).status.success());
-    assert!(ws.project.join(".foo-new/skills/alpha").is_symlink());
-    assert!(!ws.project.join(".foo-old/skills/alpha").exists());
-    assert!(non_managed.join("notes.txt").is_file());
-
-    // (b) Disabling one of two shared .trae/skills agents preserves symlink and reports it
-    let dis1 = ws.run_cli(&["agents", "disable", "trae"]);
+    // (a) Disabling codex removes its managed symlink while preserving unmanaged files & claude link
+    let dis1 = ws.run_cli(&["agents", "disable", "codex"]);
     assert!(dis1.status.success());
-    assert!(
-        String::from_utf8_lossy(&dis1.stdout)
-            .contains("shared dir .trae/skills still linked via trae_cn")
-    );
-    assert!(ws.project.join(".trae/skills/alpha").is_symlink());
+    assert!(!ws.project.join(".codex/skills/alpha").exists());
+    assert!(non_managed.join("notes.txt").is_file());
+    assert!(ws.project.join(".claude/skills/alpha").is_symlink());
 
-    // Add unmanaged file in .trae/skills to confirm it remains intact when both are disabled
-    fs::write(ws.project.join(".trae/skills/local.txt"), "user").unwrap();
+    // Add unmanaged file in .claude/skills to confirm it remains intact when claude_code is disabled
+    fs::write(ws.project.join(".claude/skills/local.txt"), "user").unwrap();
     assert!(
-        ws.run_cli(&["agents", "disable", "trae_cn"])
+        ws.run_cli(&["agents", "disable", "claude_code"])
             .status
             .success()
     );
-    assert!(!ws.project.join(".trae/skills/alpha").exists());
-    assert!(ws.project.join(".trae/skills/local.txt").is_file());
-    assert!(ws.project.join(".trae/skills").is_dir());
+    assert!(!ws.project.join(".claude/skills/alpha").exists());
+    assert!(ws.project.join(".claude/skills/local.txt").is_file());
+    assert!(ws.project.join(".claude/skills").is_dir());
 
-    // (c) Disabling the final skill keeps the local lock file ignored.
+    // (b) Disabling the final skill keeps the local lock file ignored.
     assert!(ws.run_cli(&["disable", "alpha"]).status.success());
     let porcelain = common::git_status_porcelain(&ws.project);
     assert!(
@@ -609,7 +553,7 @@ fn acceptance_12_obsolete_links_shared_dirs_and_final_skill_gitignore_cleanlines
 
     // Unused import check helper usage
     let _ = relative_symlink_target(
-        &ws.project.join(".foo-new/skills/alpha"),
+        &ws.project.join(".codex/skills/alpha"),
         &ws.project.join(".agents/skills/alpha"),
     );
 }
@@ -620,7 +564,7 @@ fn gitignore_stays_synced_with_subsequent_changes_until_removed() {
     let s1 = ws.add_central_skill("alpha", "alpha-v1", &[]);
     let s2 = ws.add_central_skill("beta", "beta-v1", &[]);
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![s1, s2],
         presets: vec![],
     };

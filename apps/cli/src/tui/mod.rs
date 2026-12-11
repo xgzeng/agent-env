@@ -120,6 +120,7 @@ pub(crate) fn run_with_catalog_path(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::Path;
     use std::time::Instant;
@@ -135,7 +136,7 @@ mod tests {
     use agent_env::config::Manifest;
     use agent_env::engine::MutationIntent;
     use agent_env::engine::exec::FaultHook;
-    use agent_env::skills_manager::{AgentInfo, Catalog, PresetInfo, SkillInfo};
+    use agent_env::skills_manager::{Catalog, PresetInfo, SkillInfo};
 
     use super::app::{AfterSave, AppState, ListItem, MainTab, ModalState, StatusFilter, ViewMode};
     use super::events::{handle_key_event, handle_mouse_event};
@@ -191,7 +192,7 @@ command = "fixture"
 "#,
         )
         .unwrap();
-        let catalog = build_large_catalog(&root.join("lib"), 1, 4);
+        let catalog = build_large_catalog(&root.join("lib"), &["codex"], 4);
         let mut app = AppState::new_with_protected(root, catalog, None, vec![]).unwrap();
         app.set_mcp_registry_path(registry);
 
@@ -249,7 +250,7 @@ command = "fixture"
     #[test]
     fn filter_text_box_supports_click_focus_and_edits_at_the_caret() {
         let project = TempDir::new().unwrap();
-        let catalog = build_large_catalog(&project.path().join("lib"), 1, 4);
+        let catalog = build_large_catalog(&project.path().join("lib"), &["codex"], 4);
         let mut app = AppState::new_with_protected(project.path(), catalog, None, vec![]).unwrap();
         let mut terminal = Terminal::new(TestBackend::new(80, 22)).unwrap();
         let mut targets = MouseTargets::default();
@@ -296,7 +297,7 @@ command = "fixture"
     #[test]
     fn status_dropdown_supports_keyboard_cancel_and_mouse_selection() {
         let project = TempDir::new().unwrap();
-        let catalog = build_large_catalog(&project.path().join("lib"), 1, 4);
+        let catalog = build_large_catalog(&project.path().join("lib"), &["codex"], 4);
         let mut app = AppState::new_with_protected(project.path(), catalog, None, vec![]).unwrap();
         handle_key_event(&mut app, key(KeyCode::Char('t')));
         handle_key_event(&mut app, key(KeyCode::End));
@@ -348,7 +349,11 @@ command = "fixture"
     #[test]
     fn mouse_switches_tabs_selects_visible_rows_and_scrolls() {
         let project = TempDir::new().unwrap();
-        let catalog = build_large_catalog(&project.path().join("lib"), 4, 24);
+        let catalog = build_large_catalog(
+            &project.path().join("lib"),
+            &["codex", "claude_code", "antigravity"],
+            24,
+        );
         let mut app = AppState::new_with_protected(project.path(), catalog, None, vec![]).unwrap();
         let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
         let mut render = |app: &AppState| {
@@ -389,7 +394,7 @@ command = "fixture"
             &targets,
             mouse(MouseEventKind::ScrollDown, 2, targets.main.y + 3),
         );
-        assert_eq!(app.settings_cursor, 4);
+        assert_eq!(app.settings_cursor, 3);
         assert!(!app.has_pending_changes());
 
         handle_mouse_event(
@@ -426,19 +431,8 @@ command = "fixture"
         assert_eq!(app.preview_scroll, targets.preview_max_scroll);
     }
 
-    fn build_large_catalog(lib: &Path, num_agents: usize, num_skills: usize) -> Catalog {
-        let agents = (0..num_agents)
-            .map(|i| AgentInfo {
-                key: format!("agent_{i}"),
-                display_name: format!("Agent {i}"),
-                installed: true,
-                enabled: true,
-                skills_dir: None,
-                project_relative_skills_dir: Some(format!(".agent{i}/skills")),
-                is_custom: false,
-                category: Some("coding".into()),
-            })
-            .collect();
+    fn build_large_catalog(lib: &Path, agents: &[&str], num_skills: usize) -> Catalog {
+        let installed_agents: BTreeSet<String> = agents.iter().map(|s| (*s).to_string()).collect();
 
         let presets = vec![PresetInfo {
             id: "p1".into(),
@@ -476,7 +470,7 @@ command = "fixture"
                     preset_ids: vec![],
                     presets: if i < 10 { vec!["Core".into()] } else { vec![] },
                     deployed_to: if i % 5 == 0 {
-                        vec!["agent_0".into()]
+                        vec!["codex".into()]
                     } else {
                         vec![]
                     },
@@ -485,7 +479,7 @@ command = "fixture"
             .collect();
 
         Catalog {
-            agents,
+            installed_agents,
             skills,
             presets,
         }
@@ -520,9 +514,7 @@ command = "{command}"
             .unwrap();
         };
         write_registry("first-command");
-        let mut catalog = build_large_catalog(&tmp.path().join("lib"), 1, 1);
-        catalog.agents[0].key = "codex".into();
-        catalog.agents[0].project_relative_skills_dir = Some(".agents/skills".into());
+        let catalog = build_large_catalog(&tmp.path().join("lib"), &["codex"], 1);
         let mut manifest = Manifest::default();
         manifest.presets.enable("Core");
         manifest.presets.enable("overlap");
@@ -659,7 +651,7 @@ command = "{command}"
             .state
             .agents
             .iter()
-            .position(|agent| agent.info.key == "codex")
+            .position(|agent| agent.key == "codex")
             .unwrap()
             + 1;
         handle_key_event(&mut app, key(KeyCode::Char(' ')));
@@ -709,7 +701,7 @@ command = "{command}"
         fs::create_dir(&project).unwrap();
         let registry = tmp.path().join("mcp.toml");
         fs::write(&registry, "invalid private registry").unwrap();
-        let catalog = build_large_catalog(&tmp.path().join("lib"), 1, 1);
+        let catalog = build_large_catalog(&tmp.path().join("lib"), &["codex"], 1);
         let mut app = AppState::new_with_protected(&project, catalog, None, Vec::new()).unwrap();
         app.set_mcp_registry_path(registry);
         assert!(
@@ -732,8 +724,7 @@ command = "{command}"
         fs::create_dir(&project).unwrap();
         let registry = tmp.path().join("mcp.toml");
         fs::write(&registry, "version = 1\n[servers.tool.connection]\ntransport = 'stdio'\ncommand = 'fixture-tool'\n").unwrap();
-        let mut catalog = build_large_catalog(&tmp.path().join("library"), 1, 1);
-        catalog.agents[0].key = "codex".into();
+        let catalog = build_large_catalog(&tmp.path().join("library"), &["codex"], 1);
         let mut manifest = Manifest::default();
         manifest.mcps.enable("tool");
         manifest.save(&project, &[]).unwrap();
@@ -745,7 +736,7 @@ command = "{command}"
         app.confirm_modal_with_hook(&mut FaultHook::FailAfterNthSkill(1));
         assert!(
             matches!(&app.modal, ModalState::Partial { summary, pending, .. }
-            if summary.manifest_written && pending.iter().any(|action| action.contains(".codex/config.toml")))
+            if summary.manifest_written && pending.iter().any(|action| action.contains("Codex")))
         );
         assert!(app.has_pending_changes());
         assert_eq!(
@@ -771,8 +762,7 @@ command = "{command}"
         fs::create_dir(&root).unwrap();
         let registry = tmp.path().join("registry");
         fs::write(&registry, "version=1").unwrap();
-        let mut catalog = build_large_catalog(&tmp.path().join("library"), 1, 1);
-        catalog.agents[0].key = "codex".into();
+        let catalog = build_large_catalog(&tmp.path().join("library"), &["codex"], 1);
         let mut manifest = Manifest::default();
         manifest.mcps.enable("new");
         manifest.save(&root, &[]).unwrap();
@@ -784,7 +774,7 @@ command = "{command}"
         )
         .unwrap();
         app.save_pending();
-        if agent_env::mcp::paths::Target::Codex.has_verified_mappings() {
+        if agent_env::agent::find("codex").unwrap().supports_mcp() {
             assert!(matches!(
                 app.modal,
                 ModalState::Confirm { revised: false, .. }
@@ -814,7 +804,7 @@ command = "{command}"
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("project");
         fs::create_dir(&root).unwrap();
-        let catalog = build_large_catalog(&tmp.path().join("library"), 1, 2);
+        let catalog = build_large_catalog(&tmp.path().join("library"), &["codex"], 2);
         let central = catalog
             .find_skill("skill-001")
             .unwrap()
@@ -850,7 +840,7 @@ command = "{command}"
         let lib = tmp.path().join("lib");
         fs::create_dir_all(&proj).unwrap();
 
-        let catalog = build_large_catalog(&lib, 3, 12);
+        let catalog = build_large_catalog(&lib, &["codex", "claude_code", "antigravity"], 12);
         let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
 
         // Preset member skills appear nested under their preset and never standalone;
@@ -929,7 +919,7 @@ command = "{command}"
         assert!(settings_text.contains("Managed .gitignore"));
         assert!(settings_text.contains("No Git repository."));
         assert!(!settings_text.contains("Details"));
-        assert!(settings_text.contains("Agent 0"));
+        assert!(settings_text.contains("Codex"));
         assert!(!settings_text.contains(" Search skills and MCP"));
         assert!(!settings_text.contains(" Filter "));
         handle_key_event(&mut app, key(KeyCode::Down));
@@ -1036,7 +1026,7 @@ command = "{command}"
         let tmp = TempDir::new().unwrap();
         let proj = tmp.path().join("proj");
         fs::create_dir(&proj).unwrap();
-        let catalog = build_large_catalog(&tmp.path().join("lib"), 2, 12);
+        let catalog = build_large_catalog(&tmp.path().join("lib"), &["codex", "claude_code"], 12);
         let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
 
         handle_key_event(&mut app, key(KeyCode::Char(' '))); // enable Core
@@ -1060,17 +1050,17 @@ command = "{command}"
         );
         handle_key_event(&mut app, key(KeyCode::Tab));
         handle_key_event(&mut app, key(KeyCode::Down));
-        handle_key_event(&mut app, key(KeyCode::Char(' '))); // disable agent_0
+        handle_key_event(&mut app, key(KeyCode::Char(' '))); // disable codex
         assert_eq!(
             Manifest::load(&proj)
                 .unwrap()
                 .agents
                 .disabled_keys()
                 .collect::<Vec<_>>(),
-            ["agent_0"]
+            ["codex"]
         );
-        assert!(proj.join(".agent1/skills/skill-001").is_symlink());
-        assert!(!proj.join(".agent0/skills/skill-001").is_symlink());
+        assert!(proj.join(".claude/skills/skill-001").is_symlink());
+        assert!(!proj.join(".codex/skills/skill-001").is_symlink());
         assert!(!proj.join(".agents/skills/skill-000").exists());
         assert!(!app.has_pending_changes());
         handle_key_event(&mut app, key(KeyCode::Char('q')));
@@ -1082,12 +1072,12 @@ command = "{command}"
         let tmp = TempDir::new().unwrap();
         let proj = tmp.path().join("proj");
         fs::create_dir(&proj).unwrap();
-        let catalog = build_large_catalog(&tmp.path().join("lib"), 2, 12);
+        let catalog = build_large_catalog(&tmp.path().join("lib"), &["codex", "claude_code"], 12);
         let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
 
         handle_key_event(&mut app, key(KeyCode::Char(' '))); // enable Core
-        let first = proj.join(".agent1/skills/skill-000");
-        let second = proj.join(".agent1/skills/skill-001");
+        let first = proj.join(".claude/skills/skill-000");
+        let second = proj.join(".claude/skills/skill-001");
         fs::remove_file(&first).unwrap();
         fs::remove_file(&second).unwrap();
         app.refresh_local().unwrap();
@@ -1105,12 +1095,12 @@ command = "{command}"
         restore_terminal_state();
         assert!(!TERMINAL_ACTIVE.load(std::sync::atomic::Ordering::SeqCst));
 
-        // Representative 55 agents / 120 skills catalog cold start to first rendered frame
+        // Representative built-in agents / 120 skills catalog cold start to first rendered frame
         let tmp = TempDir::new().unwrap();
         let proj = tmp.path().join("proj");
         let lib = tmp.path().join("lib");
         fs::create_dir_all(&proj).unwrap();
-        let catalog = build_large_catalog(&lib, 55, 120);
+        let catalog = build_large_catalog(&lib, &["codex", "claude_code", "antigravity"], 120);
 
         let start = Instant::now();
         let app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
@@ -1135,7 +1125,7 @@ command = "{command}"
         fs::create_dir_all(&proj).unwrap();
 
         // 12 skills: skill-000..skill-009 in "Core", skill-010..skill-011 uncovered ("Other").
-        let catalog = build_large_catalog(&lib, 1, 12);
+        let catalog = build_large_catalog(&lib, &["codex"], 12);
         let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
 
         let other_idx = app
@@ -1244,18 +1234,7 @@ command = "{command}"
         let lib = tmp.path().join("lib");
         fs::create_dir_all(&proj).unwrap();
 
-        let mut catalog = build_large_catalog(&lib, 2, 12);
-        // Add a second agent sharing agent_0's directory to verify shared-dir status explanation.
-        catalog.agents.push(AgentInfo {
-            key: "agent_0_peer".into(),
-            display_name: "Agent 0 Peer".into(),
-            installed: true,
-            enabled: true,
-            skills_dir: None,
-            project_relative_skills_dir: Some(".agent0/skills".into()),
-            is_custom: false,
-            category: Some("coding".into()),
-        });
+        let catalog = build_large_catalog(&lib, &["codex", "claude_code"], 12);
 
         let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
 
@@ -1278,12 +1257,12 @@ command = "{command}"
         assert!(row.contains("Disabled"), "got: {row}");
         assert!(row.contains("10 member skill(s) available"), "got: {row}");
 
-        // 2. GlobalOnly skill selected (skill-000 has deployed_to = ["agent_0"])
+        // 2. GlobalOnly skill selected (skill-000 has deployed_to = ["codex"])
         handle_key_event(&mut app, key(KeyCode::Char('j')));
         let row = status_row(&app);
         assert!(row.contains("skill-000"), "got: {row}");
         assert!(row.contains("Global Only"), "got: {row}");
-        assert!(row.contains("deployed globally (agent_0)"), "got: {row}");
+        assert!(row.contains("deployed globally (codex)"), "got: {row}");
 
         // 3. LibraryOnly skill selected (skill-001)
         handle_key_event(&mut app, key(KeyCode::Char('j')));
@@ -1309,7 +1288,7 @@ command = "{command}"
         assert!(row.contains("Enabled (In Sync)"), "got: {row}");
         assert!(row.contains("matches central library"), "got: {row}");
         assert!(row.contains("via preset Core"), "got: {row}");
-        assert!(row.contains("also global (agent_0)"), "got: {row}");
+        assert!(row.contains("also global (codex)"), "got: {row}");
 
         let buffer = render_to_test_buffer(&app, 120, 30);
         let mut rows = buffer
@@ -1343,13 +1322,13 @@ command = "{command}"
         assert!(row.contains("locally edited"), "got: {row}");
 
         // 6. Remove a symlink on skill-001 -> Enabled (NeedRepair) with missing link detail
-        fs::remove_file(proj.join(".agent1/skills/skill-001")).unwrap();
+        fs::remove_file(proj.join(".claude/skills/skill-001")).unwrap();
         app.refresh_local().unwrap();
         app.selected_idx = 2; // skill-001
         let row = status_row(&app);
         assert!(row.contains("Enabled (NeedRepair)"), "got: {row}");
         assert!(
-            row.contains("missing link: .agent1/skills/skill-001"),
+            row.contains("missing link: .claude/skills/skill-001"),
             "got: {row}"
         );
 
@@ -1368,14 +1347,13 @@ command = "{command}"
         assert!(row.contains("9/10 skills active"), "got: {row}");
         assert!(row.contains("1 overridden off"), "got: {row}");
 
-        // 8. Settings shows an active agent and explains the shared directory after disabling it.
+        // 8. Settings shows an active agent and explains its status after disabling it.
         handle_key_event(&mut app, key(KeyCode::Tab));
         assert_eq!(app.tab, MainTab::Settings);
-        app.settings_cursor = 1; // agent_0 shares .agent0/skills with agent_0_peer
+        app.settings_cursor = 1; // codex
         let row = status_row(&app);
-        assert!(row.contains("Agent 0 (agent_0)"), "got: {row}");
+        assert!(row.contains("Codex (codex)"), "got: {row}");
         assert!(row.contains("Active"), "got: {row}");
-        assert!(row.contains("shared with agent_0_peer"), "got: {row}");
 
         let narrow = render_to_test_buffer(&app, 48, 24);
         let bottom = narrow.area.height - 3;
@@ -1399,7 +1377,7 @@ command = "{command}"
             })
             .collect::<Vec<_>>()
             .join(" ");
-        assert!(status.contains("shared with agent_0_peer"), "got: {status}");
+        assert!(status.contains("Codex (codex)"), "got: {status}");
         assert!(status.ends_with("always deployed"), "got: {status}");
         assert_eq!(narrow[(0, bottom)].symbol(), "└");
         assert_eq!(narrow[(0, bottom + 1)].symbol(), "↑");
@@ -1413,13 +1391,9 @@ command = "{command}"
         assert_eq!(short[(0, bottom - 2)].symbol(), "┌");
         assert_eq!(short[(0, bottom + 1)].symbol(), "↑");
 
-        app.apply_change(MutationIntent::DisableAgents(vec!["agent_0".into()]));
+        app.apply_change(MutationIntent::DisableAgents(vec!["codex".into()]));
         let row = status_row(&app);
         assert!(row.contains("Disabled"), "got: {row}");
-        assert!(
-            row.contains(".agent0/skills stays linked via agent_0_peer"),
-            "got: {row}"
-        );
 
         // 9. Empty search results -> No selection message
         handle_key_event(&mut app, key(KeyCode::Tab));
@@ -1482,8 +1456,7 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
         )
         .unwrap();
 
-        let mut catalog = build_large_catalog(&lib, 1, 2);
-        catalog.agents[0].key = "codex".into();
+        let mut catalog = build_large_catalog(&lib, &["codex"], 2);
         catalog.skills[1].presets.clear(); // skill-001 is uncovered ("Other")
 
         let mut manifest = Manifest::default();

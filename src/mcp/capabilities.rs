@@ -1,9 +1,10 @@
 //! Capabilities verified against native clients for the current operating system.
 
-use super::paths::Target;
+use crate::agent::AgentAdapter;
 
+/// Verified MCP transport / credential forwarding shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mapping {
+pub enum Mapping {
     Stdio,
     StdioIdentity,
     StdioRename,
@@ -13,60 +14,29 @@ pub(crate) enum Mapping {
     HttpBearerAndHeaders,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Capabilities {
+/// Platform-verified MCP capabilities reported by an [`AgentAdapter`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
     pub mappings: &'static [Mapping],
     pub removal: bool,
     pub recovery: bool,
 }
 
 impl Capabilities {
-    pub const fn for_target(target: Target) -> Self {
-        use Mapping::{
-            Http, HttpBearer, HttpBearerAndHeaders, HttpHeaders, Stdio, StdioIdentity, StdioRename,
-        };
+    /// Default empty capabilities for agents without MCP support.
+    pub const UNSUPPORTED: Self = Self {
+        mappings: &[],
+        removal: false,
+        recovery: false,
+    };
 
-        let desktop = cfg!(any(target_os = "linux", target_os = "macos"));
-        let mappings: &[_] = match target {
-            Target::Codex if desktop => &[
-                Stdio,
-                StdioIdentity,
-                Http,
-                HttpBearer,
-                HttpHeaders,
-                HttpBearerAndHeaders,
-            ],
-            Target::ClaudeCode if desktop => &[
-                Stdio,
-                StdioIdentity,
-                StdioRename,
-                Http,
-                HttpBearer,
-                HttpHeaders,
-                HttpBearerAndHeaders,
-            ],
-            Target::Antigravity if cfg!(target_os = "linux") => &[Stdio, Http],
-            _ => &[],
-        };
-        let (removal, recovery) = match target {
-            Target::Codex | Target::ClaudeCode => (desktop, desktop),
-            Target::Antigravity => (cfg!(target_os = "linux"), cfg!(target_os = "linux")),
-        };
-        Self {
-            mappings,
-            removal,
-            recovery,
-        }
-    }
-
-    pub fn require_recovery(self, target: Target) -> anyhow::Result<()> {
+    pub(crate) fn require_recovery(self, adapter: &dyn AgentAdapter) -> anyhow::Result<()> {
         if self.recovery {
             Ok(())
         } else {
             anyhow::bail!(
-                "MCP apply stopped: MCP recovery for {} at '{}' is unverified on this platform",
-                target.agent_key(),
-                target.relative_path()
+                "MCP apply stopped: MCP recovery for {} is unverified on this platform",
+                adapter.display_name(),
             )
         }
     }

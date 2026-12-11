@@ -225,7 +225,7 @@ fn render_settings(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> TableRo
             ("Active", Color::Green)
         };
         Row::new([
-            Cell::from(agent.info.display_name.as_str()),
+            Cell::from(agent.display_name.as_str()),
             Cell::from(state).style(Style::default().fg(color)),
         ])
     });
@@ -642,7 +642,7 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> u16
         && let Some(agent) = app.selected_agent()
     {
         lines.push(Line::from(Span::styled(
-            format!("Agent: {} ({})", agent.info.display_name, agent.info.key),
+            format!("Agent: {} ({})", agent.display_name, agent.key),
             Style::default().add_modifier(Modifier::BOLD),
         )));
         if agent.target_dir.is_empty() || agent.target_dir == ".agents/skills" {
@@ -847,20 +847,14 @@ fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> u16
                     if let Some(status) = file.statuses.get(id) {
                         any_target = true;
                         lines.push(Line::from(format!(
-                            "  - {} ({}): {}",
-                            file.target.agent_key(),
-                            file.target.relative_path(),
+                            "  - {}: {}",
+                            file.agent,
                             status.label()
                         )));
                     }
                     for action in file.actions.iter().filter(|action| &action.server == id) {
                         any_target = true;
-                        lines.push(Line::from(format!(
-                            "  - {} ({}): {}",
-                            file.target.agent_key(),
-                            file.target.relative_path(),
-                            action.kind
-                        )));
+                        lines.push(Line::from(format!("  - {}: {}", file.agent, action.kind)));
                     }
                 }
                 if !any_target && row.draft.enabled {
@@ -1012,7 +1006,7 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
 
     if app.tab == MainTab::Settings {
         if let Some(agent) = app.selected_agent() {
-            let subject = format!("{} ({})", agent.info.display_name, agent.info.key);
+            let subject = format!("{} ({})", agent.display_name, agent.key);
             if agent.target_dir.is_empty() || agent.target_dir == ".agents/skills" {
                 return SelectedStatusLine {
                     subject,
@@ -1889,11 +1883,10 @@ fn render_confirm_modal(
         for file in &mcp.files {
             for action in &file.actions {
                 lines.push(Line::from(format!(
-                    "• {} MCP server '{}' for {} at {}",
+                    "• {} MCP server '{}' for {}",
                     action.kind,
                     app.mcp_server_name(&action.server),
-                    file.target.agent_key(),
-                    file.target.relative_path()
+                    file.agent,
                 )));
             }
         }

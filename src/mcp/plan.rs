@@ -1,4 +1,4 @@
-//! Read-only planning of native file edits, ownership changes, and recovery.
+//! Read-only planning of MCP server additions, removals, ownership changes, and recovery.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -6,20 +6,20 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
 
+use crate::agent::{self, AgentAdapter, McpEntry};
 use crate::blocker::ConfirmableBlocker;
 use crate::config::Manifest;
 use crate::skills_manager::Catalog;
 
-use super::adapters::{NativeConfig, NativeEntry, RenderOutcome, render_with_capabilities};
+use super::adapters::RenderOutcome;
 use super::capabilities::Capabilities;
 use super::eligible_agents;
 use super::journal::{
     EntryState, Fingerprint, Ownership, PendingFile, Recovery, State, Transition,
 };
-use super::paths::{Target, read_project_file};
-use super::registry::{self, Registry};
+use super::registry::{self, Registry, Server};
 
-/// Native file or ownership action shown to users during preview and review.
+/// Native MCP or ownership action shown to users during preview and review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ActionKind {
     /// Write a new managed entry.
@@ -64,27 +64,27 @@ pub struct Action {
     pub discarded_fields: Vec<String>,
 }
 
-/// One source snapshot and the combined operation for a native file.
+/// One agent snapshot and the combined MCP operations for that agent.
 #[derive(Clone, PartialEq, Eq)]
 pub struct FilePlan {
-    /// Native destination, including its corresponding agent key.
-    pub target: Target,
+    /// Stable agent key (matching [`AgentAdapter::key`]).
+    pub agent: &'static str,
     /// Complete source byte fingerprint, or absence.
     pub snapshot: Option<Fingerprint>,
     /// Whether a prior write or staging record still needs processing.
     pub pending: bool,
-    /// All native and ownership actions for this file.
+    /// All native and ownership actions for this agent.
     pub actions: Vec<Action>,
     /// Current state of entries with no executable action.
     pub statuses: BTreeMap<String, DeploymentStatus>,
-    /// Full replacement bytes, if there is a native change.
-    pub replacement: Option<Vec<u8>>,
+    /// Native MCP mutations to apply (`Some` = add/update, `None` = remove).
+    pub changes: BTreeMap<String, Option<Server>>,
 }
 
 impl fmt::Debug for FilePlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FilePlan")
-            .field("target", &self.target)
+            .field("agent", &self.agent)
             .field("snapshot", &self.snapshot)
             .field("pending", &self.pending)
             .field("actions", &self.actions)
@@ -93,7 +93,7 @@ impl fmt::Debug for FilePlan {
     }
 }
 
-/// Read-only deployment status for a server with no executable action for a target.
+/// Read-only deployment status for a server with no executable action for an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeploymentStatus {
     InSync,
@@ -122,7 +122,7 @@ impl DeploymentStatus {
 /// Read-only registry, deployment, and recovery plan for the project.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
-    /// File plans in stable target order.
+    /// Agent plans in stable adapter order.
     pub files: Vec<FilePlan>,
     /// Redacted errors that prevent apply.
     pub blockers: Vec<String>,
@@ -130,12 +130,12 @@ pub struct Plan {
     pub warnings: Vec<String>,
     /// Snapshot of the private state file used to plan ownership changes.
     pub state_snapshot: Option<Fingerprint>,
-    /// Targets installed, globally enabled, and selected for this project.
-    pub eligible_targets: BTreeSet<Target>,
+    /// Agent keys installed and selected for this project.
+    pub eligible_targets: BTreeSet<&'static str>,
 }
 
 impl Plan {
-    /// Whether applying the plan could change a native file or MCP metadata.
+    /// Whether applying the plan could change an agent's MCP config or metadata.
     #[must_use]
     pub fn has_changes(&self) -> bool {
         self.files
@@ -175,7 +175,7 @@ impl Plan {
                         };
                         ConfirmableBlocker::McpEdit {
                             server: action.server.clone(),
-                            path: PathBuf::from(file.target.relative_path()),
+                            agent: file.agent,
                             action: action.kind,
                             transition: action.transition.clone(),
                             fields,
@@ -203,16 +203,18 @@ pub fn plan(
         state,
         manifest,
         catalog,
-        Capabilities::for_target,
-        |target| read_native(root, target, protected),
+        AgentAdapter::mcp_capabilities,
+        |adapter| adapter.inspect_mcp(root, protected),
     )
 }
+
+type InspectedAgent = (Option<Fingerprint>, BTreeMap<String, McpEntry>);
 
 /// Native inputs frozen for the lifetime of an interactive draft.
 pub(crate) struct Snapshot {
     pub registry: registry::RegistryLoad,
     state: (State, Option<Fingerprint>),
-    files: BTreeMap<Target, Result<Option<Vec<u8>>, String>>,
+    agents: BTreeMap<&'static str, Result<InspectedAgent, String>>,
 }
 
 impl Snapshot {
@@ -223,26 +225,26 @@ impl Snapshot {
         protected: &[PathBuf],
     ) -> Result<Self> {
         let state = State::read_snapshot(root, protected)?;
-        let files = Target::ALL
-            .into_iter()
-            .filter(|target| {
-                state.0.owned.contains_key(target)
-                    || state.0.pending.contains_key(target)
-                    || catalog
-                        .find_agent(target.agent_key())
-                        .is_some_and(|agent| agent.enabled && super::agent_installed_for_mcp(agent))
+        let agents = agent::mcp_agents()
+            .filter(|adapter| {
+                let key = adapter.key();
+                state.0.owned.contains_key(key)
+                    || state.0.pending.contains_key(key)
+                    || catalog.installed_agents.contains(key)
             })
-            .map(|target| {
+            .map(|adapter| {
                 (
-                    target,
-                    read_native(root, target, protected).map_err(|error| error.to_string()),
+                    adapter.key(),
+                    adapter
+                        .inspect_mcp(root, protected)
+                        .map_err(|error| format!("{error:#}")),
                 )
             })
             .collect();
         Ok(Self {
             registry: registry::RegistryLoad::read(registry_path),
             state,
-            files,
+            agents,
         })
     }
 
@@ -285,10 +287,10 @@ impl Snapshot {
             Ok(self.state.clone()),
             (manifest, servers),
             catalog,
-            Capabilities::for_target,
-            |target| {
-                self.files
-                    .get(&target)
+            AgentAdapter::mcp_capabilities,
+            |adapter| {
+                self.agents
+                    .get(adapter.key())
                     .cloned()
                     .unwrap_or_else(|| {
                         Err("Target eligibility changed. Refresh the project.".into())
@@ -305,8 +307,8 @@ fn plan_from(
     state: Result<(State, Option<Fingerprint>)>,
     manifest: &Manifest,
     catalog: &Catalog,
-    capabilities: impl Fn(Target) -> Capabilities,
-    read: impl Fn(Target) -> Result<Option<Vec<u8>>>,
+    capabilities: impl Fn(&'static dyn AgentAdapter) -> Capabilities,
+    inspect: impl Fn(&'static dyn AgentAdapter) -> Result<InspectedAgent>,
 ) -> Plan {
     plan_scoped_from(
         registry_path,
@@ -315,7 +317,7 @@ fn plan_from(
         (manifest, None),
         catalog,
         capabilities,
-        read,
+        inspect,
     )
 }
 
@@ -325,26 +327,25 @@ fn plan_scoped_from(
     state: Result<(State, Option<Fingerprint>)>,
     scope: (&Manifest, Option<&BTreeSet<String>>),
     catalog: &Catalog,
-    capabilities: impl Fn(Target) -> Capabilities,
-    read: impl Fn(Target) -> Result<Option<Vec<u8>>>,
+    capabilities: impl Fn(&'static dyn AgentAdapter) -> Capabilities,
+    inspect: impl Fn(&'static dyn AgentAdapter) -> Result<InspectedAgent>,
 ) -> Plan {
     let (manifest, scope) = scope;
-    let supported = Target::ALL
-        .iter()
-        .map(|target| target.agent_key().to_owned())
+    let supported: BTreeSet<String> = agent::mcp_agents()
+        .map(|adapter| adapter.key().to_owned())
         .collect();
-    let agents = eligible_agents(&manifest.agents, &catalog.agents, &supported);
+    let eligible = eligible_agents(&manifest.agents, &catalog.installed_agents, &supported);
     let mut plan = Plan {
-        eligible_targets: Target::ALL
-            .into_iter()
-            .filter(|target| agents.contains(target.agent_key()))
+        eligible_targets: agent::mcp_agents()
+            .map(AgentAdapter::key)
+            .filter(|key| eligible.contains(key))
             .collect(),
         ..Plan::default()
     };
     let (state, snapshot) = match state {
         Ok(state) => state,
         Err(error) => {
-            plan.blockers.push(error.to_string());
+            plan.blockers.push(format!("{error:#}"));
             return plan;
         }
     };
@@ -393,10 +394,11 @@ fn plan_scoped_from(
         .filter(|id| scope.is_none_or(|scope| scope.contains(*id)))
         .cloned()
         .collect();
-    for target in Target::ALL {
-        let wants = plan.eligible_targets.contains(&target);
-        let pending = state.pending.get(&target);
-        let mut owned = state.owned.get(&target).cloned().unwrap_or_default();
+    for adapter in agent::mcp_agents() {
+        let key = adapter.key();
+        let wants = plan.eligible_targets.contains(key);
+        let pending = state.pending.get(key);
+        let mut owned = state.owned.get(key).cloned().unwrap_or_default();
         if let Some(scope) = scope {
             owned.retain(|id, _| scope.contains(id));
             let pending_here =
@@ -406,17 +408,17 @@ fn plan_scoped_from(
             }
             if pending.is_some_and(|p| p.entries.keys().any(|id| !scope.contains(id))) {
                 plan.blockers.push(format!(
-                    "Pending MCP work for another server in '{}'. Run agent-env sync --mcp to recover it.",
-                    target.relative_path()
+                    "Pending MCP work for another server in {}. Run agent-env sync --mcp to recover it.",
+                    adapter.display_name()
                 ));
                 continue;
             }
         } else if owned.is_empty() && pending.is_none() && (!wants || known_selected.is_empty()) {
             continue;
         }
-        let inputs = FileInputs {
-            target,
-            capabilities: capabilities(target),
+        let inputs = AgentPlanInputs {
+            adapter,
+            capabilities: capabilities(adapter),
             wants,
             owned,
             pending,
@@ -426,18 +428,18 @@ fn plan_scoped_from(
             unresolved_preset: !selection.missing_presets.is_empty(),
             disabled: &selection.disabled_servers,
         };
-        match read(target)
-            .and_then(|source| plan_file(inputs, source.as_deref(), &mut plan.blockers))
+        match inspect(adapter)
+            .and_then(|inspected| plan_agent(inputs, inspected, &mut plan.blockers))
         {
             Ok(file) => plan.files.push(file),
-            Err(error) => plan.blockers.push(error.to_string()),
+            Err(error) => plan.blockers.push(format!("{error:#}")),
         }
     }
     plan
 }
 
-struct FileInputs<'a> {
-    target: Target,
+struct AgentPlanInputs<'a> {
+    adapter: &'static dyn AgentAdapter,
     capabilities: Capabilities,
     wants: bool,
     owned: BTreeMap<String, Fingerprint>,
@@ -449,29 +451,27 @@ struct FileInputs<'a> {
     disabled: &'a BTreeSet<String>,
 }
 
-fn plan_file(
-    inputs: FileInputs<'_>,
-    source: Option<&[u8]>,
+fn plan_agent(
+    inputs: AgentPlanInputs<'_>,
+    (snapshot, entries): InspectedAgent,
     blockers: &mut Vec<String>,
 ) -> Result<FilePlan> {
-    let target = inputs.target;
+    let adapter = inputs.adapter;
     if inputs.pending.is_some() {
-        inputs.capabilities.require_recovery(target)?;
+        inputs.capabilities.require_recovery(adapter)?;
     }
-    let mut document = NativeConfig::parse(target, source)?;
-    let entries = document.entries()?;
     let mut file = FilePlan {
-        target,
-        snapshot: source.map(Fingerprint::from_bytes),
+        agent: adapter.key(),
+        snapshot,
         pending: inputs.pending.is_some(),
         actions: Vec::new(),
         statuses: BTreeMap::new(),
-        replacement: None,
+        changes: BTreeMap::new(),
     };
     let mut owned = inputs.owned;
     if let Some(pending) = inputs.pending {
         for (id, transition) in &pending.entries {
-            match transition.classify(entry_state(target, entries.get(id))?) {
+            match transition.classify(entry_state(entries.get(id))) {
                 Recovery::Completed(ownership) => {
                     match ownership {
                         Ownership::Managed(fingerprint) => {
@@ -491,11 +491,11 @@ fn plan_file(
                 }
                 Recovery::Pending => (),
                 Recovery::Conflict => {
-                    let agent = target.agent_key();
+                    let key = adapter.key();
                     let reason = format!(
-                        "conflicted interrupted write. To keep the native entry, review ownership with agent-env relinquish {agent} {id}"
+                        "conflicted interrupted write. To keep the native entry, review ownership with agent-env relinquish {key} {id}"
                     );
-                    blockers.push(entry_error(target, id, &reason));
+                    blockers.push(entry_error(adapter, id, &reason));
                     file.statuses
                         .insert(id.clone(), DeploymentStatus::RecoveryConflict);
                 }
@@ -507,41 +507,38 @@ fn plan_file(
     if inputs.wants {
         ids.extend(inputs.known_selected.iter().cloned());
     }
-    let mut file_changed = false;
     for id in ids {
         if file.statuses.contains_key(&id) {
             continue;
         }
         let live = entries.get(&id);
-        let before = entry_state(target, live)?;
+        let before = entry_state(live);
         let baseline = owned.get(&id).copied();
-        let live_connection = live
-            .map(|entry| entry.connection_fingerprint(target))
-            .transpose()?;
+        let live_connection = live.map(|entry| entry.connection);
         let edited = baseline.is_some() && live_connection != baseline;
         let (kind, after, ownership, confirm, discarded_fields) =
             if inputs.wants && inputs.known_selected.contains(&id) {
-                let desired = match render_with_capabilities(
-                    target,
+                let server = &inputs.registry.servers[&id];
+                let desired = match adapter.preview_mcp_server_with_capabilities(
                     &id,
-                    &inputs.registry.servers[&id],
+                    server,
                     inputs.capabilities,
                 ) {
                     RenderOutcome::Rendered(entry) => entry,
                     RenderOutcome::Unsupported(reason) => {
-                        blockers.push(entry_error(target, &id, reason));
+                        blockers.push(entry_error(adapter, &id, reason));
                         file.statuses
                             .insert(id, DeploymentStatus::UnsupportedMapping);
                         continue;
                     }
                 };
-                let fingerprint = desired.connection_fingerprint(target)?;
+                let fingerprint = desired.connection;
                 let ownership = Ownership::Managed(fingerprint);
                 if baseline.is_none() && live.is_some() {
-                    if live == Some(&desired) {
+                    if live.is_some_and(|l| l.full == desired.full) {
                         (ActionKind::Adopt, before, ownership, false, Vec::new())
                     } else {
-                        blockers.push(entry_error(target, &id, "unmanaged entry does not match"));
+                        blockers.push(entry_error(adapter, &id, "unmanaged entry does not match"));
                         file.statuses
                             .insert(id, DeploymentStatus::UnmanagedConflict);
                         continue;
@@ -554,12 +551,11 @@ fn plan_file(
                         continue;
                     }
                 } else {
-                    document.update(&id, &desired)?;
-                    let after = entry_state(target, document.entries()?.get(&id))?;
+                    let after = EntryState::Present(desired.full);
                     if before == after {
                         (ActionKind::Adopt, after, ownership, edited, Vec::new())
                     } else {
-                        file_changed = true;
+                        file.changes.insert(id.clone(), Some(server.clone()));
                         let kind = if live.is_some() {
                             ActionKind::Update
                         } else {
@@ -583,7 +579,7 @@ fn plan_file(
                 }
                 if !inputs.capabilities.removal {
                     blockers.push(entry_error(
-                        target,
+                        adapter,
                         &id,
                         "MCP removal is unverified on this platform",
                     ));
@@ -592,9 +588,8 @@ fn plan_file(
                     continue;
                 }
                 let (kind, confirm, discarded_fields) = if let Some(entry) = live {
-                    let fields = entry.unrelated_keys(target);
-                    document.remove(&id);
-                    file_changed = true;
+                    let fields = entry.unrelated_keys.clone();
+                    file.changes.insert(id.clone(), None);
                     (ActionKind::Remove, edited || !fields.is_empty(), fields)
                 } else {
                     (ActionKind::Forget, false, Vec::new())
@@ -625,40 +620,24 @@ fn plan_file(
             discarded_fields,
         });
     }
-    if file_changed {
-        file.replacement = Some(document.to_bytes()?);
-    }
     Ok(file)
 }
 
-pub(crate) fn read_native(
-    root: &Path,
-    target: Target,
-    protected: &[PathBuf],
-) -> Result<Option<Vec<u8>>> {
-    read_project_file(root, Path::new(target.relative_path()), protected)
-}
-
-fn entry_state(target: Target, entry: Option<&NativeEntry>) -> Result<EntryState> {
+fn entry_state(entry: Option<&McpEntry>) -> EntryState {
     match entry {
-        Some(entry) => Ok(EntryState::Present(entry.fingerprint(target)?)),
-        None => Ok(EntryState::Absent),
+        Some(entry) => EntryState::Present(entry.full),
+        None => EntryState::Absent,
     }
 }
 
-fn entry_error(target: Target, id: &str, message: &str) -> String {
-    format!(
-        "MCP server '{id}' for {} at '{}': {message}",
-        target.agent_key(),
-        target.relative_path()
-    )
+fn entry_error(adapter: &dyn AgentAdapter, id: &str, message: &str) -> String {
+    format!("MCP server '{id}' for {}: {message}", adapter.key())
 }
 
 #[cfg(test)]
 mod capability_tests {
     use super::*;
     use crate::mcp::capabilities::Mapping;
-    use crate::skills_manager::AgentInfo;
 
     #[test]
     fn one_target_can_render_stdio_and_block_unverified_bearer() {
@@ -680,16 +659,7 @@ bearer_token_env_var = "FIXTURE_TOKEN"
         .unwrap();
         let registry = registry::RegistryLoad::read(&path);
         let catalog = Catalog {
-            agents: vec![AgentInfo {
-                key: "codex".into(),
-                display_name: "Codex".into(),
-                installed: true,
-                enabled: true,
-                skills_dir: None,
-                project_relative_skills_dir: None,
-                is_custom: false,
-                category: None,
-            }],
+            installed_agents: ["codex".into()].into(),
             ..Catalog::default()
         };
 
@@ -713,10 +683,10 @@ bearer_token_env_var = "FIXTURE_TOKEN"
                     removal: false,
                     recovery: false,
                 },
-                |_| Ok(None),
+                |_| Ok((None, BTreeMap::new())),
             );
             let file = &result.files[0];
-            assert_eq!(file.replacement.is_some(), creates);
+            assert_eq!(!file.changes.is_empty(), creates);
             assert_eq!(!result.blockers.is_empty(), blocks);
             assert_eq!(
                 file.statuses.get("remote"),

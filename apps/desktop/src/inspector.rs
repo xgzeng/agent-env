@@ -197,10 +197,13 @@ pub(super) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + 
                                 ),
                             );
                     }
-                    for (target, status) in &row.targets {
+                    for (agent_key, status) in &row.targets {
                         let file = p
                             .saved_mcp()
-                            .and_then(|plan| plan.files.iter().find(|f| f.target == *target));
+                            .and_then(|plan| plan.files.iter().find(|f| f.agent == *agent_key));
+                        let name = agent_env::agent::find(agent_key)
+                            .map(agent_env::agent::AgentAdapter::display_name)
+                            .unwrap_or(agent_key);
                         let reason = file
                             .and_then(|f| f.statuses.get(id))
                             .map(|s| s.label())
@@ -211,14 +214,10 @@ pub(super) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + 
                                 TargetStatus::Unknown => "Status unknown",
                                 TargetStatus::Unsupported => "Unsupported mapping",
                             });
-                        body = body.child(text(format!("{} · {reason}", target.agent_key())));
+                        body = body.child(text(format!("{name} · {reason}")));
                         if let Some(file) = file {
                             for action in file.actions.iter().filter(|a| &a.server == id) {
-                                body = body.child(text(format!(
-                                    "{} · {}",
-                                    file.target.relative_path(),
-                                    action.kind
-                                )));
+                                body = body.child(text(format!("{name} · {}", action.kind)));
                             }
                         }
                     }

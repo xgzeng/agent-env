@@ -1,5 +1,6 @@
 //! Read-only Skills Manager pre-flight checks and sequential `skills-manager-cli --json` loader.
 
+use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,31 +9,37 @@ use std::{env, fs};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
-/// Complete catalog loaded from `skills-manager-cli --json`.
+/// Complete catalog loaded from `skills-manager-cli --json` (`skills` + `presets`)
+/// paired with host-detected built-in agent keys.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Catalog {
-    pub agents: Vec<AgentInfo>,
+    #[serde(default)]
+    pub installed_agents: BTreeSet<String>,
     pub skills: Vec<SkillInfo>,
     pub presets: Vec<PresetInfo>,
 }
 
 impl Catalog {
+    /// Creates a catalog containing only host-detected installed agents (for MCP-only workflows).
+    #[must_use]
+    pub fn detect_agents_only() -> Self {
+        Self {
+            installed_agents: crate::agent::detect_installed(),
+            skills: Vec::new(),
+            presets: Vec::new(),
+        }
+    }
+
     /// Returns protected Skills Manager and global agent paths that project operations must never overlap.
     pub fn protected_paths(&self, home: Option<&Path>) -> Vec<PathBuf> {
         let mut out = Vec::new();
         if let Some(h) = home {
             out.push(h.join(".skills-manager"));
+            out.extend(crate::agent::protected_global_dirs(h));
         }
         for skill in &self.skills {
             if !skill.path.as_os_str().is_empty() {
                 out.push(skill.path.clone());
-            }
-        }
-        for agent in &self.agents {
-            if let Some(dir) = &agent.skills_dir
-                && !dir.as_os_str().is_empty()
-            {
-                out.push(dir.clone());
             }
         }
         out
@@ -47,28 +54,6 @@ impl Catalog {
     pub fn find_preset(&self, name: &str) -> Option<&PresetInfo> {
         self.presets.iter().find(|p| p.name == name)
     }
-
-    /// Finds an agent in the catalog by exact key.
-    pub fn find_agent(&self, key: &str) -> Option<&AgentInfo> {
-        self.agents.iter().find(|a| a.key == key)
-    }
-}
-
-/// Agent registry entry from `skills-manager-cli --json agents list`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentInfo {
-    pub key: String,
-    pub display_name: String,
-    pub installed: bool,
-    pub enabled: bool,
-    #[serde(default)]
-    pub skills_dir: Option<PathBuf>,
-    #[serde(default)]
-    pub project_relative_skills_dir: Option<String>,
-    #[serde(default)]
-    pub is_custom: bool,
-    #[serde(default)]
-    pub category: Option<String>,
 }
 
 /// Central skill entry from `skills-manager-cli --json skills list`.
@@ -201,22 +186,6 @@ pub fn load_catalog(cli_override: Option<&Path>) -> Result<Catalog> {
     load_catalog_with_home(&catalog_home()?, cli_override)
 }
 
-/// Loads only agent eligibility for MCP commands that skip skill reconciliation.
-///
-/// # Errors
-///
-/// Reports Skills Manager preflight failures and invalid agent discovery output.
-pub fn load_agents_catalog(cli_override: Option<&Path>) -> Result<Catalog> {
-    let home = catalog_home()?;
-    let cli_path = resolve_cli_path(cli_override, &home);
-    preflight_skills_manager(&home, &cli_path)?;
-    let agents = run_cli_json(&home, &cli_path, &["--json", "agents", "list"])?;
-    Ok(Catalog {
-        agents,
-        ..Catalog::default()
-    })
-}
-
 fn catalog_home() -> Result<PathBuf> {
     env::var_os("HOME")
         .filter(|v| !v.is_empty())
@@ -230,7 +199,7 @@ fn catalog_home() -> Result<PathBuf> {
 }
 
 /// Runs pure read-only pre-flight checks and sequentially executes
-/// `agents list`, `skills list`, and `presets list` with `--json` (never `--skills-root`).
+/// `skills list` and `presets list` with `--json` (never `--skills-root`).
 pub fn load_catalog_with_home(home: &Path, cli_override: Option<&Path>) -> Result<Catalog> {
     let cli_path = resolve_cli_path(cli_override, home);
     load_catalog_with_paths(home, &cli_path)
@@ -242,12 +211,11 @@ pub fn load_catalog_with_paths(home: &Path, cli_path: &Path) -> Result<Catalog> 
 
     // Sequential execution is mandatory because skills-manager-cli acquires
     // $HOME/.skills-manager/.skills-manager.lock on every invocation.
-    let agents: Vec<AgentInfo> = run_cli_json(home, cli_path, &["--json", "agents", "list"])?;
     let skills: Vec<SkillInfo> = run_cli_json(home, cli_path, &["--json", "skills", "list"])?;
     let presets: Vec<PresetInfo> = run_cli_json(home, cli_path, &["--json", "presets", "list"])?;
 
     Ok(Catalog {
-        agents,
+        installed_agents: crate::agent::detect_installed(),
         skills,
         presets,
     })
@@ -350,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn load_catalog_sequentially_parses_agents_skills_and_presets() {
+    fn load_catalog_sequentially_parses_skills_and_presets() {
         let tmp = TempDir::new().unwrap();
         let home = tmp.path().join("home");
         let sm_dir = home.join(".skills-manager");
@@ -363,11 +331,6 @@ mod tests {
             r#"#!/bin/sh
 echo "$HOME|$*" >> "{}"
 case "$*" in
-  "--json agents list")
-    cat <<'EOF'
-[{{"key":"codex","display_name":"Codex","installed":true,"enabled":true,"skills_dir":"/tmp/g/codex","project_relative_skills_dir":".codex/skills","is_custom":false,"category":"coding"}},{{"key":"agents","display_name":"Universal","installed":true,"enabled":true,"skills_dir":"/tmp/g/agents","project_relative_skills_dir":".agents/skills","is_custom":false,"category":"universal"}}]
-EOF
-    ;;
   "--json skills list")
     cat <<'EOF'
 [{{"id":"sk-1","name":"rust-review","description":"Review Rust","path":"/tmp/lib/rust-review","enabled":true,"tags":["rust"],"source_type":"local","source_ref":null,"preset_ids":["p-1"],"presets":["Rust"],"deployed_to":["codex"]}}]
@@ -389,13 +352,6 @@ esac
         fs::set_permissions(&cli_path, fs::Permissions::from_mode(0o755)).unwrap();
 
         let catalog: Catalog = load_catalog_with_paths(&home, &cli_path).unwrap();
-        assert_eq!(catalog.agents.len(), 2);
-        assert_eq!(catalog.agents[0].key, "codex");
-        assert_eq!(
-            catalog.agents[0].project_relative_skills_dir.as_deref(),
-            Some(".codex/skills")
-        );
-
         assert_eq!(catalog.skills.len(), 1);
         assert_eq!(catalog.skills[0].name, "rust-review");
         assert_eq!(catalog.skills[0].presets, vec!["Rust"]);
@@ -410,7 +366,6 @@ esac
         assert_eq!(
             lines,
             vec![
-                format!("{}|--json agents list", home.display()),
                 format!("{}|--json skills list", home.display()),
                 format!("{}|--json presets list", home.display()),
             ]

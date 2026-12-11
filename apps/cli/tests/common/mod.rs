@@ -2,14 +2,15 @@
 
 #![allow(dead_code)]
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-use agent_env::skills_manager::{AgentInfo, Catalog, PresetInfo, SkillInfo};
+use agent_env::skills_manager::{Catalog, PresetInfo, SkillInfo};
 
 pub fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_agent-env")
@@ -49,6 +50,8 @@ pub struct TestWorkspace {
     pub project: PathBuf,
     pub central_lib: PathBuf,
     pub cli_script: PathBuf,
+    pub bin_dir: PathBuf,
+    pub fake_shell: PathBuf,
 }
 
 impl TestWorkspace {
@@ -57,6 +60,8 @@ impl TestWorkspace {
         let home = tmp.path().join("home");
         let project = tmp.path().join("project");
         let central_lib = tmp.path().join("central-lib");
+        let bin_dir = tmp.path().join("bin");
+        let fake_shell = tmp.path().join("fake-shell");
         fs::create_dir_all(home.join(".skills-manager/bin")).unwrap();
         fs::write(
             home.join(".skills-manager/skills-manager.db"),
@@ -65,15 +70,28 @@ impl TestWorkspace {
         .unwrap();
         fs::create_dir_all(&project).unwrap();
         fs::create_dir_all(&central_lib).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+        if let Some(cat) = ["/bin/cat", "/usr/bin/cat"]
+            .into_iter()
+            .find(|candidate| Path::new(candidate).is_file())
+        {
+            symlink(cat, bin_dir.join("cat")).unwrap();
+        }
+        fs::write(&fake_shell, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&fake_shell, fs::Permissions::from_mode(0o755)).unwrap();
         let cli_script = tmp.path().join("fixture-skills-manager-cli");
 
-        Self {
+        let ws = Self {
             _tmp: tmp,
             home,
             project,
             central_lib,
             cli_script,
-        }
+            bin_dir,
+            fake_shell,
+        };
+        ws.install_agent_stubs(&ws.default_installed_agents());
+        ws
     }
 
     pub fn add_central_skill(&self, name: &str, skill_md: &str, presets: &[&str]) -> SkillInfo {
@@ -95,49 +113,37 @@ impl TestWorkspace {
         }
     }
 
-    pub fn default_agents(&self) -> Vec<AgentInfo> {
-        vec![
-            AgentInfo {
-                key: "agents".into(),
-                display_name: "Universal".into(),
-                installed: true,
-                enabled: true,
-                skills_dir: Some(self.home.join(".agents/skills")),
-                project_relative_skills_dir: Some(".agents/skills".into()),
-                is_custom: false,
-                category: Some("universal".into()),
-            },
-            AgentInfo {
-                key: "codex".into(),
-                display_name: "Codex".into(),
-                installed: true,
-                enabled: true,
-                skills_dir: Some(self.home.join(".codex/skills")),
-                project_relative_skills_dir: Some(".codex/skills".into()),
-                is_custom: false,
-                category: Some("coding".into()),
-            },
-            AgentInfo {
-                key: "claude_code".into(),
-                display_name: "Claude Code".into(),
-                installed: true,
-                enabled: true,
-                skills_dir: Some(self.home.join(".claude/skills")),
-                project_relative_skills_dir: Some(".claude/skills".into()),
-                is_custom: false,
-                category: Some("coding".into()),
-            },
-        ]
+    pub fn default_installed_agents(&self) -> BTreeSet<String> {
+        ["codex", "claude_code"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub fn install_agent_stubs(&self, installed: &BTreeSet<String>) {
+        for (key, binary) in [
+            ("codex", "codex"),
+            ("claude_code", "claude"),
+            ("antigravity", "agy"),
+        ] {
+            let path = self.bin_dir.join(binary);
+            if installed.contains(key) {
+                fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+        }
     }
 
     /// Writes an executable shell fixture serving `catalog` to `self.cli_script`.
     pub fn write_catalog_cli(&self, catalog: &Catalog) {
-        let agents_json = serde_json::to_string(&catalog.agents).unwrap();
+        self.install_agent_stubs(&catalog.installed_agents);
         let skills_json = serde_json::to_string(&catalog.skills).unwrap();
         let presets_json = serde_json::to_string(&catalog.presets).unwrap();
 
         let script = format!(
-            "#!/bin/sh\ncase \"$*\" in\n  \"--json agents list\")\n    cat <<'EOF'\n{agents_json}\nEOF\n    ;;\n  \"--json skills list\")\n    cat <<'EOF'\n{skills_json}\nEOF\n    ;;\n  \"--json presets list\")\n    cat <<'EOF'\n{presets_json}\nEOF\n    ;;\n  *)\n    echo \"unexpected args: $*\" >&2\n    exit 1\n    ;;\nesac\n"
+            "#!/bin/sh\ncase \"$*\" in\n  \"--json skills list\")\n    cat <<'EOF'\n{skills_json}\nEOF\n    ;;\n  \"--json presets list\")\n    cat <<'EOF'\n{presets_json}\nEOF\n    ;;\n  *)\n    echo \"unexpected args: $*\" >&2\n    exit 1\n    ;;\nesac\n"
         );
         fs::write(&self.cli_script, script).unwrap();
         fs::set_permissions(&self.cli_script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -146,6 +152,8 @@ impl TestWorkspace {
     pub fn run_cli(&self, args: &[&str]) -> Output {
         Command::new(bin())
             .env("HOME", &self.home)
+            .env("PATH", &self.bin_dir)
+            .env("SHELL", &self.fake_shell)
             .arg("--project")
             .arg(&self.project)
             .arg("--skills-manager-cli")
@@ -158,6 +166,8 @@ impl TestWorkspace {
     pub fn spawn_cli(&self, args: &[&str]) -> std::process::Child {
         Command::new(bin())
             .env("HOME", &self.home)
+            .env("PATH", &self.bin_dir)
+            .env("SHELL", &self.fake_shell)
             .arg("--project")
             .arg(&self.project)
             .arg("--skills-manager-cli")

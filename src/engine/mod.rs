@@ -33,16 +33,13 @@ pub fn run_mutation(
 
 /// Formats a single MCP action for human-readable summaries and plans.
 #[must_use]
-pub fn format_mcp_action(
-    target: crate::mcp::paths::Target,
-    action: &crate::mcp::plan::Action,
-) -> String {
+pub fn format_mcp_action(agent_key: &str, action: &crate::mcp::plan::Action) -> String {
+    let name = crate::agent::find(agent_key)
+        .map(crate::agent::AgentAdapter::display_name)
+        .unwrap_or(agent_key);
     format!(
-        "{} MCP server '{}' for {} at {}",
-        action.kind,
-        action.server,
-        target.agent_key(),
-        target.relative_path()
+        "{} MCP server '{}' for {}",
+        action.kind, action.server, name
     )
 }
 
@@ -81,7 +78,7 @@ pub fn format_summary(summary: &ExecutionSummary, state_after: Option<&ProjectSt
         summary
             .mcp_actions
             .iter()
-            .map(|(target, action)| format_mcp_action(*target, action)),
+            .map(|(agent, action)| format_mcp_action(agent, action)),
     );
     if summary.gitignore_updated {
         lines.push("Updated managed block in .gitignore".to_string());
@@ -94,7 +91,7 @@ pub fn format_summary(summary: &ExecutionSummary, state_after: Option<&ProjectSt
             if agent.project_disabled && agent.dir_actively_linked {
                 lines.push(format!(
                     "Note: {} disabled (shared dir {} still linked via {})",
-                    agent.info.key,
+                    agent.key,
                     agent.target_dir,
                     agent.shared_active_peers.join(", ")
                 ));

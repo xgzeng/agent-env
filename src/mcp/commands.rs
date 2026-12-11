@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 
+use crate::agent::{self, AgentAdapter};
 use crate::config::{self, Manifest};
 use crate::fs_ops::{LockOutcome, ProjectLock};
 use crate::skills_manager::Catalog;
 
 use super::exec::{Approval, Outcome, apply_locked, sync_directory};
 use super::journal::{EntryState, Fingerprint, Recovery, State};
-use super::paths::Target;
-use super::plan::{Plan, plan, read_native};
+use super::plan::{Plan, plan};
 use super::registry::{self, valid_id};
 
 /// A typed selection change affecting a project's manifest only.
@@ -282,11 +282,11 @@ pub fn validate(plan: &Plan, approval: Approval) -> Result<()> {
     Ok(())
 }
 
-/// Reviewed relinquishment bound to a project, target, server, and observed entry.
+/// Reviewed relinquishment bound to a project, agent, server, and observed entry.
 #[derive(Debug)]
 pub struct Relinquishment {
     root: PathBuf,
-    target: Target,
+    agent: &'static str,
     id: String,
     live: EntryState,
     state_snapshot: Option<Fingerprint>,
@@ -296,30 +296,33 @@ pub struct Relinquishment {
 ///
 /// # Errors
 ///
-/// Reports invalid IDs, malformed input, and entries without a recovery conflict.
+/// Reports invalid IDs, unknown agents, malformed input, and entries without a recovery conflict.
 pub fn review_relinquishment(
     root: &Path,
     protected: &[PathBuf],
-    target: Target,
+    agent_key: &str,
     id: &str,
 ) -> Result<Relinquishment> {
     if !valid_id(id) {
         bail!("MCP apply stopped: invalid MCP server ID");
     }
-    super::capabilities::Capabilities::for_target(target).require_recovery(target)?;
+    let adapter = agent::find(agent_key)
+        .filter(|a| a.supports_mcp())
+        .ok_or_else(|| anyhow!("MCP apply stopped: unknown MCP target agent '{agent_key}'"))?;
+    adapter.mcp_capabilities().require_recovery(adapter)?;
     let root = crate::fs_ops::canonicalize_project_root(root)?;
     let (initial, state_snapshot) = State::read_snapshot(&root, protected)?;
-    let live = live_entry(&root, protected, target, id)?;
+    let live = live_entry(&root, protected, adapter, id)?;
     let entry = initial
         .pending
-        .get(&target)
+        .get(adapter.key())
         .and_then(|pending| pending.entries.get(id));
     if !entry.is_some_and(|entry| entry.classify(live) == Recovery::Conflict) {
         bail!("MCP apply stopped: no conflicting MCP recovery record for that agent and server");
     }
     Ok(Relinquishment {
         root,
-        target,
+        agent: adapter.key(),
         id: id.into(),
         live,
         state_snapshot,
@@ -338,34 +341,36 @@ pub fn apply_relinquishment(
 ) -> Result<()> {
     let Relinquishment {
         root,
-        target,
+        agent,
         id,
         live,
         state_snapshot,
     } = review;
+    let adapter = agent::find(agent)
+        .filter(|a| a.supports_mcp())
+        .ok_or_else(|| anyhow!("MCP apply stopped: unknown MCP target agent '{agent}'"))?;
     if approval != Approval::Confirmed {
         bail!(
-            "MCP apply stopped: Review relinquishing '{id}' for {} at '{}'. Run with --force to confirm.",
-            target.agent_key(),
-            target.relative_path()
+            "MCP apply stopped: Review relinquishing '{id}' for {}. Run with --force to confirm.",
+            adapter.display_name(),
         );
     }
     let lock = acquire_lock(&root, protected)?;
-    super::capabilities::Capabilities::for_target(target).require_recovery(target)?;
+    adapter.mcp_capabilities().require_recovery(adapter)?;
     let (mut state, actual_snapshot) = State::read_snapshot(&root, protected)?;
-    if actual_snapshot != state_snapshot || live_entry(&root, protected, target, &id)? != live {
+    if actual_snapshot != state_snapshot || live_entry(&root, protected, adapter, &id)? != live {
         bail!("MCP apply stopped: MCP ownership or entry changed; review and re-run");
     }
-    if let Some(pending) = state.pending.get_mut(&target) {
+    if let Some(pending) = state.pending.get_mut(agent) {
         pending.entries.remove(&id);
         if pending.entries.is_empty() && pending.staging.is_none() {
-            state.pending.remove(&target);
+            state.pending.remove(agent);
         }
     }
-    if let Some(owned) = state.owned.get_mut(&target) {
+    if let Some(owned) = state.owned.get_mut(agent) {
         owned.remove(&id);
         if owned.is_empty() {
-            state.owned.remove(&target);
+            state.owned.remove(agent);
         }
     }
     state.save(&lock, protected)
@@ -379,23 +384,24 @@ pub fn apply_relinquishment(
 pub fn relinquish(
     root: &Path,
     protected: &[PathBuf],
-    target: Target,
+    agent_key: &str,
     id: &str,
     approval: Approval,
 ) -> Result<()> {
-    let review = review_relinquishment(root, protected, target, id)?;
+    let review = review_relinquishment(root, protected, agent_key, id)?;
     apply_relinquishment(review, protected, approval)
 }
 
-fn live_entry(root: &Path, protected: &[PathBuf], target: Target, id: &str) -> Result<EntryState> {
-    let source = read_native(root, target, protected)?;
-    let native = super::adapters::NativeConfig::parse(target, source.as_deref())?;
-    native
-        .entries()?
+fn live_entry(
+    root: &Path,
+    protected: &[PathBuf],
+    adapter: &dyn AgentAdapter,
+    id: &str,
+) -> Result<EntryState> {
+    let (_, entries) = adapter.inspect_mcp(root, protected)?;
+    Ok(entries
         .get(id)
-        .map_or(Ok(EntryState::Absent), |entry| {
-            entry.fingerprint(target).map(EntryState::Present)
-        })
+        .map_or(EntryState::Absent, |entry| EntryState::Present(entry.full)))
 }
 
 /// Selects which items to include in the MCP registry listing.

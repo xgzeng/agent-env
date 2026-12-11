@@ -4,7 +4,6 @@ use std::sync::LazyLock;
 
 use agent_env::library::Kind;
 use agent_env::mcp::registry::Transport;
-use agent_env::skills_manager::AgentInfo;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nsh_base::{button, checkbox, switch, theme, tooltip};
 use nsh_core::element::ImageSrc;
@@ -311,13 +310,14 @@ macro_rules! vendor_logo {
 }
 
 pub(super) fn agent_toggle<F: Fn(&bool) + 'static>(
-    agent: &AgentInfo,
+    key: &str,
+    display_name: &str,
     enabled: bool,
     on_change: F,
 ) -> impl IntoElement + use<F> {
     checkbox()
-        .test_id(&format!("target-agent-{}", agent.key))
-        .accessibility_label(agent.display_name.clone())
+        .test_id(&format!("target-agent-{key}"))
+        .accessibility_label(display_name.to_owned())
         .checked(enabled)
         .on_change(on_change)
         .app_class(PRESSABLE)
@@ -335,32 +335,28 @@ pub(super) fn agent_toggle<F: Fn(&bool) + 'static>(
                 .border_color(WORKSPACE_BORDER)
                 .px_2()
                 .py_1()
-                .child(text(agent.display_name.clone()).text_sm()),
+                .child(text(display_name.to_owned()).text_sm()),
         )
-        .child(agent_mark(agent, enabled))
+        .child(agent_mark(key, display_name, enabled))
 }
 
-fn agent_mark(agent: &AgentInfo, enabled: bool) -> impl IntoElement + use<> {
-    let logo = if agent.is_custom {
-        None
-    } else {
-        match agent.key.as_str() {
-            "amp" => Some(vendor_logo!("amp-color.png")),
-            "antigravity" => Some(vendor_logo!("antigravity-color.png")),
-            "claude_code" => Some(vendor_logo!("claudecode-color.png")),
-            "cline" => Some(vendor_logo!("cline.png")),
-            "codex" => Some(vendor_logo!("codex-color.png")),
-            "cursor" => Some(vendor_logo!("cursor.png")),
-            "gemini" | "gemini_cli" => Some(vendor_logo!("gemini-color.png")),
-            "copilot" | "github_copilot" => Some(vendor_logo!("githubcopilot.png")),
-            "goose" => Some(vendor_logo!("goose.png")),
-            "opencode" | "open_code" => Some(vendor_logo!("opencode.png")),
-            "qwen" | "qwen_code" => Some(vendor_logo!("qwen-color.png")),
-            "roo" | "roo_code" => Some(vendor_logo!("roocode.png")),
-            "trae" => Some(vendor_logo!("trae-color.png")),
-            "windsurf" => Some(vendor_logo!("windsurf.png")),
-            _ => None,
-        }
+fn agent_mark(key: &str, display_name: &str, enabled: bool) -> impl IntoElement + use<> {
+    let logo = match key {
+        "amp" => Some(vendor_logo!("amp-color.png")),
+        "antigravity" => Some(vendor_logo!("antigravity-color.png")),
+        "claude_code" => Some(vendor_logo!("claudecode-color.png")),
+        "cline" => Some(vendor_logo!("cline.png")),
+        "codex" => Some(vendor_logo!("codex-color.png")),
+        "cursor" => Some(vendor_logo!("cursor.png")),
+        "gemini" | "gemini_cli" => Some(vendor_logo!("gemini-color.png")),
+        "copilot" | "github_copilot" => Some(vendor_logo!("githubcopilot.png")),
+        "goose" => Some(vendor_logo!("goose.png")),
+        "opencode" | "open_code" => Some(vendor_logo!("opencode.png")),
+        "qwen" | "qwen_code" => Some(vendor_logo!("qwen-color.png")),
+        "roo" | "roo_code" => Some(vendor_logo!("roocode.png")),
+        "trae" => Some(vendor_logo!("trae-color.png")),
+        "windsurf" => Some(vendor_logo!("windsurf.png")),
+        _ => None,
     };
     let tile = view()
         .w(px(30.0))
@@ -375,8 +371,7 @@ fn agent_mark(agent: &AgentInfo, enabled: bool) -> impl IntoElement + use<> {
     if let Some(logo) = logo {
         tile.bg(VENDOR_ICON_SURFACE).child(image(logo).w_5().h_5())
     } else {
-        let initial: String = agent
-            .display_name
+        let initial: String = display_name
             .trim_start()
             .chars()
             .take(1)
@@ -1094,7 +1089,7 @@ pub(super) fn filter_chip(
         }))
 }
 
-pub(super) fn agent_badge(agent: &AgentInfo) -> impl IntoElement + use<> {
+pub(super) fn agent_badge(key: &str, display_name: &str) -> impl IntoElement + use<> {
     view()
         .flex_row()
         .items_center()
@@ -1106,35 +1101,31 @@ pub(super) fn agent_badge(agent: &AgentInfo) -> impl IntoElement + use<> {
         .border_1()
         .border_color(CARD_DIVIDER)
         .bg(WORKSPACE_SURFACE)
-        .child(agent_mark_small(agent))
+        .child(agent_mark_small(key, display_name))
         .child(
-            text(agent.display_name.clone())
+            text(display_name.to_owned())
                 .text_size(px(11.5))
                 .font_weight(FontWeight::MEDIUM),
         )
 }
 
-fn agent_mark_small(agent: &AgentInfo) -> impl IntoElement + use<> {
-    let logo = if agent.is_custom {
-        None
-    } else {
-        match agent.key.as_str() {
-            "amp" => Some(vendor_logo!("amp-color.png")),
-            "antigravity" => Some(vendor_logo!("antigravity-color.png")),
-            "claude_code" => Some(vendor_logo!("claudecode-color.png")),
-            "cline" => Some(vendor_logo!("cline.png")),
-            "codex" => Some(vendor_logo!("codex-color.png")),
-            "cursor" => Some(vendor_logo!("cursor.png")),
-            "gemini" | "gemini_cli" => Some(vendor_logo!("gemini-color.png")),
-            "copilot" | "github_copilot" => Some(vendor_logo!("githubcopilot.png")),
-            "goose" => Some(vendor_logo!("goose.png")),
-            "opencode" | "open_code" => Some(vendor_logo!("opencode.png")),
-            "qwen" | "qwen_code" => Some(vendor_logo!("qwen-color.png")),
-            "roo" | "roo_code" => Some(vendor_logo!("roocode.png")),
-            "trae" => Some(vendor_logo!("trae-color.png")),
-            "windsurf" => Some(vendor_logo!("windsurf.png")),
-            _ => None,
-        }
+fn agent_mark_small(key: &str, display_name: &str) -> impl IntoElement + use<> {
+    let logo = match key {
+        "amp" => Some(vendor_logo!("amp-color.png")),
+        "antigravity" => Some(vendor_logo!("antigravity-color.png")),
+        "claude_code" => Some(vendor_logo!("claudecode-color.png")),
+        "cline" => Some(vendor_logo!("cline.png")),
+        "codex" => Some(vendor_logo!("codex-color.png")),
+        "cursor" => Some(vendor_logo!("cursor.png")),
+        "gemini" | "gemini_cli" => Some(vendor_logo!("gemini-color.png")),
+        "copilot" | "github_copilot" => Some(vendor_logo!("githubcopilot.png")),
+        "goose" => Some(vendor_logo!("goose.png")),
+        "opencode" | "open_code" => Some(vendor_logo!("opencode.png")),
+        "qwen" | "qwen_code" => Some(vendor_logo!("qwen-color.png")),
+        "roo" | "roo_code" => Some(vendor_logo!("roocode.png")),
+        "trae" => Some(vendor_logo!("trae-color.png")),
+        "windsurf" => Some(vendor_logo!("windsurf.png")),
+        _ => None,
     };
     let tile = view()
         .w(px(20.0))
@@ -1149,8 +1140,7 @@ fn agent_mark_small(agent: &AgentInfo) -> impl IntoElement + use<> {
         tile.bg(VENDOR_ICON_SURFACE)
             .child(image(logo).w(px(14.0)).h(px(14.0)))
     } else {
-        let initial: String = agent
-            .display_name
+        let initial: String = display_name
             .trim_start()
             .chars()
             .take(1)

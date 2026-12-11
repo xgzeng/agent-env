@@ -71,8 +71,8 @@ pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
         let note = agent_shared_note(agent);
         out.push_str(&format!(
             "  {mark} {} ({}) — {}{}\n",
-            agent.info.display_name,
-            agent.info.key,
+            agent.display_name,
+            agent.key,
             agent_destination(agent),
             note
         ));
@@ -227,8 +227,8 @@ pub fn format_agents_list(state: &ProjectState) -> String {
         let note = agent_shared_note(agent);
         out.push_str(&format!(
             "- {} ({}) [{}]: {}{}\n",
-            agent.info.key,
-            agent.info.display_name,
+            agent.key,
+            agent.display_name,
             status,
             agent_destination(agent),
             note
@@ -291,7 +291,7 @@ pub(super) fn format_sync_preview(plan: &PlannedMutation) -> String {
         lines.extend(mcp.files.iter().flat_map(|file| {
             file.actions
                 .iter()
-                .map(|action| format!("  {}", format_mcp_action(file.target, action)))
+                .map(|action| format!("  {}", format_mcp_action(file.agent, action)))
         }));
     }
     match plan.gitignore_plan {
@@ -319,7 +319,7 @@ pub(super) fn format_sync_preview(plan: &PlannedMutation) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
-/// Formats an [`ExecutionSummary`] after a successful commit.
+/// Formats MCP actions and execution summaries after a successful commit.
 pub use agent_env::engine::{format_mcp_action, format_summary};
 
 pub(super) fn format_mcp_plan(plan: &agent_env::mcp::plan::Plan) -> String {
@@ -327,15 +327,14 @@ pub(super) fn format_mcp_plan(plan: &agent_env::mcp::plan::Plan) -> String {
 
     let mut output = String::new();
     for file in &plan.files {
+        let name = agent_env::agent::find(file.agent)
+            .map(agent_env::agent::AgentAdapter::display_name)
+            .unwrap_or(file.agent);
         if file.pending && file.actions.is_empty() {
-            let _ = writeln!(
-                output,
-                "Recover MCP file at {}",
-                file.target.relative_path()
-            );
+            let _ = writeln!(output, "Recover MCP config for {name}");
         }
         for action in &file.actions {
-            let _ = writeln!(output, "{}", format_mcp_action(file.target, action));
+            let _ = writeln!(output, "{}", format_mcp_action(file.agent, action));
         }
     }
     for warning in &plan.warnings {
@@ -355,20 +354,15 @@ pub(super) fn format_mcp_status(plan: &agent_env::mcp::plan::Plan) -> String {
 
     let mut output = String::new();
     if !plan.eligible_targets.is_empty() {
-        let keys: Vec<_> = plan
-            .eligible_targets
-            .iter()
-            .map(|target| target.agent_key())
-            .collect();
+        let keys: Vec<_> = plan.eligible_targets.iter().copied().collect();
         let _ = writeln!(output, "MCP project targets: {}", keys.join(", "));
     }
     for file in &plan.files {
         for (id, status) in &file.statuses {
             let _ = writeln!(
                 output,
-                "MCP server '{id}' for {} at {}: {}",
-                file.target.agent_key(),
-                file.target.relative_path(),
+                "MCP server '{id}' for {}: {}",
+                file.agent,
                 status.label()
             );
         }

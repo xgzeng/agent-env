@@ -14,12 +14,48 @@ fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_agent-env")
 }
 
-fn setup_fixture_cli(tmp: &Path) -> (PathBuf, PathBuf, PathBuf) {
+struct FixtureEnv {
+    home: PathBuf,
+    cli_path: PathBuf,
+    bin_dir: PathBuf,
+    fake_shell: PathBuf,
+}
+
+impl FixtureEnv {
+    fn install_agents(&self, keys: &[&str]) {
+        for (key, binary) in [
+            ("codex", "codex"),
+            ("claude_code", "claude"),
+            ("antigravity", "agy"),
+        ] {
+            let path = self.bin_dir.join(binary);
+            if keys.contains(&key) {
+                fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+fn setup_fixture_cli(tmp: &Path) -> FixtureEnv {
     let home = tmp.join("home");
     let sm_dir = home.join(".skills-manager");
     let lib = tmp.join("central-lib");
+    let bin_dir = tmp.join("bin");
+    let fake_shell = tmp.join("fake-shell");
     fs::create_dir_all(sm_dir.join("bin")).unwrap();
     fs::write(sm_dir.join("skills-manager.db"), b"sqlite-fixture").unwrap();
+    fs::create_dir_all(&bin_dir).unwrap();
+    if let Some(cat) = ["/bin/cat", "/usr/bin/cat"]
+        .into_iter()
+        .find(|candidate| Path::new(candidate).is_file())
+    {
+        std::os::unix::fs::symlink(cat, bin_dir.join("cat")).unwrap();
+    }
+    fs::write(&fake_shell, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&fake_shell, fs::Permissions::from_mode(0o755)).unwrap();
 
     fs::create_dir_all(lib.join("alpha")).unwrap();
     fs::write(lib.join("alpha/SKILL.md"), "# Alpha\n").unwrap();
@@ -30,11 +66,6 @@ fn setup_fixture_cli(tmp: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let script = format!(
         r#"#!/bin/sh
 case "$*" in
-  "--json agents list")
-    cat <<'EOF'
-[{{"key":"codex","display_name":"Codex","installed":true,"enabled":true,"skills_dir":"{home}/.codex/skills","project_relative_skills_dir":".codex/skills"}},{{"key":"trae","display_name":"Trae","installed":true,"enabled":true,"skills_dir":"{home}/.trae/skills","project_relative_skills_dir":".trae/skills"}},{{"key":"trae_cn","display_name":"Trae CN","installed":true,"enabled":true,"skills_dir":"{home}/.trae/skills","project_relative_skills_dir":".trae/skills"}}]
-EOF
-    ;;
   "--json skills list")
     cat <<'EOF'
 [{{"id":"1","name":"alpha","description":"Alpha skill","path":"{lib}/alpha","enabled":true,"tags":["rust"],"presets":["Core"],"deployed_to":["codex"]}},{{"id":"2","name":"beta","description":"Beta skill","path":"{lib}/beta","enabled":true,"tags":["docs"],"presets":[],"deployed_to":[]}}]
@@ -50,28 +81,36 @@ EOF
     ;;
 esac
 "#,
-        home = home.display(),
         lib = lib.display()
     );
     fs::write(&cli_path, script).unwrap();
     fs::set_permissions(&cli_path, fs::Permissions::from_mode(0o755)).unwrap();
-    (home, cli_path, lib)
+    let env = FixtureEnv {
+        home,
+        cli_path,
+        bin_dir,
+        fake_shell,
+    };
+    env.install_agents(&["codex", "claude_code"]);
+    env
 }
 
 #[test]
-fn cli_smoke_covers_subcommands_shared_dir_notes_and_class_a_vs_b_errors() {
+fn cli_smoke_covers_subcommands_and_class_a_vs_b_errors() {
     let tmp = TempDir::new().unwrap();
-    let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
+    let env = setup_fixture_cli(tmp.path());
     let proj = tmp.path().join("project");
     fs::create_dir_all(&proj).unwrap();
 
     let run = |args: &[&str]| {
         Command::new(bin())
-            .env("HOME", &home)
+            .env("HOME", &env.home)
+            .env("PATH", &env.bin_dir)
+            .env("SHELL", &env.fake_shell)
             .arg("--project")
             .arg(&proj)
             .arg("--skills-manager-cli")
-            .arg(&cli_path)
+            .arg(&env.cli_path)
             .args(args)
             .output()
             .unwrap()
@@ -95,7 +134,7 @@ fn cli_smoke_covers_subcommands_shared_dir_notes_and_class_a_vs_b_errors() {
     );
     assert!(proj.join(".agents/skills/alpha/SKILL.md").is_file());
     assert!(proj.join(".codex/skills/alpha").is_symlink());
-    assert!(proj.join(".trae/skills/alpha").is_symlink());
+    assert!(proj.join(".claude/skills/alpha").is_symlink());
 
     // status & list filters
     let st = run(&["status"]);
@@ -119,22 +158,21 @@ fn cli_smoke_covers_subcommands_shared_dir_notes_and_class_a_vs_b_errors() {
     let pd = run(&["preset", "disable", "Core"]);
     assert!(pd.status.success());
 
-    // agents disable trae (shared with trae_cn) -> note printed & .trae/skills preserved
-    let ad = run(&["agents", "disable", "trae"]);
+    // agents disable claude_code -> removes .claude/skills/alpha while keeping .codex/skills/alpha
+    let ad = run(&["agents", "disable", "claude_code"]);
     assert!(
         ad.status.success(),
         "{}",
         String::from_utf8_lossy(&ad.stderr)
     );
-    let ad_out = String::from_utf8_lossy(&ad.stdout);
-    assert!(ad_out.contains("shared dir .trae/skills still linked via trae_cn"));
-    assert!(proj.join(".trae/skills/alpha").is_symlink());
+    assert!(!proj.join(".claude/skills/alpha").exists());
+    assert!(proj.join(".codex/skills/alpha").is_symlink());
 
     let al = run(&["agents", "list"]);
     assert!(al.status.success());
-    assert!(String::from_utf8_lossy(&al.stdout).contains("still linked via trae_cn"));
+    assert!(String::from_utf8_lossy(&al.stdout).contains("Claude Code"));
 
-    let ae = run(&["agents", "enable", "trae"]);
+    let ae = run(&["agents", "enable", "claude_code"]);
     assert!(ae.status.success());
     let ar = run(&["agents", "reset"]);
     assert!(ar.status.success());
@@ -185,7 +223,7 @@ fn cli_smoke_covers_subcommands_shared_dir_notes_and_class_a_vs_b_errors() {
 #[test]
 fn cli_uses_working_directory_inside_a_repository() {
     let tmp = TempDir::new().unwrap();
-    let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
+    let env = setup_fixture_cli(tmp.path());
     let repo = tmp.path().join("repo");
     let nested = repo.join("nested");
     fs::create_dir_all(&nested).unwrap();
@@ -206,9 +244,11 @@ fn cli_uses_working_directory_inside_a_repository() {
     let run = |args: &[&str]| {
         let result = Command::new(bin())
             .current_dir(&nested)
-            .env("HOME", &home)
+            .env("HOME", &env.home)
+            .env("PATH", &env.bin_dir)
+            .env("SHELL", &env.fake_shell)
             .arg("--skills-manager-cli")
-            .arg(&cli_path)
+            .arg(&env.cli_path)
             .args(args)
             .output()
             .unwrap();
@@ -235,7 +275,7 @@ fn cli_uses_working_directory_inside_a_repository() {
 #[test]
 fn skill_command_preserves_v2_mcp_selections() {
     let tmp = TempDir::new().unwrap();
-    let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
+    let env = setup_fixture_cli(tmp.path());
     let project = tmp.path().join("project");
     fs::create_dir(&project).unwrap();
 
@@ -246,11 +286,13 @@ fn skill_command_preserves_v2_mcp_selections() {
     manifest.save(&project, &[]).unwrap();
 
     let output = Command::new(bin())
-        .env("HOME", home)
+        .env("HOME", &env.home)
+        .env("PATH", &env.bin_dir)
+        .env("SHELL", &env.fake_shell)
         .arg("--project")
         .arg(&project)
         .arg("--skills-manager-cli")
-        .arg(cli_path)
+        .arg(&env.cli_path)
         .args(["enable", "alpha"])
         .output()
         .unwrap();
@@ -272,7 +314,8 @@ fn skill_command_preserves_v2_mcp_selections() {
 #[test]
 fn mcp_cli_stages_previews_adopts_and_reconciles_with_independent_scopes() {
     let tmp = TempDir::new().unwrap();
-    let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
+    let env = setup_fixture_cli(tmp.path());
+    env.install_agents(&["codex"]);
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
     let registry = settings.join("agent-env/mcp.toml");
@@ -293,12 +336,14 @@ command = "fixture-command"
 
     let run = |args: &[&str]| {
         Command::new(bin())
-            .env("HOME", &home)
+            .env("HOME", &env.home)
+            .env("PATH", &env.bin_dir)
+            .env("SHELL", &env.fake_shell)
             .env("XDG_CONFIG_HOME", &settings)
             .arg("--project")
             .arg(&project)
             .arg("--skills-manager-cli")
-            .arg(&cli_path)
+            .arg(&env.cli_path)
             .args(args)
             .output()
             .unwrap()
@@ -343,7 +388,7 @@ command = "fixture-command"
     let collision = run(&["--force", "sync", "--mcp"]);
     assert!(!collision.status.success());
     let diagnostic = String::from_utf8_lossy(&collision.stderr);
-    assert!(diagnostic.contains("MCP server 'example' for codex at '.codex/config.toml'"));
+    assert!(diagnostic.contains("MCP server 'example' for codex"));
     assert!(diagnostic.contains("unmanaged entry does not match"));
     assert_eq!(fs::read(&native).unwrap(), unmanaged);
     assert_eq!(McpState::load(&project, &[]).unwrap(), McpState::default());
@@ -445,7 +490,8 @@ command = "fixture-command"
 #[test]
 fn selection_matches_both_catalogs_and_accepts_explicit_scopes() {
     let tmp = TempDir::new().unwrap();
-    let (home, cli_path, _) = setup_fixture_cli(tmp.path());
+    let env = setup_fixture_cli(tmp.path());
+    env.install_agents(&["codex"]);
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
     let registry = settings.join("agent-env/mcp.toml");
@@ -468,12 +514,14 @@ command = "fixture-extra"
     .unwrap();
     let run = |args: &[&str]| {
         Command::new(bin())
-            .env("HOME", &home)
+            .env("HOME", &env.home)
+            .env("PATH", &env.bin_dir)
+            .env("SHELL", &env.fake_shell)
             .env("XDG_CONFIG_HOME", &settings)
             .arg("--project")
             .arg(&project)
             .arg("--skills-manager-cli")
-            .arg(&cli_path)
+            .arg(&env.cli_path)
             .args(args)
             .output()
             .unwrap()
@@ -555,7 +603,8 @@ command = "fixture-extra"
 #[test]
 fn one_registry_drives_two_repositories_without_cross_project_changes() {
     let tmp = TempDir::new().unwrap();
-    let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
+    let env = setup_fixture_cli(tmp.path());
+    env.install_agents(&["codex"]);
     let one = tmp.path().join("one");
     let two = tmp.path().join("two");
     let settings = tmp.path().join("settings");
@@ -580,13 +629,15 @@ command = "local-tool"
     fs::write(&registry, &original).unwrap();
     let run = |root: &Path, args: &[&str]| {
         let result = Command::new(bin())
-            .env("HOME", &home)
+            .env("HOME", &env.home)
+            .env("PATH", &env.bin_dir)
+            .env("SHELL", &env.fake_shell)
             .env("XDG_CONFIG_HOME", &settings)
             .env("SHARED_TOKEN", "local-secret-never-persisted")
             .arg("--project")
             .arg(root)
             .arg("--skills-manager-cli")
-            .arg(&cli_path)
+            .arg(&env.cli_path)
             .args(args)
             .output()
             .unwrap();
@@ -693,7 +744,8 @@ fn mcp_blocks_mixed_capabilities_and_shares_the_skill_project_lock() {
     use agent_env::fs_ops::ProjectLock;
 
     let tmp = TempDir::new().unwrap();
-    let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
+    let env = setup_fixture_cli(tmp.path());
+    env.install_agents(&["codex"]);
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
     let registry = settings.join("agent-env/mcp.toml");
@@ -714,12 +766,14 @@ env = { CHILD_TOKEN = "SOURCE_TOKEN" }
     fs::write(&registry, initial).unwrap();
     let run = |args: &[&str]| {
         Command::new(bin())
-            .env("HOME", &home)
+            .env("HOME", &env.home)
+            .env("PATH", &env.bin_dir)
+            .env("SHELL", &env.fake_shell)
             .env("XDG_CONFIG_HOME", &settings)
             .arg("--project")
             .arg(&project)
             .arg("--skills-manager-cli")
-            .arg(&cli_path)
+            .arg(&env.cli_path)
             .args(args)
             .output()
             .unwrap()
@@ -768,7 +822,8 @@ env = { CHILD_TOKEN = "SOURCE_TOKEN" }
 #[test]
 fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_connection_edits() {
     let tmp = TempDir::new().unwrap();
-    let (home, cli_path, _lib) = setup_fixture_cli(tmp.path());
+    let env = setup_fixture_cli(tmp.path());
+    env.install_agents(&["codex"]);
     let settings = tmp.path().join("settings");
     let registry = settings.join("agent-env/mcp.toml");
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
@@ -792,12 +847,14 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
         fs::write(&native, unmanaged).unwrap();
         let run = |args: &[&str], success| {
             let output = Command::new(bin())
-                .env("HOME", &home)
+                .env("HOME", &env.home)
+                .env("PATH", &env.bin_dir)
+                .env("SHELL", &env.fake_shell)
                 .env("XDG_CONFIG_HOME", &settings)
                 .arg("--project")
                 .arg(&project)
                 .arg("--skills-manager-cli")
-                .arg(&cli_path)
+                .arg(&env.cli_path)
                 .args(args)
                 .output()
                 .unwrap();
@@ -861,30 +918,28 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 #[test]
-fn canonical_agents_stage_mcp_removal_and_respect_global_eligibility() {
+fn canonical_agents_stage_mcp_removal_and_respect_host_installation() {
     let tmp = TempDir::new().unwrap();
-    let (home, cli, _library) = setup_fixture_cli(tmp.path());
+    let env = setup_fixture_cli(tmp.path());
+    env.install_agents(&["antigravity"]);
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
     let registry = settings.join("agent-env/mcp.toml");
     fs::create_dir(&project).unwrap();
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     fs::write(&registry, "version = 1\n[servers.alpha]\nname = 'alpha'\n[servers.alpha.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n[presets.core]\nname = 'Core'\nmembers = ['alpha']\n").unwrap();
-    let canonical = fs::read_to_string(&cli).unwrap().replace(
-        r#""project_relative_skills_dir":".codex/skills""#,
-        r#""project_relative_skills_dir":".agents/skills""#,
-    );
-    fs::write(&cli, &canonical).unwrap();
     let run = |args: &[&str], expected| {
         let output = Command::new(bin())
-            .env("HOME", &home)
+            .env("HOME", &env.home)
+            .env("PATH", &env.bin_dir)
+            .env("SHELL", &env.fake_shell)
             .env("XDG_CONFIG_HOME", &settings)
             .arg("--project")
             .arg(&project)
             .arg("--skills-manager-cli")
-            .arg(&cli)
+            .arg(&env.cli_path)
             .args(args)
             .output()
             .unwrap();
@@ -900,7 +955,7 @@ fn canonical_agents_stage_mcp_removal_and_respect_global_eligibility() {
     run(&["preset", "enable", "--mcp", "core"], true);
     run(&["sync"], true);
     let copy = project.join(".agents/skills/alpha/SKILL.md");
-    let native = project.join(".codex/config.toml");
+    let native = project.join(".agents/mcp_config.json");
     let snapshot = fs::read(&native).unwrap();
     assert!(copy.is_file());
     assert!(
@@ -916,38 +971,23 @@ fn canonical_agents_stage_mcp_removal_and_respect_global_eligibility() {
     ] {
         assert!(list.contains(label), "missing {label:?} in {list}");
     }
-    assert!(list.contains("MCP server 'alpha' for codex at .codex/config.toml: In sync"));
+    assert!(list.contains("MCP server 'alpha' for antigravity: In sync"));
 
-    run(&["agents", "disable", "codex"], true);
+    run(&["agents", "disable", "antigravity"], true);
     assert_eq!(fs::read(&native).unwrap(), snapshot);
     run(&["sync"], true);
     assert!(copy.is_file());
-    assert!(
-        !fs::read_to_string(&native)
-            .unwrap()
-            .contains("mcp_servers.alpha")
-    );
-    run(&["agents", "enable", "codex"], true);
+    assert!(!fs::read_to_string(&native).unwrap().contains("fixture"));
+    run(&["agents", "enable", "antigravity"], true);
     run(&["sync"], true);
-    assert!(
-        fs::read_to_string(&native)
-            .unwrap()
-            .contains("mcp_servers.alpha")
-    );
+    assert!(fs::read_to_string(&native).unwrap().contains("fixture"));
 
-    fs::write(
-        &cli,
-        canonical.replacen(r#""enabled":true"#, r#""enabled":false"#, 1),
-    )
-    .unwrap();
-    assert!(run(&["agents", "enable", "codex"], false).contains("disabled globally"));
+    // Uninstall antigravity binary from PATH
+    env.install_agents(&[]);
+    assert!(run(&["agents", "enable", "antigravity"], false).contains("not installed"));
     run(&["sync", "--mcp"], true);
     assert!(copy.is_file());
-    assert!(
-        !fs::read_to_string(&native)
-            .unwrap()
-            .contains("mcp_servers.alpha")
-    );
+    assert!(!fs::read_to_string(&native).unwrap().contains("fixture"));
     assert_eq!(
         Manifest::load(&project)
             .unwrap()
@@ -961,13 +1001,13 @@ fn canonical_agents_stage_mcp_removal_and_respect_global_eligibility() {
 #[cfg(target_os = "linux")]
 #[test]
 fn antigravity_cli_respects_installation_mapping_and_ownership() {
+    use agent_env::agent;
     use agent_env::fs_ops::ProjectLock;
-    use agent_env::mcp::adapters::NativeConfig;
     use agent_env::mcp::journal::State;
-    use agent_env::mcp::paths::Target;
 
     let tmp = TempDir::new().unwrap();
-    let (home, cli, _library) = setup_fixture_cli(tmp.path());
+    let env = setup_fixture_cli(tmp.path());
+    env.install_agents(&["codex", "claude_code"]);
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
     let registry = settings.join("agent-env/mcp.toml");
@@ -976,40 +1016,28 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
     let definition =
         "version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n";
     fs::write(&registry, definition).unwrap();
-    let path = tmp.path().join("bin");
-    fs::create_dir(&path).unwrap();
-    let cat = ["/bin/cat", "/usr/bin/cat"]
-        .into_iter()
-        .find(|candidate| Path::new(candidate).is_file())
-        .expect("fixture requires the system cat executable");
-    std::os::unix::fs::symlink(cat, path.join("cat")).unwrap();
-    let fixture_cli = fs::read_to_string(&cli).unwrap().replace(
-        r#""project_relative_skills_dir":".trae/skills"}]"#,
-        r#""project_relative_skills_dir":".trae/skills"},{"key":"claude_code","display_name":"Claude Code","installed":true,"enabled":true,"project_relative_skills_dir":".claude/skills"},{"key":"antigravity","display_name":"Antigravity","installed":true,"enabled":true,"project_relative_skills_dir":".agents/skills"}]"#,
-    );
-    fs::write(&cli, &fixture_cli).unwrap();
 
-    let antigravity_native = project.join(Target::Antigravity.relative_path());
+    let antigravity_native = project.join(".agents/mcp_config.json");
     let user_config = br#"{"extra":true,"mcpServers":{"example":{"command":"fixture"},"user":{"command":"unmanaged"}}}"#;
     fs::write(&antigravity_native, user_config).unwrap();
-    let claude_native = project.join(Target::ClaudeCode.relative_path());
+    let claude_native = project.join(".mcp.json");
     let claude_user_config = br#"{"mcpServers":{"user":{"command":"local-claude-tool"}}}"#;
     fs::write(&claude_native, claude_user_config).unwrap();
-    let codex_native = project.join(Target::Codex.relative_path());
+    let codex_native = project.join(".codex/config.toml");
     fs::create_dir(codex_native.parent().unwrap()).unwrap();
     let codex_user_config = b"# User settings stay in place\nmodel = 'local-choice'\n";
     fs::write(&codex_native, codex_user_config).unwrap();
     // Seed local ownership to exercise cleanup of a deployment from another installation.
-    let owned = NativeConfig::parse(Target::Antigravity, Some(user_config))
+    let owned = agent::find("antigravity")
         .unwrap()
-        .entries()
-        .unwrap()["example"]
-        .connection_fingerprint(Target::Antigravity)
-        .unwrap();
+        .inspect_mcp(&project, &[])
+        .unwrap()
+        .1["example"]
+        .connection;
     let mut state = State::default();
     state
         .owned
-        .entry(Target::Antigravity)
+        .entry("antigravity".into())
         .or_default()
         .insert("example".into(), owned);
     state
@@ -1029,13 +1057,14 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
 
     let run = |args: &[&str], expected| {
         let result = Command::new(bin())
-            .env("HOME", &home)
-            .env("PATH", &path)
+            .env("HOME", &env.home)
+            .env("PATH", &env.bin_dir)
+            .env("SHELL", &env.fake_shell)
             .env("XDG_CONFIG_HOME", &settings)
             .arg("--project")
             .arg(&project)
             .arg("--skills-manager-cli")
-            .arg(&cli)
+            .arg(&env.cli_path)
             .args(args)
             .output()
             .unwrap();
@@ -1047,23 +1076,15 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
         assert_eq!(result.status.success(), expected, "{args:?}: {diagnostic}");
         diagnostic
     };
-    // An installed desktop catalog entry alone must never make the CLI eligible.
-    let ide_only = run(&["sync", "--mcp", "--dry-run"], true);
-    assert!(ide_only.contains("Remove MCP server 'example' for antigravity"));
-    // Model a CLI-only install which Skills Manager does not mark installed.
-    fs::write(
-        &cli,
-        fixture_cli.replace(
-            r#""display_name":"Antigravity","installed":true"#,
-            r#""display_name":"Antigravity","installed":false"#,
-        ),
-    )
-    .unwrap();
-    let agy = path.join("agy");
+    // Without `agy` on PATH, owned antigravity entry is scheduled for removal.
+    let no_binary = run(&["sync", "--mcp", "--dry-run"], true);
+    assert!(no_binary.contains("Remove MCP server 'example' for Antigravity"));
+    // Non-executable `agy` must not count as installed.
+    let agy = env.bin_dir.join("agy");
     fs::write(&agy, "#!/bin/sh\n: > \"$0.launched\"\nexit 1\n").unwrap();
     assert!(
         run(&["sync", "--mcp", "--dry-run"], true)
-            .contains("Remove MCP server 'example' for antigravity")
+            .contains("Remove MCP server 'example' for Antigravity")
     );
     fs::set_permissions(&agy, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(run(&["agents", "list"], true).contains("Antigravity"));
@@ -1073,9 +1094,7 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
     ] {
         fs::write(&registry, unsupported).unwrap();
         let blocked = run(&["--force", "sync"], false);
-        assert!(
-            blocked.contains("MCP server 'example' for antigravity at '.agents/mcp_config.json'")
-        );
+        assert!(blocked.contains("MCP server 'example' for antigravity"));
         assert!(blocked.contains(reason));
         assert_eq!(fs::read(&codex_native).unwrap(), codex_user_config);
         assert_eq!(fs::read(&claude_native).unwrap(), claude_user_config);
@@ -1087,7 +1106,7 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
     run(&["agents", "disable", "antigravity"], true);
     assert_eq!(fs::read(&antigravity_native).unwrap(), user_config);
     let preview = run(&["sync", "--dry-run"], true);
-    assert!(preview.contains("Remove MCP server 'example' for antigravity"));
+    assert!(preview.contains("Remove MCP server 'example' for Antigravity"));
     run(&["sync"], true);
     let antigravity_after: serde_json::Value =
         serde_json::from_slice(&fs::read(&antigravity_native).unwrap()).unwrap();
@@ -1096,31 +1115,23 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
         serde_json::json!({"extra": true, "mcpServers": {"user": {"command": "unmanaged"}}})
     );
     assert!(run(&["sync"], true).contains("no changes"));
-    let codex = fs::read(project.join(Target::Codex.relative_path())).unwrap();
-    let claude = fs::read(project.join(Target::ClaudeCode.relative_path())).unwrap();
+    let codex = fs::read(&codex_native).unwrap();
+    let claude = fs::read(&claude_native).unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&claude).unwrap()["mcpServers"]["user"],
         serde_json::json!({"command": "local-claude-tool"})
     );
     run(&["agents", "enable", "antigravity"], true);
     run(&["sync"], true);
-    let restored = NativeConfig::parse(
-        Target::Antigravity,
-        Some(&fs::read(&antigravity_native).unwrap()),
-    )
-    .unwrap()
-    .entries()
-    .unwrap();
+    let restored = agent::find("antigravity")
+        .unwrap()
+        .inspect_mcp(&project, &[])
+        .unwrap()
+        .1;
     assert!(restored.contains_key("example") && restored.contains_key("user"));
-    assert!(!path.join("agy.launched").exists());
-    assert_eq!(
-        fs::read(project.join(Target::Codex.relative_path())).unwrap(),
-        codex
-    );
-    assert_eq!(
-        fs::read(project.join(Target::ClaudeCode.relative_path())).unwrap(),
-        claude
-    );
+    assert!(!env.bin_dir.join("agy.launched").exists());
+    assert_eq!(fs::read(&codex_native).unwrap(), codex);
+    assert_eq!(fs::read(&claude_native).unwrap(), claude);
 
     run(&["disable", "--mcp", "example"], true);
     run(&["sync"], true);
@@ -1129,18 +1140,14 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
             .unwrap()
             .starts_with(codex_user_config)
     );
-    for (target, path) in [
-        (Target::Codex, &codex_native),
-        (Target::ClaudeCode, &claude_native),
-        (Target::Antigravity, &antigravity_native),
-    ] {
-        let bytes = fs::read(path).unwrap();
-        let entries = NativeConfig::parse(target, Some(&bytes))
+    for key in ["codex", "claude_code", "antigravity"] {
+        let entries = agent::find(key)
             .unwrap()
-            .entries()
-            .unwrap();
+            .inspect_mcp(&project, &[])
+            .unwrap()
+            .1;
         assert!(!entries.contains_key("example"));
-        if target != Target::Codex {
+        if key != "codex" {
             assert!(entries.contains_key("user"));
         }
     }

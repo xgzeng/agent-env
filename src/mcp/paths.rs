@@ -8,54 +8,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use rustix::fd::OwnedFd;
 use rustix::fs::{Mode, OFlags, open, openat};
 use rustix::io::Errno;
-use serde::{Deserialize, Serialize};
 
 use crate::fs_ops::{canonicalize_project_root, check_containment, validate_relative_path};
-
-/// Project-native MCP configuration destination.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Target {
-    /// Codex CLI and other Codex clients that load project TOML.
-    Codex,
-    /// Claude Code project JSON.
-    ClaudeCode,
-    /// Antigravity CLI workspace JSON.
-    Antigravity,
-}
-
-impl Target {
-    /// Known client destinations, including candidates awaiting live verification.
-    pub const ALL: [Self; 3] = [Self::Codex, Self::ClaudeCode, Self::Antigravity];
-
-    /// Indicates whether this build has verified rendering mappings for the target.
-    #[must_use]
-    pub const fn has_verified_mappings(self) -> bool {
-        !super::capabilities::Capabilities::for_target(self)
-            .mappings
-            .is_empty()
-    }
-
-    /// Returns the Skills Manager agent key for this target.
-    #[must_use]
-    pub const fn agent_key(self) -> &'static str {
-        match self {
-            Self::Codex => "codex",
-            Self::ClaudeCode => "claude_code",
-            Self::Antigravity => "antigravity",
-        }
-    }
-
-    /// Returns the project-relative native configuration path.
-    #[must_use]
-    pub const fn relative_path(self) -> &'static str {
-        match self {
-            Self::Codex => ".codex/config.toml",
-            Self::ClaudeCode => ".mcp.json",
-            Self::Antigravity => ".agents/mcp_config.json",
-        }
-    }
-}
 
 /// Resolves a safe project file destination that may be absent.
 ///

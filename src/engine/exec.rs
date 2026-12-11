@@ -32,7 +32,7 @@ pub struct ExecutionSummary {
     pub repaired_links: Vec<String>,
     pub removed: Vec<String>,
     pub unlinked_dangling: Vec<String>,
-    pub mcp_actions: Vec<(crate::mcp::paths::Target, crate::mcp::plan::Action)>,
+    pub mcp_actions: Vec<(&'static str, crate::mcp::plan::Action)>,
     pub gitignore_updated: bool,
     pub gitignore_removed: bool,
     pub warnings: Vec<String>,
@@ -342,26 +342,23 @@ impl ApplyProgress {
             && let Some(mcp) = &plan.mcp
         {
             for file in &mcp.files {
+                let agent_name = crate::agent::find(file.agent)
+                    .map_or(file.agent, crate::agent::AgentAdapter::display_name);
                 for action in &file.actions {
                     if !self
                         .summary
                         .mcp_actions
                         .iter()
-                        .any(|(target, done)| *target == file.target && done == action)
+                        .any(|(agent, done)| *agent == file.agent && done == action)
                     {
                         pending.push(format!(
-                            "{} '{}' at {}",
-                            action.kind,
-                            action.server,
-                            file.target.relative_path()
+                            "{} '{}' for {}",
+                            action.kind, action.server, agent_name
                         ));
                     }
                 }
                 if file.pending && file.actions.is_empty() {
-                    pending.push(format!(
-                        "Recover MCP file at {}",
-                        file.target.relative_path()
-                    ));
+                    pending.push(format!("Recover MCP config for {agent_name}"));
                 }
             }
         }
@@ -714,7 +711,7 @@ mod tests {
     use super::InjectedFault;
     use crate::fs_ops::ProjectLock;
     use crate::ledger::StateLedger;
-    use crate::skills_manager::{AgentInfo, Catalog, SkillInfo};
+    use crate::skills_manager::{Catalog, SkillInfo};
 
     use super::{CommitOutcome, FaultHook, commit_mutation_with_hook};
 
@@ -738,28 +735,7 @@ mod tests {
             }
         };
         Catalog {
-            agents: vec![
-                AgentInfo {
-                    key: "codex".into(),
-                    display_name: "Codex".into(),
-                    installed: true,
-                    enabled: true,
-                    skills_dir: None,
-                    project_relative_skills_dir: Some(".codex/skills".into()),
-                    is_custom: false,
-                    category: None,
-                },
-                AgentInfo {
-                    key: "claude_code".into(),
-                    display_name: "Claude Code".into(),
-                    installed: true,
-                    enabled: true,
-                    skills_dir: None,
-                    project_relative_skills_dir: Some(".claude/skills".into()),
-                    is_custom: false,
-                    category: None,
-                },
-            ],
+            installed_agents: ["codex".into(), "claude_code".into()].into(),
             presets: vec![],
             skills: vec![make("skill-a", "# A v1\n"), make("skill-b", "# B v1\n")],
         }

@@ -19,10 +19,9 @@ use agent_env::ledger::StateLedger;
 use agent_env::mcp::{
     commands::{self as mcp_commands, RegistryListing},
     exec::Approval,
-    paths::Target,
     plan as mcp_plan, registry,
 };
-use agent_env::skills_manager::{Catalog, load_agents_catalog, load_catalog};
+use agent_env::skills_manager::{Catalog, load_catalog};
 
 /// Manage project-level coding agent skills and MCP servers.
 #[derive(Debug, Parser)]
@@ -235,7 +234,7 @@ pub fn run() -> anyhow::Result<()> {
     }
     let project_root = resolve_project_root(cli.project.as_deref(), &cwd)?;
     let catalog = if cli.command.as_ref().is_some_and(Command::mcp_only) {
-        load_agents_catalog(cli.skills_manager_cli.as_deref())?
+        Catalog::detect_agents_only()
     } else {
         load_catalog(cli.skills_manager_cli.as_deref())?
     };
@@ -495,17 +494,13 @@ fn render_mcp_status(
 fn list_mcp(root: &Path, catalog: &Catalog) -> anyhow::Result<()> {
     let manifest = Manifest::load(root)?;
     print!("{}", render_mcp_status(root, &manifest, catalog, true)?);
-    for target in Target::ALL {
-        let status = if target.has_verified_mappings() {
+    for adapter in agent_env::agent::mcp_agents() {
+        let status = if adapter.has_verified_mcp_mappings() {
             "verified mappings"
         } else {
             "verification pending"
         };
-        println!(
-            "MCP target {} ({status}) at {}",
-            target.agent_key(),
-            target.relative_path()
-        );
+        println!("MCP target {} ({status})", adapter.key());
     }
     Ok(())
 }
@@ -617,7 +612,7 @@ fn sync_mcp(
 
     let outcome = mcp_commands::sync(root, &path, catalog, &protected, approval)?;
     for (target, action) in &outcome.completed {
-        println!("{}", render::format_mcp_action(*target, action));
+        println!("{}", render::format_mcp_action(target, action));
     }
     for file in &outcome.abandoned {
         println!("Unverified MCP staging file left at '{}'.", file.display());
@@ -629,7 +624,7 @@ fn sync_mcp(
         let pending = outcome
             .pending
             .iter()
-            .map(|(target, action)| render::format_mcp_action(*target, action))
+            .map(|(target, action)| render::format_mcp_action(target, action))
             .collect::<Vec<_>>()
             .join("\n");
         return Err(anyhow!(
@@ -725,12 +720,8 @@ fn relinquish_mcp(
     id: &str,
     approval: Approval,
 ) -> anyhow::Result<()> {
-    let target = Target::ALL
-        .into_iter()
-        .find(|target| target.agent_key() == agent)
-        .ok_or_else(|| anyhow!("Unknown MCP target agent '{agent}'"))?;
     let protected = mcp_commands::protected_paths(catalog);
-    mcp_commands::relinquish(root, &protected, target, id, approval)?;
+    mcp_commands::relinquish(root, &protected, agent, id, approval)?;
     println!("Cleared MCP ownership for '{id}' on {agent}.");
     Ok(())
 }

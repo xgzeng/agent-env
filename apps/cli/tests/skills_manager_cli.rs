@@ -64,7 +64,7 @@ fn acceptance_1_preflight_uninitialized_home_and_sequential_refresh_safety() {
     let ws = common::TestWorkspace::new();
     let s1 = ws.add_central_skill("rust-best", "# Rust Best\n", &["Rust"]);
     let catalog = Catalog {
-        agents: ws.default_agents(),
+        installed_agents: ws.default_installed_agents(),
         skills: vec![s1],
         presets: vec![common::preset("Rust", 1)],
     };
@@ -79,8 +79,9 @@ fn acceptance_1_preflight_uninitialized_home_and_sequential_refresh_safety() {
 
     let loaded1 = load_catalog_with_home(&ws.home, Some(&ws.cli_script)).unwrap();
     let loaded2 = load_catalog_with_home(&ws.home, Some(&ws.cli_script)).unwrap();
-    assert_eq!(loaded1, catalog);
-    assert_eq!(loaded2, catalog);
+    assert_eq!(loaded1.skills, catalog.skills);
+    assert_eq!(loaded1.presets, catalog.presets);
+    assert_eq!(loaded1, loaded2);
 
     let after_lib = snapshot_tree(&ws.central_lib);
     let after_sm_files: Vec<_> = fs::read_dir(ws.home.join(".skills-manager"))

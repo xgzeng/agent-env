@@ -1,31 +1,24 @@
-//! Durable, per-file MCP execution. Callers share the project lock with the skill executor.
+//! Durable, per-agent MCP execution. Callers share the project lock with the skill executor.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
-use rustix::fd::OwnedFd;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, renameat, statat, unlinkat};
 
-use crate::fs_ops::{ProjectLock, canonicalize_project_root, generate_nonce_hex16};
+use crate::agent::{self, AgentAdapter};
+use crate::fs_ops::{ProjectLock, canonicalize_project_root};
 
-use super::capabilities::Capabilities;
-use super::journal::{
-    FileIdentity, Fingerprint, Ownership, PendingFile, STAGING_PREFIX, STATE_PATH, Staging, State,
-};
-use super::paths::{checked_file_path, open_parent, open_parent_if_exists};
-use super::plan::{Action, ActionKind, FilePlan, Plan, read_native};
+use super::journal::{Ownership, PendingFile, STATE_PATH, State};
+use super::plan::{Action, ActionKind, FilePlan, Plan};
 
 /// Outcome of applying the MCP portion of a preflighted project plan.
 #[derive(Debug, Default)]
 pub struct Outcome {
-    /// All actions in files whose ownership state was finalized.
-    pub completed: Vec<(super::paths::Target, Action)>,
+    /// All actions in agents whose ownership state was finalized.
+    pub completed: Vec<(&'static str, Action)>,
     /// Actions still pending on disk or awaiting checked recovery.
-    pub pending: Vec<(super::paths::Target, Action)>,
+    pub pending: Vec<(&'static str, Action)>,
     /// Redacted planning notices to carry through apply.
     pub warnings: Vec<String>,
     /// Earlier staging records whose identity could not be verified for removal.
@@ -57,8 +50,8 @@ pub enum FaultPoint {
 /// Executes a scoped plan already refreshed while holding the shared project lock.
 ///
 /// The caller must hold the lock from revalidation through execution. Manifest writes
-/// must be durable before calling this function. All project file snapshots are checked
-/// before the first native change, then each file is rechecked just before replacement.
+/// must be durable before calling this function. All project snapshots are checked
+/// before the first native change, then each agent is rechecked just before replacement.
 #[must_use]
 pub fn apply_locked(
     root: &Path,
@@ -79,7 +72,7 @@ pub fn apply_locked_with_hook(
     plan: &Plan,
     approval: Approval,
     lock: &ProjectLock,
-    mut hook: impl FnMut(FaultPoint, super::paths::Target) -> Result<()>,
+    mut hook: impl FnMut(FaultPoint, &'static str) -> Result<()>,
 ) -> Outcome {
     let mut output = Outcome {
         warnings: plan.warnings.clone(),
@@ -90,7 +83,7 @@ pub fn apply_locked_with_hook(
                 file.actions
                     .iter()
                     .cloned()
-                    .map(|action| (file.target, action))
+                    .map(|action| (file.agent, action))
             })
             .collect(),
         ..Outcome::default()
@@ -116,7 +109,7 @@ fn apply_files(
     approval: Approval,
     lock: &ProjectLock,
     output: &mut Outcome,
-    hook: &mut impl FnMut(FaultPoint, super::paths::Target) -> Result<()>,
+    hook: &mut impl FnMut(FaultPoint, &'static str) -> Result<()>,
 ) -> Result<()> {
     let canonical_root = canonicalize_project_root(root)?;
     if lock.path() != canonical_root.join(ProjectLock::REL_PATH) {
@@ -138,7 +131,8 @@ fn apply_files(
         bail!("MCP apply stopped: confirmation required for MCP actions");
     }
     for file in &plan.files {
-        check_snapshot(root, file, protected)?;
+        let adapter = adapter_for(file.agent)?;
+        check_snapshot(root, adapter, file, protected)?;
     }
     if !plan.has_changes() {
         return crate::project_state::recover(lock, protected);
@@ -148,9 +142,10 @@ fn apply_files(
         bail!("project state changed on disk since planning ('{STATE_PATH}'); re-run to refresh");
     }
     for file in &plan.files {
-        let capabilities = Capabilities::for_target(file.target);
-        if state.pending.contains_key(&file.target) {
-            capabilities.require_recovery(file.target)?;
+        let adapter = adapter_for(file.agent)?;
+        let capabilities = adapter.mcp_capabilities();
+        if state.pending.contains_key(file.agent) {
+            capabilities.require_recovery(adapter)?;
         }
         if !capabilities.removal
             && file
@@ -160,7 +155,7 @@ fn apply_files(
         {
             bail!(
                 "MCP apply stopped: MCP removal for {} is unverified on this platform",
-                file.target.agent_key()
+                adapter.key()
             );
         }
     }
@@ -169,52 +164,47 @@ fn apply_files(
         if !file.pending && file.actions.is_empty() {
             continue;
         }
-        hook(FaultPoint::BeforeFile, file.target)?;
-        apply_file(protected, file, approval, lock, &mut state, output, hook)?;
+        hook(FaultPoint::BeforeFile, file.agent)?;
+        apply_agent(protected, file, approval, lock, &mut state, output, hook)?;
         output.completed.extend(
             file.actions
                 .iter()
                 .cloned()
-                .map(|action| (file.target, action)),
+                .map(|action| (file.agent, action)),
         );
-        output.pending.retain(|(target, _)| *target != file.target);
+        output.pending.retain(|(agent, _)| *agent != file.agent);
     }
     Ok(())
 }
 
-fn apply_file(
+fn apply_agent(
     protected: &[PathBuf],
     file: &FilePlan,
     approval: Approval,
     lock: &ProjectLock,
     state: &mut State,
     output: &mut Outcome,
-    hook: &mut impl FnMut(FaultPoint, super::paths::Target) -> Result<()>,
+    hook: &mut impl FnMut(FaultPoint, &'static str) -> Result<()>,
 ) -> Result<()> {
     let root = lock.project_root();
-    check_snapshot(root, file, protected)?;
-    let relative = Path::new(file.target.relative_path());
-    let path = checked_file_path(root, relative, protected)?;
-    let parent = parent_of(&path)?;
+    let adapter = adapter_for(file.agent)?;
+    check_snapshot(root, adapter, file, protected)?;
     if let Some(staging) = state
         .pending
-        .get(&file.target)
+        .get(file.agent)
         .and_then(|pending| pending.staging.as_ref())
     {
-        cleanup_stage(root, relative, staging, protected, &mut output.abandoned)?;
+        adapter.cleanup_mcp_staging(root, protected, staging, &mut output.abandoned)?;
     }
     for action in file
         .actions
         .iter()
         .filter(|action| action.kind == ActionKind::Recover)
     {
-        sync_directory(parent)?;
-        record_ownership(state, file.target, action);
+        record_ownership(state, file.agent, action);
     }
 
-    if let Some(bytes) = &file.replacement {
-        ensure_parent(root, &path)?;
-        let filename = format!("{STAGING_PREFIX}{}", generate_nonce_hex16());
+    if !file.changes.is_empty() {
         let mut entries = BTreeMap::new();
         for action in &file.actions {
             if action.kind != ActionKind::Recover
@@ -225,234 +215,87 @@ fn apply_file(
                 entries.insert(action.server.clone(), transition);
             }
         }
-        state.pending.insert(
-            file.target,
-            PendingFile {
-                entries,
-                staging: Some(Staging {
-                    filename: filename.clone(),
-                    identity: None,
-                }),
-            },
-        );
-        state.save(lock, protected)?;
-
-        let stage_relative = relative.with_file_name(&filename);
-        let stage = checked_file_path(root, &stage_relative, protected)?;
-        let directory = open_parent(root, relative, protected)?;
-        let mut staged = create_private(&directory, &stage)?;
-        hook(FaultPoint::BeforeStagingIdentity, file.target)?;
-        let metadata = staged
-            .metadata()
-            .map_err(|error| io("inspecting MCP staging file", &stage, error))?;
-        if let Some(record) = state
-            .pending
-            .get_mut(&file.target)
-            .and_then(|pending| pending.staging.as_mut())
-        {
-            record.identity = Some(FileIdentity {
-                device: metadata.dev(),
-                inode: metadata.ino(),
-            });
-        }
-        state.save(lock, protected)?;
-        staged
-            .write_all(bytes)
-            .map_err(|error| io("writing MCP staging file", &stage, error))?;
-        check_snapshot(root, file, protected)?;
-        preserve_restrictions(&staged, &path, &metadata)?;
-        staged
-            .sync_all()
-            .map_err(|error| io("syncing MCP staging file", &stage, error))?;
-        let path = checked_file_path(root, relative, protected)?;
-        let stage = checked_file_path(root, &stage_relative, protected)?;
-        hook(FaultPoint::BeforeRename, file.target)?;
-        let live_stage = statat(&directory, filename.as_str(), AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(|error| io("rechecking MCP staging file", &stage, error.into()))?;
-        let open_stage = fstat(&staged)
-            .map_err(|error| io("rechecking open MCP staging file", &stage, error.into()))?;
-        if FileType::from_raw_mode(live_stage.st_mode) != FileType::RegularFile
-            || live_stage.st_dev != open_stage.st_dev
-            || live_stage.st_ino != open_stage.st_ino
-        {
-            bail!(
-                "unsafe MCP path '{}': staging file identity changed",
-                stage.display()
+        let changes: Vec<(&str, Option<&super::registry::Server>)> = file
+            .changes
+            .iter()
+            .map(|(id, server)| (id.as_str(), server.as_ref()))
+            .collect();
+        let agent_key = file.agent;
+        let mut on_staged = |staging| {
+            state.pending.insert(
+                agent_key.to_owned(),
+                PendingFile {
+                    entries: entries.clone(),
+                    staging: Some(staging),
+                },
             );
-        }
-        check_snapshot(root, file, protected)?;
-        let current_directory = open_parent(root, relative, protected)?;
-        replace_private(&directory, &current_directory, &stage, &path)?;
-        hook(FaultPoint::AfterRename, file.target)?;
-        File::from(directory)
-            .sync_all()
-            .map_err(|error| io("syncing native MCP directory", parent, error))?;
+            state.save(lock, protected)
+        };
+        let mut on_fault = |point| hook(point, agent_key);
+        adapter.apply_mcp_changes_with_hook(
+            root,
+            protected,
+            file.snapshot,
+            &changes,
+            &mut on_staged,
+            &mut on_fault,
+        )?;
     }
 
-    hook(FaultPoint::BeforeFinalize, file.target)?;
+    hook(FaultPoint::BeforeFinalize, file.agent)?;
     for action in &file.actions {
-        record_ownership(state, file.target, action);
+        record_ownership(state, file.agent, action);
     }
-    state.pending.remove(&file.target);
+    state.pending.remove(file.agent);
     state.save(lock, protected)
 }
 
-fn record_ownership(state: &mut State, target: super::paths::Target, action: &Action) {
+fn adapter_for(key: &str) -> Result<&'static dyn AgentAdapter> {
+    agent::find(key)
+        .filter(|a| a.supports_mcp())
+        .ok_or_else(|| anyhow!("unknown MCP target agent '{key}'"))
+}
+
+fn check_snapshot(
+    root: &Path,
+    adapter: &dyn AgentAdapter,
+    file: &FilePlan,
+    protected: &[PathBuf],
+) -> Result<()> {
+    let (live_snapshot, _) = adapter.inspect_mcp(root, protected)?;
+    if live_snapshot != file.snapshot {
+        bail!(
+            "project state changed on disk since planning ('{}'); re-run to refresh",
+            adapter.display_name()
+        );
+    }
+    Ok(())
+}
+
+fn record_ownership(state: &mut State, agent: &str, action: &Action) {
     match action.transition.ownership {
         Ownership::Managed(hash) => {
             state
                 .owned
-                .entry(target)
+                .entry(agent.to_owned())
                 .or_default()
                 .insert(action.server.clone(), hash);
         }
         Ownership::Removed => {
-            if let Some(owned) = state.owned.get_mut(&target) {
+            if let Some(owned) = state.owned.get_mut(agent) {
                 owned.remove(&action.server);
                 if owned.is_empty() {
-                    state.owned.remove(&target);
+                    state.owned.remove(agent);
                 }
             }
         }
     }
 }
 
-fn check_snapshot(root: &Path, file: &FilePlan, protected: &[PathBuf]) -> Result<()> {
-    let live = read_native(root, file.target, protected)?;
-    if live.as_deref().map(Fingerprint::from_bytes) != file.snapshot {
-        bail!(
-            "project state changed on disk since planning ('{}'); re-run to refresh",
-            file.target.relative_path()
-        );
-    }
-    Ok(())
-}
-
-fn cleanup_stage(
-    root: &Path,
-    target: &Path,
-    staging: &Staging,
-    protected: &[PathBuf],
-    abandoned: &mut Vec<PathBuf>,
-) -> Result<()> {
-    if !Staging::is_reserved_filename(&staging.filename) {
-        bail!(
-            "invalid MCP state '{}': invalid staging filename",
-            root.join(STATE_PATH).display()
-        );
-    }
-    let relative = target.with_file_name(&staging.filename);
-    let path = canonicalize_project_root(root)?.join(relative);
-    let Some(directory) = open_parent_if_exists(root, target, protected)? else {
-        return Ok(());
-    };
-    let name = staging.filename.as_str();
-    let metadata = match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(meta) => meta,
-        Err(rustix::io::Errno::NOENT) => return Ok(()),
-        Err(error) => return Err(io("checking former MCP staging file", &path, error.into())),
-    };
-    if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
-        || !staging.identity.is_some_and(|identity| {
-            i128::from(identity.device) == i128::from(metadata.st_dev)
-                && i128::from(identity.inode) == i128::from(metadata.st_ino)
-        })
-    {
-        abandoned.push(path);
-        return Ok(());
-    }
-    unlinkat(&directory, name, AtFlags::empty())
-        .map_err(|error| io("removing former MCP staging file", &path, error.into()))?;
-    File::from(directory)
-        .sync_all()
-        .map_err(|error| io("syncing former MCP staging directory", &path, error))
-}
-
-fn create_private(directory: &OwnedFd, path: &Path) -> Result<File> {
-    openat(
-        directory,
-        file_name(path)?,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )
-    .map(File::from)
-    .map_err(|error| io("creating private MCP staging file", path, error.into()))
-}
-
-fn replace_private(
-    directory: &OwnedFd,
-    current_directory: &OwnedFd,
-    stage: &Path,
-    path: &Path,
-) -> Result<()> {
-    let inspect =
-        |error: rustix::io::Errno| io("rechecking MCP parent directory", path, error.into());
-    let before = fstat(directory).map_err(inspect)?;
-    let live = fstat(current_directory).map_err(inspect)?;
-    if before.st_dev != live.st_dev || before.st_ino != live.st_ino {
-        bail!(
-            "unsafe MCP path '{}': parent directory identity changed",
-            path.display()
-        );
-    }
-    renameat(directory, file_name(stage)?, directory, file_name(path)?)
-        .map_err(|error| io("replacing MCP file", path, error.into()))
-}
-
-fn file_name(path: &Path) -> Result<&std::ffi::OsStr> {
-    path.file_name()
-        .ok_or_else(|| anyhow!("unsafe MCP path '{}': file has no filename", path.display()))
-}
-
-fn ensure_parent(root: &Path, path: &Path) -> Result<()> {
-    let parent = parent_of(path)?;
-    if !parent.exists() {
-        let canonical_root = canonicalize_project_root(root)?;
-        if parent.parent() != Some(canonical_root.as_path()) {
-            bail!(
-                "unsafe MCP path '{}': unexpected MCP parent directory",
-                path.display()
-            );
-        }
-        fs::create_dir(parent)
-            .map_err(|error| io("creating MCP config directory", parent, error))?;
-        sync_directory(&canonical_root)?;
-    }
-    Ok(())
-}
-
-fn preserve_restrictions(staged: &File, dest: &Path, staged_metadata: &fs::Metadata) -> Result<()> {
-    let metadata = match fs::symlink_metadata(dest) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(io("checking native MCP file permissions", dest, error)),
-    };
-    if !metadata.is_file() || staged_metadata.uid() != metadata.uid() {
-        bail!(
-            "unsafe MCP path '{}': could not preserve native file ownership",
-            dest.display()
-        );
-    }
-    staged
-        .set_permissions(fs::Permissions::from_mode(metadata.mode() & 0o600))
-        .map_err(|error| io("preserving native MCP file restrictions", dest, error))
-}
-
 pub(crate) fn sync_directory(path: &Path) -> Result<()> {
     File::open(path)
         .and_then(|file| file.sync_all())
-        .map_err(|error| io("syncing directory", path, error))
-}
-
-fn parent_of(path: &Path) -> Result<&Path> {
-    path.parent().ok_or_else(|| {
-        anyhow!(
-            "unsafe MCP path '{}': file has no parent directory",
-            path.display()
-        )
-    })
-}
-
-fn io(operation: &str, path: &Path, error: std::io::Error) -> anyhow::Error {
-    anyhow::Error::new(error).context(format!("{operation} '{}'", path.display()))
+        .map_err(|error| {
+            anyhow::Error::new(error).context(format!("syncing directory '{}'", path.display()))
+        })
 }

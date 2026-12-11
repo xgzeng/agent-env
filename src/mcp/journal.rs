@@ -7,10 +7,10 @@ use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::agent::AgentAdapter;
 use crate::fs_ops::ProjectLock;
 use crate::project_state::{self, Section};
 
-use super::paths::Target;
 use super::registry::valid_id;
 
 /// Project-relative path to private MCP state.
@@ -170,10 +170,10 @@ pub struct PendingFile {
 #[serde(deny_unknown_fields)]
 pub struct State {
     version: u32,
-    /// Last known deployed connection fingerprints per native file and server ID.
-    pub owned: BTreeMap<Target, BTreeMap<String, Fingerprint>>,
-    /// Pending transitions grouped by the native file that is replaced atomically.
-    pub pending: BTreeMap<Target, PendingFile>,
+    /// Last known deployed connection fingerprints per agent key and server ID.
+    pub owned: BTreeMap<String, BTreeMap<String, Fingerprint>>,
+    /// Pending transitions grouped by agent key.
+    pub pending: BTreeMap<String, PendingFile>,
 }
 
 impl Default for State {
@@ -235,6 +235,14 @@ impl State {
                 path.display(),
                 STATE_VERSION
             );
+        }
+        if state
+            .owned
+            .keys()
+            .chain(state.pending.keys())
+            .any(|agent| !crate::agent::find(agent).is_some_and(AgentAdapter::supports_mcp))
+        {
+            return Err(invalid("unknown MCP target agent"));
         }
         if state
             .owned
@@ -308,7 +316,7 @@ mod tests {
         let mut state = State::default();
         state
             .owned
-            .entry(super::Target::Codex)
+            .entry("codex".into())
             .or_default()
             .insert("test".into(), managed);
         let contents = toml::to_string(&state).unwrap();

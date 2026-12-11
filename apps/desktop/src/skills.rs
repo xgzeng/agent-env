@@ -1,7 +1,7 @@
 //! Browse-only central Skills Manager catalog, skill details, and skill preset views.
 
 use agent_env::hash::parse_skill_md;
-use agent_env::skills_manager::{AgentInfo, Catalog, SkillInfo, load_catalog};
+use agent_env::skills_manager::{Catalog, SkillInfo, load_catalog};
 use nsh_base::{SelectEntry, SelectItem, button, input, select, theme};
 use nsh_core::prelude::*;
 
@@ -565,21 +565,10 @@ fn library_page(ui: &Ui, viewer: &Viewer) -> impl IntoElement + use<> {
     scroll().flex_1().child(body)
 }
 
-fn resolve_agent(agents: &[AgentInfo], key: &str) -> AgentInfo {
-    agents
-        .iter()
-        .find(|a| a.key == key)
-        .cloned()
-        .unwrap_or_else(|| AgentInfo {
-            key: key.to_owned(),
-            display_name: key.to_owned(),
-            installed: true,
-            enabled: true,
-            skills_dir: None,
-            project_relative_skills_dir: None,
-            is_custom: true,
-            category: None,
-        })
+fn resolve_agent_display_name(key: &str) -> &str {
+    agent_env::agent::find(key)
+        .map(agent_env::agent::AgentAdapter::display_name)
+        .unwrap_or(key)
 }
 
 fn detail_page(
@@ -789,8 +778,8 @@ fn detail_page(
     } else {
         let mut agents_row = view().flex_row().flex_wrap().items_center().gap(px(6.0));
         for agent_key in &skill.deployed_to {
-            let info = resolve_agent(&catalog.agents, agent_key);
-            agents_row = agents_row.child(ui::agent_badge(&info));
+            let display_name = resolve_agent_display_name(agent_key);
+            agents_row = agents_row.child(ui::agent_badge(agent_key, display_name));
         }
         meta_card = meta_card.child(meta_custom_row("Global deployments", agents_row));
     }

@@ -707,7 +707,7 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
     let has_agents = !plan.target_state.agents.is_empty();
     let mut agents = view().flex_row().flex_wrap().items_center().gap_1();
     for agent in &plan.target_state.agents {
-        let key = &agent.info.key;
+        let key = &agent.key;
         let enabled = !agent.project_disabled;
         let change = if enabled {
             MutationIntent::DisableAgents(vec![key.clone()])
@@ -715,7 +715,7 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
             MutationIntent::EnableAgents(vec![key.clone()])
         };
         let workspace = ui.clone();
-        agents = agents.child(agent_toggle(&agent.info, enabled, move |_| {
+        agents = agents.child(agent_toggle(key, &agent.display_name, enabled, move |_| {
             workspace.apply(change.clone())
         }));
     }

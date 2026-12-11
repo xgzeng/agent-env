@@ -419,7 +419,7 @@ members = ["lookup"]
 "#;
         fs::write(&registry, definition).unwrap();
         let catalog: Catalog = serde_json::from_value(serde_json::json!({
-            "agents": [{"key":"codex","display_name":"Codex","installed":true,"enabled":true}],
+            "installed_agents": ["codex"],
             "skills": [{"name":"fixture-skill","path":source,"presets":["Research"]}],
             "presets": [{"name":"Research"}],
         }))
@@ -497,9 +497,10 @@ members = ["lookup"]
         fs::create_dir(&source).unwrap();
         fs::write(source.join("SKILL.md"), "initial").unwrap();
         let catalog: Catalog = serde_json::from_value(serde_json::json!({
-            "agents":[{"key":"cursor","display_name":"Cursor","enabled":true,"installed":true,"project_relative_skills_dir":".cursor/skills"}],
+            "installed_agents":["claude_code"],
             "skills":[{"name":"sample","path":source}],"presets":[]
-        })).unwrap();
+        }))
+        .unwrap();
         let registry = temp.path().join("registry.toml");
         let definition =
             "version=1\n[servers.lookup.connection]\ntransport='stdio'\ncommand='noop'";
@@ -534,17 +535,17 @@ members = ["lookup"]
         assert!(desktop.plan.hard_blockers.is_empty());
         assert_eq!(desktop.library(), terminal.library);
         desktop
-            .stage(MutationIntent::DisableAgents(vec!["cursor".into()]))
+            .stage(MutationIntent::DisableAgents(vec!["claude_code".into()]))
             .unwrap();
         let mut changed = catalog.clone();
-        changed.agents[0].enabled = false;
+        changed.installed_agents.remove("claude_code");
         desktop.refresh_with_catalog(changed).unwrap();
         assert!(
             desktop
                 .plan
                 .hard_blockers
                 .iter()
-                .any(|b| b.to_string().contains("cursor"))
+                .any(|b| b.to_string().contains("claude_code"))
         );
         desktop.refresh_with_catalog(catalog.clone()).unwrap();
         desktop.save_with_reload(reload_fixture).unwrap();
@@ -557,7 +558,7 @@ members = ["lookup"]
             .unwrap();
         assert!(!desktop.plan.manifest_changed);
         desktop
-            .stage(MutationIntent::EnableAgents(vec!["cursor".into()]))
+            .stage(MutationIntent::EnableAgents(vec!["claude_code".into()]))
             .unwrap();
         reload_fixture(&mut desktop).unwrap();
         assert!(desktop.library()[&Kind::Skill]["sample"].pending);
@@ -628,7 +629,7 @@ members = ["lookup"]
                 {"name": "first", "path": source.join("first")},
                 {"name": "last", "path": source.join("last")}
             ],
-            "presets": [], "agents": []
+            "presets": [], "installed_agents": []
         }))
         .unwrap();
         let mut p = Project::with_catalog(&root, catalog, dir.path().join("registry")).unwrap();
@@ -721,10 +722,7 @@ members = ["lookup"]
         use agent_env::{
             fs_ops::ProjectLock,
             library::Kind,
-            mcp::{
-                journal::{Fingerprint, State},
-                paths::Target,
-            },
+            mcp::journal::{Fingerprint, State},
         };
         use agent_env_cli::tui::app::AppState;
         use std::fs;
@@ -734,11 +732,11 @@ members = ["lookup"]
         fs::create_dir(&root).unwrap();
         fs::create_dir(&source).unwrap();
         fs::write(source.join("SKILL.md"), "fixture").unwrap();
-        let catalog: Catalog=serde_json::from_value(serde_json::json!({
-            "agents":[{"key":"cursor","display_name":"Cursor","installed":true,"enabled":true,"project_relative_skills_dir":".cursor/skills"},
-                      {"key":"codex","display_name":"Codex","installed":true,"enabled":true}],
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "installed_agents": ["claude_code", "codex"],
             "skills":[{"name":"sample","path":source},{"name":"new","path":source}], "presets":[]
-        })).unwrap();
+        }))
+        .unwrap();
         let registry = tmp.path().join("registry.toml");
         fs::write(&registry, "invalid = [").unwrap();
         let mut desktop = Project::with_catalog(&root, catalog.clone(), registry.clone()).unwrap();
@@ -751,12 +749,12 @@ members = ["lookup"]
         let mut journal = State::default();
         journal
             .owned
-            .entry(Target::Codex)
+            .entry("codex".into())
             .or_default()
             .insert("retired".into(), Fingerprint::from_bytes(b"seed"));
         journal.save(&acquire_lock(&root), &[]).unwrap();
-        fs::create_dir(root.join(".codex")).unwrap();
-        let native = root.join(Target::Codex.relative_path());
+        fs::create_dir_all(root.join(".codex")).unwrap();
+        let native = root.join(".codex/config.toml");
         fs::write(&native, "[mcp_servers.retired]\ncommand='old'").unwrap();
         let mut desktop = Project::with_catalog(&root, catalog.clone(), registry.clone()).unwrap();
         desktop.select_item(Kind::Skill, "new", true).unwrap();
@@ -772,7 +770,7 @@ members = ["lookup"]
             .unwrap();
         let saved = fs::read(Manifest::path_in(&root)).unwrap();
         let ledger = fs::read(root.join(ProjectLock::REL_PATH)).unwrap();
-        let link = root.join(".cursor/skills/sample");
+        let link = root.join(".claude/skills/sample");
         fs::remove_file(&link).unwrap();
         fs::write(&native, "[mcp_servers.retired]\ncommand='changed'").unwrap();
         let edit = MutationIntent::EnableSkills(vec!["new".into()]);
@@ -823,7 +821,7 @@ members = ["lookup"]
         )
         .unwrap();
         let catalog: Catalog = serde_json::from_value(serde_json::json!({
-            "agents": [{"key":"codex","display_name":"Codex","installed":true,"enabled":true}],
+            "installed_agents": ["codex"],
             "skills": [], "presets": [],
         }))
         .unwrap();
@@ -957,7 +955,7 @@ members = ["lookup"]
         fs::create_dir_all(&local).unwrap();
         fs::write(local.join("SKILL.md"), "personal").unwrap();
         let catalog: Catalog = serde_json::from_value(serde_json::json!({
-            "agents": [], "presets": [{"name":"first"},{"name":"second"}],
+            "installed_agents": [], "presets": [{"name":"first"},{"name":"second"}],
             "skills":[{"name":"lookup","path":source,"presets":["first","second"],"deployed_to":["global"]}]
         })).unwrap();
         let registry = temp.path().join("registry.toml");
@@ -1075,7 +1073,7 @@ members = ["lookup-service", "inherited"]
         fs::create_dir(&source).unwrap();
         fs::write(source.join("SKILL.md"), "fixture").unwrap();
         let catalog: Catalog = serde_json::from_value(serde_json::json!({
-            "agents": [{"key":"codex","display_name":"Codex","installed":true,"enabled":true}],
+            "installed_agents": ["codex"],
             "skills": [{"name":"pending","path":source}], "presets": [],
         }))
         .unwrap();
@@ -1167,7 +1165,6 @@ members = ["lookup-service", "inherited"]
     fn server_status_counts_uninspected_targets_and_pending_recovery() {
         use agent_env::library::{Kind, StatusFilter};
         use agent_env::mcp::journal::{EntryState, Ownership, Transition};
-        use agent_env::mcp::paths::Target;
         use agent_env::mcp::plan::{Action, ActionKind, DeploymentStatus, FilePlan, Plan};
 
         let tmp = tempfile::tempdir().unwrap();
@@ -1182,13 +1179,13 @@ members = ["lookup-service", "inherited"]
         manifest.save(tmp.path(), &[]).unwrap();
         let mut p = Project::with_catalog(tmp.path(), Catalog::default(), registry).unwrap();
         let mut plan = Plan::default();
-        let file = |target, status| FilePlan {
-            target,
+        let file = |agent, status| FilePlan {
+            agent,
             snapshot: None,
             pending: false,
             actions: vec![],
             statuses: [("lookup".into(), status)].into(),
-            replacement: None,
+            changes: Default::default(),
         };
         let mut check = |plan: &Plan, label: &str, repair: bool, selected: bool| {
             if !selected {
@@ -1202,17 +1199,17 @@ members = ["lookup-service", "inherited"]
             assert_eq!(row.matches(StatusFilter::DriftedOrNeedRepair), repair);
         };
         check(&plan, "No eligible target", false, true);
-        plan.eligible_targets.insert(Target::Codex);
+        plan.eligible_targets.insert("codex");
         check(&plan, "Status unknown", true, true);
-        plan.eligible_targets.insert(Target::ClaudeCode);
+        plan.eligible_targets.insert("claude_code");
         plan.files
-            .push(file(Target::ClaudeCode, DeploymentStatus::InSync));
+            .push(file("claude_code", DeploymentStatus::InSync));
         check(&plan, "Mixed", true, true);
         plan.files
-            .push(file(Target::Codex, DeploymentStatus::UnsupportedMapping));
+            .push(file("codex", DeploymentStatus::UnsupportedMapping));
         check(&plan, "Mixed", true, true);
         plan.files.pop();
-        plan.eligible_targets.remove(&Target::Codex);
+        plan.eligible_targets.remove("codex");
         check(&plan, "Deployed", false, true);
         plan.files[0].actions.push(Action {
             server: "lookup".into(),
@@ -1227,7 +1224,7 @@ members = ["lookup-service", "inherited"]
             discarded_fields: vec![],
         });
         check(&plan, "Needs repair", true, true);
-        plan.files = vec![file(Target::ClaudeCode, DeploymentStatus::UnresolvedPreset)];
+        plan.files = vec![file("claude_code", DeploymentStatus::UnresolvedPreset)];
         check(&plan, "Needs repair", true, false);
     }
 }

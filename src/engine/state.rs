@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use crate::agent::{self, SkillInstallDir};
 use crate::config::Manifest;
 use crate::fs_ops::is_managed_symlink;
 use crate::git::{GitAwareness, inspect_git_awareness};
 use crate::hash::{find_embedded_git, hash_skill_dir};
 use crate::ledger::StateLedger;
-use crate::skills_manager::{AgentInfo, Catalog, SkillInfo};
+use crate::skills_manager::{Catalog, SkillInfo};
 
 /// Specific repair reasons for [`SkillStatus::EnabledNeedRepair`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,10 +97,13 @@ pub enum SkillProvenance {
     None,
 }
 
-/// Evaluated state for an eligible non-canonical agent in the project.
+/// Evaluated state for an installed built-in agent in the project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentState {
-    pub info: AgentInfo,
+    pub key: String,
+    pub display_name: String,
+    pub skill_install_dir: SkillInstallDir,
+    pub has_mcp: bool,
     pub target_dir: String,
     pub project_disabled: bool,
     pub dir_actively_linked: bool,
@@ -254,65 +258,58 @@ pub fn evaluate_project_with_known_mcp_presets(
         effective_enabled.remove(disabled);
     }
 
-    // 3. Eligible non-canonical agents & active_target_dirs (including shared-directory tracking)
+    // 3. Installed built-in agents & active_target_dirs (including shared-directory tracking)
     let disabled_agents: BTreeSet<&str> = manifest.agents.disabled_keys().collect();
 
-    let mut eligible_agents: Vec<(&AgentInfo, String)> = Vec::new();
+    let mut eligible_agents: Vec<(&'static dyn agent::AgentAdapter, String)> = Vec::new();
     let mut active_by_dir: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut active_target_dirs = BTreeSet::new();
 
-    for agent in &catalog.agents {
-        if !agent.enabled {
+    for adapter in agent::BUILTIN {
+        if !catalog.installed_agents.contains(adapter.key()) {
             continue;
         }
-        if !agent.installed {
-            if crate::mcp::agent_installed_for_mcp(agent) {
-                // A CLI-only Antigravity install is available for MCP targeting.
-                eligible_agents.push((agent, ".agents/skills".to_owned()));
+        let skill_dir = adapter.skill_install_dir();
+        match skill_dir {
+            SkillInstallDir::SymlinkDir(dir) => {
+                let norm_dir = dir.trim_matches('/').to_owned();
+                if !disabled_agents.contains(adapter.key()) {
+                    active_target_dirs.insert(norm_dir.clone());
+                    active_by_dir
+                        .entry(norm_dir.clone())
+                        .or_default()
+                        .push(adapter.key().to_owned());
+                }
+                eligible_agents.push((*adapter, norm_dir));
             }
-            continue;
-        }
-        let norm_dir = agent
-            .project_relative_skills_dir
-            .as_deref()
-            .unwrap_or_default()
-            .trim_matches('/')
-            .to_string();
-        if norm_dir.is_empty() || norm_dir == ".agents/skills" {
-            if crate::mcp::paths::Target::ALL
-                .iter()
-                .any(|target| target.agent_key() == agent.key)
-            {
-                eligible_agents.push((agent, norm_dir));
+            SkillInstallDir::Canonical | SkillInstallDir::None => {
+                if adapter.supports_mcp() {
+                    eligible_agents.push((*adapter, skill_dir.as_display_dir().to_owned()));
+                }
             }
-            continue;
         }
-        if !disabled_agents.contains(agent.key.as_str()) {
-            active_target_dirs.insert(norm_dir.clone());
-            active_by_dir
-                .entry(norm_dir.clone())
-                .or_default()
-                .push(agent.key.clone());
-        }
-        eligible_agents.push((agent, norm_dir));
     }
 
     let agents: Vec<AgentState> = eligible_agents
         .into_iter()
-        .map(|(info, target_dir)| {
-            let project_disabled = disabled_agents.contains(info.key.as_str());
+        .map(|(adapter, target_dir)| {
+            let key = adapter.key();
+            let project_disabled = disabled_agents.contains(key);
             let peers = active_by_dir
                 .get(&target_dir)
                 .map(|keys| {
                     keys.iter()
-                        .filter(|k| *k != &info.key)
+                        .filter(|k| k.as_str() != key)
                         .cloned()
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
             let dir_actively_linked = active_target_dirs.contains(&target_dir);
             AgentState {
-                info: info.clone(),
+                key: key.to_owned(),
+                display_name: adapter.display_name().to_owned(),
+                skill_install_dir: adapter.skill_install_dir(),
+                has_mcp: adapter.supports_mcp(),
                 target_dir,
                 project_disabled,
                 dir_actively_linked,
@@ -590,7 +587,7 @@ mod tests {
     use crate::fs_ops::{CleanupOp, PendingCleanup, relative_symlink_target};
     use crate::hash::hash_skill_dir;
     use crate::ledger::{DeployedSkill, StateLedger};
-    use crate::skills_manager::{AgentInfo, Catalog, PresetInfo, SkillInfo};
+    use crate::skills_manager::{Catalog, PresetInfo, SkillInfo};
 
     use super::{RepairReason, SkillProvenance, SkillStatus, evaluate_project};
 
@@ -626,51 +623,10 @@ mod tests {
         let lib = tmp.path().join("lib");
         fs::create_dir_all(proj.join(".agents/skills")).unwrap();
         fs::create_dir_all(proj.join(".codex/skills")).unwrap();
-        fs::create_dir_all(proj.join(".trae/skills")).unwrap();
+        fs::create_dir_all(proj.join(".claude/skills")).unwrap();
 
         let catalog = Catalog {
-            agents: vec![
-                AgentInfo {
-                    key: "agents".into(),
-                    display_name: "Universal".into(),
-                    installed: true,
-                    enabled: true,
-                    skills_dir: None,
-                    project_relative_skills_dir: Some(".agents/skills".into()),
-                    is_custom: false,
-                    category: None,
-                },
-                AgentInfo {
-                    key: "codex".into(),
-                    display_name: "Codex".into(),
-                    installed: true,
-                    enabled: true,
-                    skills_dir: None,
-                    project_relative_skills_dir: Some(".codex/skills".into()),
-                    is_custom: false,
-                    category: None,
-                },
-                AgentInfo {
-                    key: "trae".into(),
-                    display_name: "Trae".into(),
-                    installed: true,
-                    enabled: true,
-                    skills_dir: None,
-                    project_relative_skills_dir: Some(".trae/skills".into()),
-                    is_custom: false,
-                    category: None,
-                },
-                AgentInfo {
-                    key: "trae_cn".into(),
-                    display_name: "Trae CN".into(),
-                    installed: true,
-                    enabled: true,
-                    skills_dir: None,
-                    project_relative_skills_dir: Some(".trae/skills".into()),
-                    is_custom: false,
-                    category: None,
-                },
-            ],
+            installed_agents: ["antigravity".into(), "codex".into(), "claude_code".into()].into(),
             presets: vec![PresetInfo {
                 id: "p1".into(),
                 name: "Rust".into(),
@@ -711,17 +667,17 @@ mod tests {
             manifest.skills.enable(skill);
         }
         manifest.skills.disable("s-override");
-        manifest.agents.disable("trae"); // trae_cn still keeps .trae/skills active!
+        manifest.agents.disable("antigravity");
 
         let mut ledger = StateLedger::default();
         let active_links = |name: &str| {
             vec![
                 format!(".codex/skills/{name}"),
-                format!(".trae/skills/{name}"),
+                format!(".claude/skills/{name}"),
             ]
         };
         let create_links = |name: &str| {
-            for dir in [".codex/skills", ".trae/skills"] {
+            for dir in [".codex/skills", ".claude/skills"] {
                 let link_path = proj.join(dir).join(name);
                 let target =
                     relative_symlink_target(&link_path, &proj.join(".agents/skills").join(name));
@@ -855,12 +811,15 @@ mod tests {
         assert!(state.any_missing_preset);
         assert!(state.missing_presets.contains("GhostPreset"));
         assert!(state.resolved_presets.contains("Rust"));
-        assert!(state.active_target_dirs.contains(".trae/skills"));
+        assert!(state.active_target_dirs.contains(".claude/skills"));
 
-        let trae = state.agents.iter().find(|a| a.info.key == "trae").unwrap();
-        assert!(trae.project_disabled);
-        assert!(trae.dir_actively_linked);
-        assert_eq!(trae.shared_active_peers, vec!["trae_cn"]);
+        let antigravity = state
+            .agents
+            .iter()
+            .find(|a| a.key == "antigravity")
+            .unwrap();
+        assert!(antigravity.project_disabled);
+        assert!(!antigravity.dir_actively_linked);
 
         assert_eq!(
             state.skills["s-missing-from-lib"].status,

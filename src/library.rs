@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::config::Manifest;
 use crate::engine::{MutationIntent, ProjectState, SkillStatus};
 use crate::mcp::{
-    paths::Target,
     plan::{DeploymentStatus, Plan},
     registry::Registry,
 };
@@ -104,14 +103,14 @@ fn target_statuses(
     plan: Option<&Plan>,
     id: &str,
     selected: bool,
-) -> BTreeMap<Target, TargetStatus> {
+) -> BTreeMap<&'static str, TargetStatus> {
     let mut results = BTreeMap::new();
     let Some(plan) = plan else { return results };
     if selected {
         results.extend(
             plan.eligible_targets
                 .iter()
-                .map(|target| (*target, TargetStatus::Unknown)),
+                .map(|agent| (*agent, TargetStatus::Unknown)),
         );
     }
     for file in &plan.files {
@@ -127,7 +126,7 @@ fn target_statuses(
             Some(DeploymentStatus::InSync) => TargetStatus::Deployed,
             None => continue,
         };
-        results.insert(file.target, status);
+        results.insert(file.agent, status);
     }
     results
 }
@@ -145,7 +144,7 @@ pub struct Row {
     pub repair: bool,
     pub pending: bool,
     pub links_changed: bool,
-    pub targets: BTreeMap<Target, TargetStatus>,
+    pub targets: BTreeMap<&'static str, TargetStatus>,
     pub saved_skill_status: Option<SkillStatus>,
     pub members: BTreeSet<String>,
 }

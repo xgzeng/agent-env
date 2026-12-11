@@ -28,14 +28,16 @@ flowchart TD
     TUI --> Engine
     Desktop["Linux and macOS desktop (Native Shell)"] --> Engine
     Desktop --> SM
-    SM -- "Catalog { agents, skills, presets }" --> Engine
+    SM -- "Catalog { installed_agents, skills, presets }" --> Engine
+    Engine --> Agents["Agent Adapters (src/agent/: Codex, Claude Code, Antigravity)"]
     Engine --> Config["Manifest Codec (.agent-env.toml)"]
     Engine --> Ledger["State Ledger (.agent-env.lock)"]
     Engine --> FS["Safe FS & Symlink Executor + Advisory Lock"]
     Engine --> Git["Git Inspector & Fenced .gitignore Manager"]
 ```
 
-- **`skills_manager` loader**: Concrete ~120 LOC module (`load_catalog`) that runs pre-flight checks, invokes `skills-manager-cli --json` sequentially, and deserializes plain `Catalog` structs (`agents`, `skills`, `presets`). Because the engine consumes `&Catalog` as plain data rather than calling through a trait, unit tests construct `Catalog` values directly and end-to-end CLI tests pass `--skills-manager-cli <fixture-script>` or `HOME=<temp-home>` with zero trait/mock boilerplate.
+- **`agent` adapters (`src/agent/`)**: Built-in implementations of the unified `AgentAdapter` trait (`CodexAgent`, `ClaudeCodeAgent`, `AntigravityAgent`) owning agent identity, `SkillInstallDir` (`Canonical`, `SymlinkDir`, `None`), binary-only host install detection (merging current `PATH` with login-shell `PATH` via `$SHELL -lc 'printf "%s" "$PATH"'`), and encapsulated native MCP config inspection, preview, atomic staged writes, and crash-recovery staging cleanup (hiding native config file paths and formats behind the trait).
+- **`skills_manager` loader**: Concrete module (`load_catalog`) that runs pre-flight checks, invokes `skills-manager-cli --json` sequentially for `skills list` and `presets list`, merges locally detected built-in agents, and returns a plain `Catalog { installed_agents, skills, presets }`. Because the engine consumes `&Catalog` as plain data rather than calling through a trait, unit tests construct `Catalog` values directly and end-to-end CLI tests pass `--skills-manager-cli <fixture-script>` or `HOME=<temp-home>` with zero trait/mock boilerplate.
 - **`config` codec**: Parses, normalizes (lexicographically sorted key-value tables), and atomically writes `.agent-env.toml`.
 - **Project state**: Stores skill and MCP deployment state on the same file that holds the project advisory lock. Each domain decodes its own section.
 - **`project` / `sync` engine**: Evaluates effective skill membership, computes deterministic directory hashes, classifies skill/preset/agent states, constructs an all-or-nothing mutation plan, enforces path containment and Class A/B preflight gates, acquires `.agent-env.lock`, re-verifies preflight under lock, and executes manifest-first incremental mutations.
@@ -51,7 +53,7 @@ We evaluated four integration strategies against upstream `xingkongliang/skills-
 | **A. Direct Cargo Git dependency** | Depend on `xingkongliang/skills-manager` (`src-tauri`) | **Rejected.** Upstream `src-tauri/Cargo.toml` packages everything in a single Tauri 2 crate (`app_lib`), pulling in `tauri`, 8 desktop plugins, WebKitGTK/macOS system frameworks, `git2`, `keyring`, and `reqwest` (~16 MB binary and heavy native build requirements for a terminal tool). |
 | **B. Vendor `src-tauri/src/core/`** | Copy ~2–3k LOC of upstream Rust (`tool_adapters.rs`, `skill_store.rs`, etc.) | **Rejected.** Couples `agent-env` to `rusqlite` C builds, internal SQLite migrations, and upstream's frequent agent-registry commits (`tool_adapters.rs` changes almost weekly as new coding agents launch). |
 | **C. Direct read-only SQLite queries** | Open `~/.skills-manager/skills-manager.db` directly via `rusqlite` | **Rejected.** Agent directory mappings (`project_relative_skills_dir` across 50+ built-in agents) live in compiled Rust tables inside `skills-manager`, not solely in SQLite tables, and internal DB schemas have no stability contract across upgrades. |
-| **D. `skills-manager-cli --json` subprocess** | Invoke bundled `~/.skills-manager/bin/skills-manager-cli` sequentially | **Selected.** ~120 LOC concrete loader returning a plain `Catalog` struct, zero SQLite/C/Tauri dependencies, automatically inherits newly added upstream agents and `repo set-path` overrides whenever the user updates Skills Manager, and provides a stable JSON surface. |
+| **D. `skills-manager-cli --json` subprocess** | Invoke bundled `~/.skills-manager/bin/skills-manager-cli` sequentially for skills & presets | **Selected.** Concrete loader returning a plain `Catalog` struct, zero SQLite/C/Tauri dependencies, automatically honors `repo set-path` overrides whenever the user updates Skills Manager, and provides a stable JSON surface while `agent-env` owns coding-agent adaptation via built-in `AgentAdapter` implementations. |
 
 ### 1.3 Why Canonical Copies + Relative Symlinks + Sibling State Ledger?
 
@@ -103,9 +105,9 @@ The Project Repair shortcut (`r`) acts on the selected item. It repairs the link
 
 ### 2.2 Read-Only Data Sources & Consumed Fields
 
-| Data | Command | JSON Fields Consumed |
+| Data | Source | Fields Consumed |
 |---|---|---|
-| Agent registry & global enabled state | `skills-manager-cli --json agents list` | `key`, `display_name`, `installed`, `enabled`, `skills_dir`, `project_relative_skills_dir`, `is_custom`, `category` |
+| Built-in coding agents & host install state | Built-in `agent::BUILTIN` adapters + merged process & login-shell `PATH` executable check (`codex`, `claude`, `agy`) | `key`, `display_name`, `skill_install_dir`, `binary_names`, MCP capabilities & operations |
 | Central skill catalog, preset membership & global deployments | `skills-manager-cli --json skills list` | `id`, `name`, `description`, `path`, `enabled`, `tags`, `source_type`, `source_ref`, `preset_ids`, `presets`, `deployed_to` |
 | Presets (including empty presets) | `skills-manager-cli --json presets list` | `id`, `name`, `description`, `icon`, `sort_order`, `skill_count`, `active` (joined with `skills list` `presets`/`preset_ids` for membership) |
 | Skill documentation & content hash | Direct filesystem read of `<skill.path>/SKILL.md` and skill directory tree | YAML frontmatter, markdown body, deterministic SHA-256 directory hash |
@@ -115,9 +117,9 @@ Each central skill's source directory is read from its `path` field returned by 
 ### 2.3 Verified Upstream CLI Behavior & Sequential Execution Rule
 
 Empirically verified against `skills-manager-cli 1.44.0`:
-1. `agent-env` performs **zero direct writes** to `$HOME/.skills-manager` or global agent directories (`skills_dir`), enforces the Section 2.1 pre-flight check, and invokes only `agents list`, `skills list`, and `presets list`.
-2. On an initialized home, `skills-manager-cli` `list` commands run Skills Manager's internal `reindex_from_metadata`, which acquires `$HOME/.skills-manager/.skills-manager.lock` (so a `chmod 0555` read-only `$HOME/.skills-manager` is rejected by `skills-manager-cli` itself) and refreshes `updated_at`/`added_at` timestamps in `scenarios`, `scenario_skills`, and `scenario_skill_tools`, while creating zero new files, modifying zero central library skill files, and leaving all logical catalog/preset/agent/setting values unchanged.
-3. **Sequential invocation requirement**: Because `skills-manager-cli` acquires `.skills-manager.lock` on every invocation, `agent-env` MUST invoke `agents list`, `skills list`, and `presets list` **sequentially** (never in parallel) to prevent lock contention.
+1. `agent-env` performs **zero direct writes** to `$HOME/.skills-manager` or global agent directories, enforces the Section 2.1 pre-flight check, and invokes only `skills list` and `presets list`.
+2. On an initialized home, `skills-manager-cli` `list` commands run Skills Manager's internal `reindex_from_metadata`, which acquires `$HOME/.skills-manager/.skills-manager.lock` (so a `chmod 0555` read-only `$HOME/.skills-manager` is rejected by `skills-manager-cli` itself) and refreshes `updated_at`/`added_at` timestamps in `scenarios`, `scenario_skills`, and `scenario_skill_tools`, while creating zero new files, modifying zero central library skill files, and leaving all logical catalog/preset/setting values unchanged.
+3. **Sequential invocation requirement**: Because `skills-manager-cli` acquires `.skills-manager.lock` on every invocation, `agent-env` MUST invoke `skills list` and `presets list` **sequentially** (never in parallel) to prevent lock contention.
 
 ---
 

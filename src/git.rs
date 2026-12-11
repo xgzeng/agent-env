@@ -148,16 +148,15 @@ pub fn compute_managed_ignore_entries(
 }
 
 fn private_state_ignore_entries() -> impl Iterator<Item = String> {
-    let prefix = crate::mcp::journal::STAGING_PREFIX;
-    [
+    let mut entries = vec![
         format!("/{}", crate::fs_ops::ProjectLock::REL_PATH),
         format!("/{}", crate::project_state::RECOVERY_PATH),
         format!("/{}*", crate::project_state::STAGE_PREFIX),
-        format!("/{prefix}*"),
-        format!("/.agents/{prefix}*"),
-        format!("/.codex/{prefix}*"),
-    ]
-    .into_iter()
+    ];
+    entries.extend(crate::agent::mcp_staging_ignore_patterns(
+        crate::mcp::journal::STAGING_PREFIX,
+    ));
+    entries.into_iter()
 }
 
 /// Adds MCP private ignore rules while preserving rules belonging to the skill scope.

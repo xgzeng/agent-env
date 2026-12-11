@@ -95,7 +95,7 @@ pub enum ConfirmableBlocker {
     /// An MCP action would discard a manual edit or additional settings.
     McpEdit {
         server: String,
-        path: PathBuf,
+        agent: &'static str,
         action: crate::mcp::plan::ActionKind,
         transition: crate::mcp::journal::Transition,
         fields: String,
@@ -115,15 +115,15 @@ impl ConfirmableBlocker {
         }
     }
 
-    /// Returns the affected filesystem path associated with this blocker.
+    /// Returns the affected filesystem path associated with a skill blocker, if any.
     #[must_use]
-    pub fn path(&self) -> &Path {
+    pub fn path(&self) -> Option<&Path> {
         match self {
             Self::UnmanagedCanonicalCollision { path, .. }
             | Self::ForeignSymlinkTarget { path, .. }
             | Self::LocalEditLoss { path, .. }
-            | Self::EmbeddedGitRepo { path, .. }
-            | Self::McpEdit { path, .. } => path,
+            | Self::EmbeddedGitRepo { path, .. } => Some(path),
+            Self::McpEdit { .. } => None,
         }
     }
 }
@@ -170,15 +170,15 @@ impl fmt::Display for ConfirmableBlocker {
             ),
             Self::McpEdit {
                 server,
-                path,
+                agent,
                 action,
                 fields,
                 ..
-            } => write!(
-                f,
-                "confirm MCP {action} for '{server}' in {}{fields}",
-                path.display()
-            ),
+            } => {
+                let name = crate::agent::find(agent)
+                    .map_or(*agent, crate::agent::AgentAdapter::display_name);
+                write!(f, "confirm MCP {action} for '{server}' in {name}{fields}")
+            }
         }
     }
 }
@@ -239,7 +239,7 @@ mod tests {
         assert_eq!(foreign.skill(), "rust-review");
         assert_eq!(
             foreign.path(),
-            PathBuf::from(".codex/skills/rust-review").as_path()
+            Some(PathBuf::from(".codex/skills/rust-review").as_path())
         );
     }
 }
