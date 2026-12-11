@@ -156,7 +156,7 @@ def run(release):
     binary = ROOT / "target" / ("release" if release else "debug") / "agent-env"
     nsh = os.environ.get("NSH_BIN") or shutil.which("nsh")
     if not nsh:
-        raise SystemExit("Set NSH_BIN to the installed Native Shell 0.8.1 binary.")
+        raise SystemExit("Set NSH_BIN to the installed Native Shell 0.9.0 binary.")
     with tempfile.TemporaryDirectory() as tmp:
         env, (gui, tui), source, registry = create_fixture(Path(tmp).resolve())
         before = source_hashes(source,registry)

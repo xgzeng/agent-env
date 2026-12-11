@@ -72,7 +72,7 @@ Agent marks come from the light PNG variants in Lobe Icons
 The app asks for confirmation before removing or overwriting local edits. If an action stops partway, the app lists completed and pending operations. Closing the main window quits the app. Native macOS MCP deployment supports Codex and Claude Code.
 
 Use `cargo test --workspace --locked` for Rust checks and `nsh test` from
-this directory for the Native Shell window smoke test (CLI 0.8.1).
+this directory for the Native Shell window smoke test (CLI 0.9.0).
 
 
 Run the disposable GUI/TUI parity walkthrough on macOS with Python 3.11 or newer:
@@ -81,7 +81,7 @@ Run the disposable GUI/TUI parity walkthrough on macOS with Python 3.11 or newer
 python3 apps/desktop/tests/parity.py --release
 ```
 
-Run this command from the repository root with Native Shell 0.8.1 on PATH, or set `NSH_BIN` to its executable. The walkthrough provisions disposable projects and checks that project operations preserve the registry, then creates a new registry through the desktop and reads it with the CLI.
+Run this command from the repository root with Native Shell 0.9.0 on PATH, or set `NSH_BIN` to its executable. The walkthrough provisions disposable projects and checks that project operations preserve the registry, then creates a new registry through the desktop and reads it with the CLI.
 
 The v0.3 Rust tests and Linux GTK smoke test cover server and preset creation,
 draft cancellation, and immediate membership changes. The macOS bundle and
