@@ -9,10 +9,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    supports_keyboard_enhancement,
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -22,12 +26,16 @@ use agent_env::skills_manager::Catalog;
 use app::AppState;
 
 static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
+static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
 
-/// Restores terminal raw mode, mouse capture, and alternate screen on drop or panic.
+/// Restores terminal raw mode, mouse capture, keyboard enhancement, and alternate screen on drop or panic.
 pub fn restore_terminal_state() {
     if TERMINAL_ACTIVE.swap(false, Ordering::SeqCst) {
-        let _ = disable_raw_mode();
         let mut stdout = io::stdout();
+        if KEYBOARD_ENHANCED.swap(false, Ordering::SeqCst) {
+            let _ = execute!(stdout, PopKeyboardEnhancementFlags);
+        }
+        let _ = disable_raw_mode();
         let _ = execute!(stdout, DisableMouseCapture);
         let _ = execute!(stdout, LeaveAlternateScreen);
     }
@@ -48,6 +56,15 @@ impl TerminalGuard {
         if let Err(err) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture) {
             restore_terminal_state();
             return Err(err.into());
+        }
+        if supports_keyboard_enhancement().unwrap_or(false)
+            && execute!(
+                stdout,
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )
+            .is_ok()
+        {
+            KEYBOARD_ENHANCED.store(true, Ordering::SeqCst);
         }
 
         let backend = CrosstermBackend::new(stdout);
@@ -102,7 +119,7 @@ pub(crate) fn run_with_catalog_path(
         }
         redraw = if event::poll(Duration::from_millis(200))? {
             match event::read()? {
-                Event::Key(key) => {
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
                     events::handle_key_event(&mut app, key);
                     true
                 }
@@ -138,13 +155,17 @@ mod tests {
     use agent_env::engine::exec::FaultHook;
     use agent_env::skills_manager::{Catalog, PresetInfo, SkillInfo};
 
-    use super::app::{AfterSave, AppState, ListItem, MainTab, ModalState, StatusFilter, ViewMode};
+    use super::app::{AfterSave, AppState, ListItem, ModalState, StatusFilter, ViewMode};
     use super::events::{handle_key_event, handle_mouse_event};
     use super::ui::{MouseTargets, draw_with_mouse_targets, render_to_test_buffer};
-    use super::{TERMINAL_ACTIVE, restore_terminal_state};
+    use super::{KEYBOARD_ENHANCED, TERMINAL_ACTIVE, restore_terminal_state};
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn ctrl_key(ch: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
     }
 
     fn assert_preset_status_count(app: &AppState, label: &str, count: &str) {
@@ -283,15 +304,15 @@ command = "fixture"
         handle_key_event(&mut app, key(KeyCode::End));
         handle_key_event(&mut app, key(KeyCode::Char('2')));
         assert_eq!(app.search_query, "skill-0012");
-        assert_eq!(app.tab, MainTab::Project);
         handle_key_event(&mut app, key(KeyCode::Backspace));
+        handle_key_event(&mut app, ctrl_key('1'));
+        assert!(app.manifest.agents.is_disabled("codex"));
+        assert_eq!(app.search_query, "skill-001");
         handle_key_event(&mut app, key(KeyCode::Enter));
         assert_eq!(app.search_cursor, None);
         assert_eq!(app.search_query, "skill-001");
-        handle_key_event(&mut app, key(KeyCode::Char('2')));
-        assert_eq!(app.tab, MainTab::Settings);
-        handle_key_event(&mut app, key(KeyCode::Char('1')));
-        assert_eq!(app.tab, MainTab::Project);
+        handle_key_event(&mut app, ctrl_key('1'));
+        assert!(!app.manifest.agents.is_disabled("codex"));
     }
 
     #[test]
@@ -347,7 +368,7 @@ command = "fixture"
     }
 
     #[test]
-    fn mouse_switches_tabs_selects_visible_rows_and_scrolls() {
+    fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
         let project = TempDir::new().unwrap();
         let catalog = build_large_catalog(
             &project.path().join("lib"),
@@ -355,7 +376,7 @@ command = "fixture"
             24,
         );
         let mut app = AppState::new_with_protected(project.path(), catalog, None, vec![]).unwrap();
-        let mut terminal = Terminal::new(TestBackend::new(80, 18)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 22)).unwrap();
         let mut render = |app: &AppState| {
             let mut targets = MouseTargets::default();
             terminal
@@ -372,36 +393,63 @@ command = "fixture"
         let click = |column, row| mouse(MouseEventKind::Down(MouseButton::Left), column, row);
 
         let targets = render(&app);
+        assert!(!targets.gitignore_toggle.is_empty());
+        assert_eq!(targets.agent_toggles.len(), 3);
+        // .gitignore sits at the right edge of the Agents pane on the same row at width 80.
+        assert_eq!(targets.gitignore_toggle.y, targets.agent_toggles[0].1.y);
+        assert!(targets.gitignore_toggle.x > targets.agent_toggles[2].1.right());
+
+        // Modals block background clicks.
         app.modal = ModalState::Help;
+        let (_, first_agent_rect) = targets.agent_toggles[0];
         handle_mouse_event(
             &mut app,
             &targets,
-            click(targets.settings_tab.x, targets.settings_tab.y),
+            click(first_agent_rect.x, first_agent_rect.y),
         );
-        assert_eq!(app.tab, MainTab::Project);
+        handle_mouse_event(
+            &mut app,
+            &targets,
+            click(targets.gitignore_toggle.x, targets.gitignore_toggle.y),
+        );
+        assert!(!app.manifest.agents.is_disabled(&app.state.agents[0].key));
+        assert!(app.manifest.gitignore);
         app.modal = ModalState::None;
+
+        // Clicking Managed .gitignore and agent chips applies toggles immediately.
         handle_mouse_event(
             &mut app,
             &targets,
-            click(targets.settings_tab.x, targets.settings_tab.y),
+            click(targets.gitignore_toggle.x, targets.gitignore_toggle.y),
         );
-        assert_eq!(app.tab, MainTab::Settings);
-        let targets = render(&app);
-        handle_mouse_event(&mut app, &targets, click(2, targets.main.y + 3));
-        assert_eq!(app.settings_cursor, 1);
+        assert!(!app.manifest.gitignore);
         handle_mouse_event(
             &mut app,
             &targets,
-            mouse(MouseEventKind::ScrollDown, 2, targets.main.y + 3),
+            click(first_agent_rect.x, first_agent_rect.y),
         );
-        assert_eq!(app.settings_cursor, 3);
+        assert!(app.manifest.agents.is_disabled(&app.state.agents[0].key));
         assert!(!app.has_pending_changes());
 
+        // Narrow terminal wraps agents onto multiple rows and preserves exact click targets.
+        let mut narrow_term = Terminal::new(TestBackend::new(34, 22)).unwrap();
+        let mut narrow_targets = MouseTargets::default();
+        narrow_term
+            .draw(|frame| narrow_targets = draw_with_mouse_targets(frame, &app))
+            .unwrap();
+        assert_eq!(narrow_targets.agent_toggles.len(), 3);
+        let (_, third_agent_rect) = narrow_targets.agent_toggles[2];
+        assert!(
+            third_agent_rect.y > narrow_targets.agent_toggles[0].1.y,
+            "3rd agent chip should wrap to next line at width 34"
+        );
         handle_mouse_event(
             &mut app,
-            &targets,
-            click(targets.project_tab.x, targets.project_tab.y),
+            &narrow_targets,
+            click(third_agent_rect.x, third_agent_rect.y),
         );
+        assert!(app.manifest.agents.is_disabled(&app.state.agents[2].key));
+
         handle_key_event(&mut app, key(KeyCode::Char('G')));
         let targets = render(&app);
         let row_start = targets.main.y + 5;
@@ -646,17 +694,16 @@ command = "{command}"
                 .mcps
                 .is_disabled("skill-000")
         );
-        handle_key_event(&mut app, key(KeyCode::Tab));
-        app.settings_cursor = app
-            .state
-            .agents
-            .iter()
-            .position(|agent| agent.key == "codex")
-            .unwrap()
-            + 1;
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
+        let codex_digit = char::from(
+            b'1' + app
+                .state
+                .agents
+                .iter()
+                .position(|agent| agent.key == "codex")
+                .unwrap() as u8,
+        );
+        handle_key_event(&mut app, ctrl_key(codex_digit));
         assert!(app.manifest.agents.is_disabled("codex"));
-        app.save_pending();
         assert!(
             Manifest::load(&project)
                 .unwrap()
@@ -667,7 +714,7 @@ command = "{command}"
     }
 
     #[test]
-    fn settings_applies_gitignore_management_and_preserves_user_rules() {
+    fn gitignore_shortcut_applies_management_and_preserves_user_rules() {
         let project = TempDir::new().unwrap();
         let root = project.path();
         let gitignore = root.join(".gitignore");
@@ -679,15 +726,15 @@ command = "{command}"
         fs::write(&gitignore, &initial).unwrap();
         let mut app = AppState::new_with_protected(root, Catalog::default(), None, vec![]).unwrap();
 
-        handle_key_event(&mut app, key(KeyCode::Tab));
         handle_key_event(&mut app, key(KeyCode::Char('i')));
         assert!(!app.has_pending_changes());
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
+        assert!(Manifest::load(root).unwrap().gitignore);
+        handle_key_event(&mut app, ctrl_key('g'));
         assert!(!app.has_pending_changes());
         assert!(!Manifest::load(root).unwrap().gitignore);
         assert_eq!(fs::read_to_string(&gitignore).unwrap(), "target/\n");
 
-        handle_key_event(&mut app, key(KeyCode::Char(' ')));
+        handle_key_event(&mut app, ctrl_key('g'));
         assert!(Manifest::load(root).unwrap().gitignore);
         let saved = fs::read_to_string(&gitignore).unwrap();
         assert!(saved.starts_with("target/\n"));
@@ -891,14 +938,7 @@ command = "{command}"
             preset: Some("Core".into())
         }));
 
-        handle_key_event(&mut app, key(KeyCode::Char('/')));
-        handle_key_event(&mut app, key(KeyCode::Tab));
-        assert_eq!(app.tab, MainTab::Settings);
-        assert!(app.search_cursor.is_none());
-        assert_eq!(app.search_query, "003");
-        handle_key_event(&mut app, key(KeyCode::Tab));
-
-        // Clear search, cycle filters, and switch tabs.
+        // Clear search and cycle status filters.
         handle_key_event(&mut app, key(KeyCode::Esc));
         assert!(app.search_query.is_empty());
         handle_key_event(&mut app, key(KeyCode::Char('t')));
@@ -910,46 +950,28 @@ command = "{command}"
         handle_key_event(&mut app, key(KeyCode::Enter));
         assert_eq!(app.status_filter, StatusFilter::All);
 
-        let catalog_selection = app.selected_idx;
-        handle_key_event(&mut app, key(KeyCode::Tab));
-        assert_eq!(app.tab, MainTab::Settings);
-        let settings_buf = render_to_test_buffer(&app, 90, 24);
-        let settings_text: String = settings_buf.content().iter().map(|c| c.symbol()).collect();
-        assert!(settings_text.contains("Project settings"));
-        assert!(settings_text.contains("Managed .gitignore"));
-        assert!(settings_text.contains("No Git repository."));
-        assert!(!settings_text.contains("Details"));
-        assert!(settings_text.contains("Codex"));
-        assert!(!settings_text.contains(" Search skills and MCP"));
-        assert!(!settings_text.contains(" Filter "));
-        handle_key_event(&mut app, key(KeyCode::Down));
-        assert_eq!(app.settings_cursor, 1);
-        handle_key_event(&mut app, key(KeyCode::Char('t')));
-        assert_eq!(app.status_filter, StatusFilter::All);
-        handle_key_event(&mut app, key(KeyCode::Enter));
-        assert_eq!(app.view_mode, ViewMode::Preview);
-        handle_key_event(&mut app, key(KeyCode::Esc));
-        assert_eq!(app.tab, MainTab::Settings);
-        assert_eq!(app.view_mode, ViewMode::List);
-        handle_key_event(&mut app, key(KeyCode::Enter));
-        handle_key_event(&mut app, key(KeyCode::BackTab));
-        assert_eq!(app.tab, MainTab::Project);
-        assert_eq!(app.selected_idx, catalog_selection);
-
-        // Single-pane layout: List by default, Enter switches to Preview, Esc returns to List.
+        // Single-view layout: List by default, Enter switches to Preview, Esc returns to List.
         assert_eq!(app.view_mode, ViewMode::List);
         let list_buf = render_to_test_buffer(&app, 120, 30);
         let list_text: String = list_buf.content().iter().map(|c| c.symbol()).collect();
         assert!(list_text.contains("Presets, Skills & MCP"));
         assert!(list_text.contains("Status: All"));
         assert!(!list_text.contains("[f: "));
-        assert!(!list_text.contains("Managed .gitignore"));
-        let tab_bar: String = (0..list_buf.area.width)
-            .map(|x| list_buf[(x, 0)].symbol())
+        assert!(!list_text.contains("2 Settings"));
+        let agents_row: String = (0..list_buf.area.width)
+            .map(|x| list_buf[(x, list_buf.area.height - 4)].symbol())
             .collect();
-        assert!(tab_bar.contains("1 Project"));
-        assert!(tab_bar.contains("2 Settings"));
-        assert!(!tab_bar.contains("Tab: switch"));
+        assert!(list_text.contains("Agents (Ctrl+)"));
+        assert!(agents_row.contains("● 1 Codex"));
+        assert!(agents_row.contains("● 2 Claude Code"));
+        assert!(agents_row.contains("● 3 Antigravity"));
+        assert!(agents_row.contains("● g No Git repo"));
+        assert!(!agents_row.contains(".gitignore"));
+        assert!(
+            agents_row.find("● g No Git repo").unwrap()
+                > agents_row.find("● 3 Antigravity").unwrap()
+        );
+        assert!(!agents_row.contains("Ctrl+"));
         assert!(!list_text.contains(" enabled · "));
         assert!(list_text.contains("Name"));
         assert!(list_text.contains("On"));
@@ -1048,9 +1070,8 @@ command = "{command}"
                 .collect::<Vec<_>>(),
             ["skill-000"]
         );
-        handle_key_event(&mut app, key(KeyCode::Tab));
-        handle_key_event(&mut app, key(KeyCode::Down));
-        handle_key_event(&mut app, key(KeyCode::Char(' '))); // disable codex
+        handle_key_event(&mut app, ctrl_key('1')); // disable codex
+        handle_key_event(&mut app, ctrl_key('9')); // out-of-range agent index is a no-op
         assert_eq!(
             Manifest::load(&proj)
                 .unwrap()
@@ -1063,6 +1084,14 @@ command = "{command}"
         assert!(!proj.join(".codex/skills/skill-001").is_symlink());
         assert!(!proj.join(".agents/skills/skill-000").exists());
         assert!(!app.has_pending_changes());
+
+        // Re-enable codex via Ctrl+1 even while in Preview mode.
+        handle_key_event(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.view_mode, ViewMode::Preview);
+        handle_key_event(&mut app, ctrl_key('1'));
+        assert!(Manifest::load(&proj).unwrap().agents.is_empty());
+        assert!(proj.join(".codex/skills/skill-001").is_symlink());
+
         handle_key_event(&mut app, key(KeyCode::Char('q')));
         assert!(app.should_quit);
     }
@@ -1092,8 +1121,10 @@ command = "{command}"
     #[test]
     fn terminal_restore_resets_active_flag_and_cold_start_under_150ms() {
         TERMINAL_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+        KEYBOARD_ENHANCED.store(false, std::sync::atomic::Ordering::SeqCst);
         restore_terminal_state();
         assert!(!TERMINAL_ACTIVE.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!KEYBOARD_ENHANCED.load(std::sync::atomic::Ordering::SeqCst));
 
         // Representative built-in agents / 120 skills catalog cold start to first rendered frame
         let tmp = TempDir::new().unwrap();
@@ -1238,15 +1269,27 @@ command = "{command}"
 
         let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
 
+        let row_text = |buf: &ratatui::buffer::Buffer, y: u16| -> String {
+            (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+        };
         let status_row = |app: &AppState| -> String {
             let buf = render_to_test_buffer(app, 200, 30);
-            let border_y = buf.area.height - 3;
-            assert_eq!(buf[(0, border_y)].symbol(), "└");
-            let y = border_y - 1;
+            let agents_bottom = buf.area.height - 3;
+            let agents_top = agents_bottom - 2;
+            assert_eq!(buf[(0, agents_bottom)].symbol(), "└");
+            assert!(
+                row_text(&buf, agents_top).contains("Agents"),
+                "expected Agents pane directly above footer"
+            );
+            let status_bottom = agents_top - 1;
+            assert_eq!(buf[(0, status_bottom)].symbol(), "└");
+            let y = status_bottom - 1;
             assert_eq!(buf[(0, y)].symbol(), "│");
-            (0..buf.area.width)
-                .map(|x| buf[(x, y)].symbol())
-                .collect::<String>()
+            assert!(
+                row_text(&buf, status_bottom - 2).contains("Status"),
+                "expected Status pane directly above Agents pane"
+            );
+            row_text(&buf, y)
         };
 
         // 1. Preset selected (disabled initially)
@@ -1347,26 +1390,45 @@ command = "{command}"
         assert!(row.contains("9/10 skills active"), "got: {row}");
         assert!(row.contains("1 overridden off"), "got: {row}");
 
-        // 8. Settings shows an active agent and explains its status after disabling it.
-        handle_key_event(&mut app, key(KeyCode::Tab));
-        assert_eq!(app.tab, MainTab::Settings);
-        app.settings_cursor = 1; // codex
-        let row = status_row(&app);
-        assert!(row.contains("Codex (codex)"), "got: {row}");
-        assert!(row.contains("Active"), "got: {row}");
-
+        // 8. Dedicated Agents pane sits below Status and reflects Ctrl+n toggle state;
+        //    long Status lines wrap on narrow terminals and clip with '…' on short ones.
+        app.selected_idx = 2; // skill-001 (NeedRepair with missing link -> wraps on 48 cols)
         let narrow = render_to_test_buffer(&app, 48, 24);
-        let bottom = narrow.area.height - 3;
-        let status_top = (0..bottom)
+        let agents_bottom = narrow.area.height - 3;
+        let agents_top = (0..agents_bottom)
+            .rev()
+            .find(|&y| narrow[(0, y)].symbol() == "┌")
+            .expect("agents frame should have a top border");
+        assert!(
+            row_text(&narrow, agents_top).contains("Agents (Ctrl+)"),
+            "got: {}",
+            row_text(&narrow, agents_top)
+        );
+        assert_eq!(narrow[(0, agents_bottom)].symbol(), "└");
+        let agents_content = row_text(&narrow, agents_top + 1);
+        assert!(
+            agents_content.contains("● 1 Codex"),
+            "got: {agents_content}"
+        );
+        assert!(
+            agents_content.contains("● 2 Claude Code"),
+            "got: {agents_content}"
+        );
+        let gitignore_row = row_text(&narrow, agents_bottom - 1);
+        assert!(
+            gitignore_row.contains("● g No Git repo"),
+            "got: {gitignore_row}"
+        );
+
+        let status_bottom = agents_top - 1;
+        let status_top = (0..status_bottom)
             .rev()
             .find(|&y| narrow[(0, y)].symbol() == "┌")
             .expect("status frame should have a top border");
-        let title: String = (0..narrow.area.width)
-            .map(|x| narrow[(x, status_top)].symbol())
-            .collect();
+        let title = row_text(&narrow, status_top);
         assert!(title.contains("Status"), "got: {title}");
-        assert!(bottom - status_top > 2, "long status should wrap");
-        let status: String = (status_top + 1..bottom)
+        assert!(status_bottom - status_top > 2, "long status should wrap");
+        let status: String = (status_top + 1..status_bottom)
             .map(|y| {
                 assert_eq!(narrow[(0, y)].symbol(), "│");
                 assert_eq!(narrow[(narrow.area.width - 1, y)].symbol(), "│");
@@ -1377,26 +1439,43 @@ command = "{command}"
             })
             .collect::<Vec<_>>()
             .join(" ");
-        assert!(status.contains("Codex (codex)"), "got: {status}");
-        assert!(status.ends_with("always deployed"), "got: {status}");
-        assert_eq!(narrow[(0, bottom)].symbol(), "└");
-        assert_eq!(narrow[(0, bottom + 1)].symbol(), "↑");
+        assert!(status.contains("skill-001"), "got: {status}");
+        assert!(status.contains("via preset Core"), "got: {status}");
+        assert_eq!(narrow[(0, status_bottom)].symbol(), "└");
 
         let short = render_to_test_buffer(&app, 48, 14);
-        let bottom = short.area.height - 3;
-        let border: String = (0..short.area.width)
-            .map(|x| short[(x, bottom)].symbol())
-            .collect();
+        let short_agents_bottom = short.area.height - 3;
+        let short_agents_top = short_agents_bottom - 2;
+        assert!(row_text(&short, short_agents_top).contains("Agents"));
+        let short_status_bottom = short_agents_top - 1;
+        let border = row_text(&short, short_status_bottom);
         assert!(border.contains('…'), "got: {border}");
-        assert_eq!(short[(0, bottom - 2)].symbol(), "┌");
-        assert_eq!(short[(0, bottom + 1)].symbol(), "↑");
+        assert_eq!(short[(0, short_status_bottom - 2)].symbol(), "┌");
 
-        app.apply_change(MutationIntent::DisableAgents(vec!["codex".into()]));
-        let row = status_row(&app);
-        assert!(row.contains("Disabled"), "got: {row}");
+        // Disabling Codex via Ctrl+1 updates its indicator from ● to ○ in the Agents pane.
+        handle_key_event(&mut app, ctrl_key('1'));
+        let toggled = render_to_test_buffer(&app, 120, 24);
+        let toggled_agents = row_text(&toggled, toggled.area.height - 4);
+        assert!(
+            toggled_agents.contains("○ 1 Codex"),
+            "got: {toggled_agents}"
+        );
+        assert!(
+            toggled_agents.contains("● 2 Claude Code"),
+            "got: {toggled_agents}"
+        );
+
+        // Empty agent list shows canonical-only note.
+        let empty_app =
+            AppState::new_with_protected(&proj, Catalog::default(), None, vec![]).unwrap();
+        let empty_buf = render_to_test_buffer(&empty_app, 100, 24);
+        let empty_agents = row_text(&empty_buf, empty_buf.area.height - 4);
+        assert!(
+            empty_agents.contains("Canonical only (.agents/skills/)"),
+            "got: {empty_agents}"
+        );
 
         // 9. Empty search results -> No selection message
-        handle_key_event(&mut app, key(KeyCode::Tab));
         handle_key_event(&mut app, key(KeyCode::Char('/')));
         for c in "zzz-no-match".chars() {
             handle_key_event(&mut app, key(KeyCode::Char(c)));
@@ -1506,7 +1585,8 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
 
         let buf = render_to_test_buffer(&app, 140, 28);
         let text: String = buf.content().iter().map(|c| c.symbol()).collect();
-        assert!(text.contains("1 Project"));
+        assert!(text.contains("● g No Git repo"));
+        assert!(text.contains("Agents (Ctrl+)"));
         assert!(text.contains("Curated search servers"));
         assert!(text.contains("Query online docs"));
         assert!(text.contains("  |- S skill-000"));

@@ -42,7 +42,7 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
 - **Single-copy skill deployment**: copies enabled skills from Skills Manager into `.agents/skills/<skill>` and creates relative symlinks in active non-canonical agent directories.
 - **Project-native MCP deployment**: renders enabled MCP servers into supported project config files (Codex `.codex/config.toml`, Claude Code `.mcp.json`, Google Antigravity CLI `.agents/mcp_config.json` on Linux), tracking verified ownership in `.agent-env.lock` and preserving unrelated native config, comments, approval flags, and unmanaged entries.
 - **Shared project-level agent targeting (`[agents]`)**: controls both non-canonical skill symlinking and MCP target eligibility per repository for agents enabled in Skills Manager.
-- **Unified interactive TUI (`ratatui`)**: a Settings tab for project agent and managed `.gitignore` controls, a searchable and filterable table combining skill presets, skills, MCP presets, and MCP servers, contextual preview pane, explicit MCP & destructive-action review before saving, drift badges, and Git-awareness indicators.
+- **Unified interactive TUI (`ratatui`)**: a single-view project interface with a searchable and filterable table combining skill presets, skills, MCP presets, and MCP servers, contextual preview view, dynamic `Status` pane, a dedicated `Agents (Ctrl+)` pane below `Status` with numbered agent toggles (`Ctrl+1`–`Ctrl+9`) and right-aligned `.gitignore` toggle (`Ctrl+g`) + Git-awareness indicator, explicit MCP & destructive-action review before saving, and drift badges.
 - **Managed `.gitignore` support**: maintains a marker-fenced `.gitignore` block covering managed skill copies, managed symlinks, the project lock, and temporary state and MCP staging files while leaving `.agent-env.toml`, unmanaged local skills, and shared native MCP config files outside the ignore block.
 - **Scoped & combined CLI workflows**: supports combined reconciliation (`agent-env sync`), skills-only reconciliation (`agent-env sync --skill`), and MCP-only reconciliation (`agent-env sync --mcp`), each with `--dry-run` preview and crash-safe recovery.
 
@@ -201,10 +201,10 @@ codex = false
 *(See [02_DESIGN.md §4–§5 & §9](02_DESIGN.md) for the transaction, locking, native adapter, and crash-recovery specifications.)*
 
 ### 6.3 Git-Awareness Badge & Managed `.gitignore`
-- **Git-awareness indicator**: In Git repositories, the TUI Settings tab and `agent-env status` report whether managed skill paths are **`Ignored`**, **`Tracked`**, or **`Untracked / Mixed ⚠`**.
+- **Git-awareness indicator**: In Git repositories, the TUI `Agents (Ctrl+)` pane and `agent-env status` report whether managed skill paths are **`Ignored`**, **`Tracked`**, or **`Untracked / Mixed ⚠`**.
 - **Managed fenced `.gitignore` block**:
   - Enabled by default (`gitignore = true`) and kept synced automatically across skill, MCP, preset, and agent mutations (or whenever a managed block already exists in `.gitignore`).
-  - In TUI Settings, `Space` applies the change to the managed block immediately. The CLI provides `agent-env gitignore` and `agent-env gitignore --remove`.
+  - In the TUI, `Ctrl+g` or clicking the right-aligned Git status toggle (`g`) in the `Agents (Ctrl+)` pane applies the change to the managed block immediately. The CLI provides `agent-env gitignore` and `agent-env gitignore --remove`.
   - Updates only lines inside `# >>> agent-env managed (do not edit) >>>` ... `# <<< agent-env managed <<<`, covering per-skill managed copies, managed symlinks, preserved deployments, `.agent-env.lock`, its recovery files, and temporary MCP staging files.
   - Scoped mutations preserve the other domain's ignore entries. Never uses a blanket `.agents/skills/` ignore, never ignores `.agent-env.toml` or shared native MCP config files (`.mcp.json`, `.codex/config.toml`, `.agents/mcp_config.json`), and never runs `git rm --cached` automatically.
 
@@ -215,10 +215,8 @@ codex = false
 Running `agent-env` (or `agent-env`) with no subcommand opens the unified interactive TUI.
 
 ### 7.1 Layout & Unified Workflow
-1. **Tab bar**: Press `1` for **Project** or `2` for **Settings**. `Tab` and `Shift+Tab` switch between the two.
-2. **Main Single-Pane View**:
-   - **Settings tab**: Lists the managed `.gitignore` setting and eligible project agents. The Status panel shows Git tracking information or details about the selected agent. Agent previews show target directories. Canonical skills remain in `.agents/skills/`.
-   - **Project tab (default)**:
+1. **Main Single-Pane View**:
+   - **List View (default)**:
      - Filter text box supporting fuzzy search by skill and preset name, description, tags, and membership, or by MCP name, ID, description, and preset membership.
      - Displays **Presets** (merging same-name Skill and MCP presets into a single expandable group), nested member skills (`  |- S <skill>`) and MCP servers (`  |- M <name>`), and a virtual non-selectable **`Other`** group for uncovered skills (`  |- S <skill>`) and standalone MCP servers (`  |- M <name>`) in one navigable table (`Name`, `On`, `Status`, `Description`). Single-character `S` and `M` markers distinguish skills from MCP servers, and MCP items show their display names without internal registry UIDs.
      - Status dropdown: `All` | `Project Enabled` | `Drifted / NeedRepair` | `Global` | `Available`. Project Enabled follows the current project selection. Drifted / NeedRepair follows the saved deployment and includes unresolved references. Available shows defined, unselected entries without a disable override. Global shows globally deployed skills. A preset can appear as context for a matching child.
@@ -226,27 +224,30 @@ Running `agent-env` (or `agent-env`) with no subcommand opens the unified intera
      - **`Status` column**: In-sync skills and MCP servers have a blank cell; actionable states (`Pending`, `NeedRepair`, `Conflict`, `Unsupported`, `Missing`, `Registry unavailable`, `Override`, `No target`) are color-coded consistently across skills and MCP servers. Presets show enabled members over total members (`X/Y`). Unavailable preset definitions show `Missing` in red.
      - **`Description` column**: Shows the catalog or registry description, falling back to a concise transport summary (`stdio: <command>` or `http: <url>`) for MCP servers without a description.
      - Preset groups start expanded. Folding a preset hides its member rows and keeps the preset and its member counts visible.
-   - **Preview View (`Enter` to open, `Esc` to return to the active tab)**:
+   - **Preview View (`Enter` to open, `Esc` to return to the list)**:
      - **Skill selected (`S <name>`)**: parsed `SKILL.md` frontmatter & body, provenance, source, central & project paths, per-agent symlink state, global deployments, and tags/presets.
      - **Preset selected**: description(s), project enabled state, and member skills (`S`) and/or member servers (`M`) with effective status (showing both domains when a skill preset and MCP preset share a name).
      - **MCP server selected (`M <name>`)**: server name (without internal UID), status, description, transport details (command/endpoint and credential env variable mappings), containing presets, and per-target deployment status or planned action (`Create`, `Adopt`, `Update`, `Remove`, `In sync`, conflicts, etc.) with native config paths.
-     - **Agent selected in Settings**: agent display name & key, target directory or MCP-only targeting note, project state, and shared-directory peers.
-3. **Overlays, Status Panel & Footer**:
+2. **Status Pane, Dedicated Agents Pane, Overlays & Footer**:
+   - **Status Pane**: Dynamic bordered panel below the main view explaining the selected skill, preset, or MCP item.
+   - **Agents Pane**: Dedicated bordered panel titled `Agents (Ctrl+)` directly below `Status`, listing eligible project agents on the left with their enabled/disabled indicator (`●`/`○`) and index (`1`, `2`, …), and the clickable managed `.gitignore` toggle (`●`/`○` + `g`, toggled via `Ctrl+g`) showing the live Git tracking status (`Git: Ignored`, `Git: Tracked`, `Git: Untracked/Mixed ⚠`, `Git: no managed skills`, or `No Git repo`) aligned to the right edge. When no eligible agents are installed, the left side displays `Canonical only (.agents/skills/)`. Pressing `Ctrl+1`–`Ctrl+9` or clicking an agent toggles it immediately.
    - **Confirmation Dialog**: shown when applying an action requires confirmation for destructive changes. The dialog explains which local changes would be lost.
    - **Hard Blocker & Interrupted Apply Modals**: clear, non-bypassable error reporting for Class A blockers, and partial-completion summaries (showing manifest status, completed actions, and pending actions) if an I/O failure interrupts apply.
-   - **Help Overlay (`?`)**, dynamic **Status Panel** above the footer explaining the selected skill, preset, MCP item, agent, or project setting, and **Bottom Status Bar** with key hints and toast messages.
+   - **Help Overlay (`?`)** and **Bottom Footer** with key hints and toast messages.
 
 The TUI applies each toggle immediately. Repair reconciles the selected skill or MCP server, or the members of the selected preset. For skills, Repair restores links and can update the deployed copy from the Library. The engine preflights the action and checks live inputs under the project lock. Cancelling a confirmation leaves that action unapplied.
 
 ### 7.2 Keybindings
-- **Mouse**: Click a tab to switch, a row to select it, or a preset arrow to fold or unfold it. Scroll the wheel to move through lists or scroll previews and review dialogs.
+- **Mouse**: Click a row to select it, a preset arrow to fold or unfold it, or an agent or the Git status toggle in the **Agents** pane to toggle it. Scroll the wheel to move through the list or scroll previews and review dialogs.
 - **Navigation**: `j`/`k` or `↑`/`↓` move the selection or scroll in previews and modals. `g`/`G` jump to the first or last row. `J`/`K` or `PgUp`/`PgDn` scroll previews by page.
 - **Preset groups**: `←` folds the selected preset and `→` unfolds it.
-- **Tabs and previews**: `1` and `2` open a tab when the Filter box is unfocused. `Tab` and `Shift+Tab` switch tabs. `Enter` opens a preview, and `Esc` returns from a preview, clears a search filter, or returns from Settings to Project.
+- **Previews**: `Enter` opens a preview, and `Esc` returns from a preview or clears a search filter.
 - **Search & Filter**: Press `/` or click **Filter** to type. Results update as you type, `Enter` keeps the query, and `Esc` clears it. Press `t` or click **Status** to open the dropdown. Select with `↑`/`↓` and `Enter` or click an option. Press `Esc` to cancel.
-- **Item actions**:
-  - `Space` applies the toggle for the selected setting, agent, skill, MCP server, or preset immediately (toggling both selections when a skill preset and MCP preset share a name).
-  - `r` repairs the selected Project item.
+- **Item & Project actions**:
+  - `Space` applies the toggle for the selected skill, MCP server, or preset immediately (toggling both selections when a skill preset and MCP preset share a name).
+  - `r` repairs the selected item.
+  - `Ctrl+1`–`Ctrl+9` toggles the corresponding agent in the **Agents** pane immediately (enables Kitty/CSI-u keyboard disambiguation when supported by the terminal).
+  - `Ctrl+g` toggles **Managed `.gitignore`** immediately.
 - **Session controls**:
   - `R` refreshes the catalog, registry, and filesystem view.
   - `?`: toggle help · `q` / `Ctrl+C`: quit

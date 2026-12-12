@@ -8,19 +8,13 @@ use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
 use agent_env::blocker::{ConfirmableBlocker, HardBlocker};
 use agent_env::config::Manifest;
+use agent_env::engine::ProjectState;
 use agent_env::engine::exec::{CommitOutcome, FaultHook, commit_mutation_with_hook};
 use agent_env::engine::plan::{DraftSnapshot, MutationIntent, PlannedMutation};
-use agent_env::engine::{AgentState, ProjectState};
 use agent_env::hash::{SkillDoc, parse_skill_md};
 pub use agent_env::library::StatusFilter;
 use agent_env::library::{self, Kind, Rows, Snapshot};
 use agent_env::skills_manager::{Catalog, load_catalog};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MainTab {
-    Project,
-    Settings,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
@@ -121,9 +115,7 @@ pub struct AppState {
     pub catalog: Catalog,
     pub manifest: Manifest,
     pub state: ProjectState,
-    pub tab: MainTab,
     pub view_mode: ViewMode,
-    pub settings_cursor: usize,
     pub(super) search_cursor: Option<usize>,
     pub search_query: String,
     pub status_filter: StatusFilter,
@@ -216,9 +208,7 @@ impl AppState {
             manifest,
             saved_state: state.clone(),
             state,
-            tab: MainTab::Project,
             view_mode: ViewMode::List,
-            settings_cursor: 0,
             search_cursor: None,
             search_query: String::new(),
             status_filter: StatusFilter::All,
@@ -312,7 +302,6 @@ impl AppState {
         self.manifest = plan.target_manifest;
         self.state = plan.target_state;
         self.mcp_plan = plan.mcp;
-        self.settings_cursor = self.settings_cursor.min(self.state.agents.len());
         self.cached_skill_doc = None;
         self.rebuild_library();
     }
@@ -816,10 +805,6 @@ impl AppState {
         !self.pending.is_empty()
     }
 
-    pub(super) fn gitignore_selected(&self) -> bool {
-        self.settings_cursor == 0
-    }
-
     pub(super) fn open_status_filter(&mut self) {
         self.search_cursor = None;
         self.modal = ModalState::StatusFilter {
@@ -837,8 +822,23 @@ impl AppState {
         self.rebuild_filtered_items();
     }
 
-    pub(super) fn selected_agent(&self) -> Option<&AgentState> {
-        self.state.agents.get(self.settings_cursor.checked_sub(1)?)
+    pub(super) fn toggle_agent_at(&mut self, index: usize) {
+        let Some(agent) = self.state.agents.get(index) else {
+            return;
+        };
+        let key = agent.key.clone();
+        let intent = if agent.project_disabled {
+            MutationIntent::EnableAgents(vec![key])
+        } else {
+            MutationIntent::DisableAgents(vec![key])
+        };
+        self.apply_change(intent);
+    }
+
+    pub(super) fn toggle_gitignore(&mut self) {
+        self.apply_change(MutationIntent::SetGitignore {
+            enabled: !self.manifest.gitignore,
+        });
     }
 
     pub(super) fn pending_skill_change(&self, name: &str) -> Option<PendingSkillChange> {
@@ -996,9 +996,6 @@ impl AppState {
     }
 
     pub(super) fn sync_selected(&mut self) {
-        if self.tab != MainTab::Project {
-            return;
-        }
         if let Some(ListItem::Preset {
             name,
             mcp_id: Some(mcp_id),

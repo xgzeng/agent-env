@@ -71,17 +71,13 @@ We evaluated four integration strategies against upstream `xingkongliang/skills-
 
 ---
 
-### 1.5 TUI Status and Item Actions
+### 1.5 TUI Status, Agents Pane, and Item Actions
 
-The Project tab handles skill and MCP selections, merging same-name skill and MCP presets and distinguishing member skills and MCP servers with `S` and `M` markers without exposing internal registry UIDs. The Settings tab provides
-project agent toggles, previews, and managed `.gitignore` controls. A single-row
-tab bar switches views. Space applies the selected toggle in either tab.
-The renderer records tab and row positions from the current frame so mouse
-clicks use the visible layout and table scroll offset.
+The TUI uses a single-view project layout without tabs. The main pane handles skill and MCP selections (and item previews via `Enter`), merging same-name skill and MCP presets and distinguishing member skills and MCP servers with `S` and `M` markers without exposing internal registry UIDs. `Space` applies the selected item toggle immediately. The renderer records row, agent chip, and `.gitignore` toggle positions from the current frame so mouse clicks use the visible layout and table scroll offset.
 
-The `Status` panel sits between the main pane and the two-row footer in both list and preview views. The renderer measures the styled paragraph at the width inside the border and allocates rows for the wrapped text. When space is limited, it preserves the main pane's eight-row minimum where possible and marks clipped status text with an ellipsis in the bottom border.
+The `Status` pane sits below the main pane in both list and preview views, followed directly by a dedicated `Agents (Ctrl+)` pane above the two-row footer. Each eligible project agent renders on the left side of the `Agents (Ctrl+)` pane with its enabled/disabled indicator (`●`/`○`) and index (`1`–`9`) to toggle it immediately via `Ctrl+1`–`Ctrl+9`, while the clickable managed `.gitignore` toggle (`●`/`○` + `g`, toggled via `Ctrl+g`) displaying the live Git tracking status aligns to the right edge of the same pane; `TerminalGuard` enables Kitty/CSI-u keyboard disambiguation (`DISAMBIGUATE_ESCAPE_CODES`) when supported by the terminal and restores it on exit or panic. The renderer measures the wrapped `Status` paragraph and wrapped `Agents` rows at the width inside their borders, preserves the main pane's eight-row minimum where possible, and marks clipped content with an ellipsis in the bottom border.
 
-The Project Repair shortcut (`r`) acts on the selected item. It repairs the links and updates the deployed copy of a selected skill, or reconciles the native configuration of a selected MCP server. For a preset (including a merged skill+MCP preset) it acts on its members. Drift labels and filters use observations captured on open, refresh, or after an action. The shared executor runs preflight, requests confirmation for destructive changes when needed, and rechecks the plan under the project lock.
+The Repair shortcut (`r`) acts on the selected item. It repairs the links and updates the deployed copy of a selected skill, or reconciles the native configuration of a selected MCP server. For a preset (including a merged skill+MCP preset) it acts on its members. Drift labels and filters use observations captured on open, refresh, or after an action. The shared executor runs preflight, requests confirmation for destructive changes when needed, and rechecks the plan under the project lock.
 
 
 ## 2. Skills Manager Integration Specification
@@ -402,7 +398,7 @@ When `<project-root>` is inside a Git worktree:
    - **`No Managed Skills`**: `effective_enabled` and `ledger.deployed` are both empty.
    - **`Ignored`**: Every existing managed skill path is ignored by Git and none are tracked in the index.
    - **`Tracked`**: Every existing managed skill path is tracked in the Git index.
-   - **`Untracked / Mixed`**: At least one managed skill path is untracked & unignored (or a mix of tracked and ignored/untracked paths exists) — shown in TUI Settings and `agent-env status`.
+   - **`Untracked / Mixed`**: At least one managed skill path is untracked & unignored (or a mix of tracked and ignored/untracked paths exists) — shown in the TUI `Agents (Ctrl+)` pane and `agent-env status`.
 
 ### 6.2 Marker-Fenced `.gitignore` Specification
 
