@@ -229,6 +229,16 @@ pub struct ProbeOutcome {
     pub elapsed: Duration,
 }
 
+fn format_server_label(name: Option<&str>, version: Option<&str>) -> String {
+    match (name, version) {
+        (Some(name), Some(version)) if !name.is_empty() && !version.is_empty() => {
+            format!("{name} {version}")
+        }
+        (Some(name), _) if !name.is_empty() => name.to_owned(),
+        _ => "MCP server".to_owned(),
+    }
+}
+
 impl ProbeOutcome {
     /// Creates a successful probe outcome with a formatted summary message.
     #[must_use]
@@ -238,13 +248,7 @@ impl ProbeOutcome {
         tool_count: Option<usize>,
         elapsed: Duration,
     ) -> Self {
-        let label = match (server_name.as_deref(), server_version.as_deref()) {
-            (Some(name), Some(version)) if !name.is_empty() && !version.is_empty() => {
-                format!("{name} {version}")
-            }
-            (Some(name), _) if !name.is_empty() => name.to_owned(),
-            _ => "MCP server".to_owned(),
-        };
+        let label = format_server_label(server_name.as_deref(), server_version.as_deref());
         let tools_part = match tool_count {
             Some(1) => " · 1 tool".to_owned(),
             Some(n) => format!(" · {n} tools"),
@@ -284,25 +288,30 @@ fn probe_client_config() -> ClientConfig {
     config
 }
 
-/// Probes an MCP server synchronously using a dedicated single-threaded Tokio runtime.
-#[must_use]
-pub fn check_server(server: &Server, timeout: Duration) -> ProbeOutcome {
-    let started = Instant::now();
+fn run_on_temp_runtime<T>(
+    on_err: impl FnOnce(String) -> T,
+    work: impl FnOnce(&tokio::runtime::Runtime) -> T,
+) -> T {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
         Ok(rt) => rt,
-        Err(err) => {
-            return ProbeOutcome::failed(
-                format!("Failed to initialize async runtime: {err}"),
-                started.elapsed(),
-            );
-        }
+        Err(err) => return on_err(format!("Failed to initialize async runtime: {err}")),
     };
-    let outcome = runtime.block_on(check_server_async(server, timeout));
+    let result = work(&runtime);
     runtime.shutdown_timeout(Duration::from_millis(200));
-    outcome
+    result
+}
+
+/// Probes an MCP server synchronously using a dedicated single-threaded Tokio runtime.
+#[must_use]
+pub fn check_server(server: &Server, timeout: Duration) -> ProbeOutcome {
+    let started = Instant::now();
+    run_on_temp_runtime(
+        |msg| ProbeOutcome::failed(msg, started.elapsed()),
+        |rt| rt.block_on(check_server_async(server, timeout)),
+    )
 }
 
 /// Probes multiple MCP servers concurrently and returns outcomes in input order.
@@ -314,14 +323,9 @@ pub fn check_servers(
     if servers.is_empty() {
         return Vec::new();
     }
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(err) => {
-            let msg = format!("Failed to initialize async runtime: {err}");
-            return servers
+    run_on_temp_runtime(
+        |msg| {
+            servers
                 .iter()
                 .map(|(id, _)| {
                     (
@@ -329,40 +333,40 @@ pub fn check_servers(
                         ProbeOutcome::failed(msg.clone(), Duration::ZERO),
                     )
                 })
-                .collect();
-        }
-    };
-    let outcomes = runtime.block_on(async {
-        let mut join_set = tokio::task::JoinSet::new();
-        for (idx, (id, server)) in servers.iter().enumerate() {
-            let id = (*id).to_owned();
-            let server = (*server).clone();
-            join_set.spawn(async move {
-                let outcome = check_server_async(&server, timeout).await;
-                (idx, id, outcome)
-            });
-        }
-        let mut results: Vec<Option<(String, ProbeOutcome)>> = vec![None; servers.len()];
-        while let Some(joined) = join_set.join_next().await {
-            if let Ok((idx, id, outcome)) = joined {
-                results[idx] = Some((id, outcome));
-            }
-        }
-        results
-            .into_iter()
-            .enumerate()
-            .map(|(idx, item)| {
-                item.unwrap_or_else(|| {
-                    (
-                        servers[idx].0.to_owned(),
-                        ProbeOutcome::failed("Probe task cancelled.", Duration::ZERO),
-                    )
-                })
+                .collect()
+        },
+        |rt| {
+            rt.block_on(async {
+                let mut join_set = tokio::task::JoinSet::new();
+                for (idx, (id, server)) in servers.iter().enumerate() {
+                    let id = (*id).to_owned();
+                    let server = (*server).clone();
+                    join_set.spawn(async move {
+                        let outcome = check_server_async(&server, timeout).await;
+                        (idx, id, outcome)
+                    });
+                }
+                let mut results: Vec<Option<(String, ProbeOutcome)>> = vec![None; servers.len()];
+                while let Some(joined) = join_set.join_next().await {
+                    if let Ok((idx, id, outcome)) = joined {
+                        results[idx] = Some((id, outcome));
+                    }
+                }
+                results
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, item)| {
+                        item.unwrap_or_else(|| {
+                            (
+                                servers[idx].0.to_owned(),
+                                ProbeOutcome::failed("Probe task cancelled.", Duration::ZERO),
+                            )
+                        })
+                    })
+                    .collect()
             })
-            .collect()
-    });
-    runtime.shutdown_timeout(Duration::from_millis(200));
-    outcomes
+        },
+    )
 }
 
 /// Probes an MCP server asynchronously over stdio or Streamable HTTP using `rmcp`.
@@ -378,21 +382,10 @@ pub async fn check_server_async(server: &Server, timeout: Duration) -> ProbeOutc
 #[must_use]
 pub fn inspect_server(server: &Server, timeout: Duration) -> InspectionReport {
     let started = Instant::now();
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(err) => {
-            return InspectionReport::failed(
-                format!("Failed to initialize async runtime: {err}"),
-                started.elapsed(),
-            );
-        }
-    };
-    let report = runtime.block_on(inspect_server_async(server, timeout));
-    runtime.shutdown_timeout(Duration::from_millis(200));
-    report
+    run_on_temp_runtime(
+        |msg| InspectionReport::failed(msg, started.elapsed()),
+        |rt| rt.block_on(inspect_server_async(server, timeout)),
+    )
 }
 
 /// Inspects an MCP server asynchronously, collecting server info, capabilities,
@@ -488,6 +481,88 @@ fn is_method_not_found(err: &impl std::fmt::Display) -> bool {
     text.contains("-32601") || text.to_ascii_lowercase().contains("method not found")
 }
 
+struct CapabilityFetchOptions {
+    enabled: bool,
+    remaining: Duration,
+    kind: &'static str,
+    report_zero_timeout: bool,
+    ignore_method_not_found: bool,
+}
+
+async fn list_capability<T, U, E, Fut>(
+    opts: CapabilityFetchOptions,
+    fetch: impl FnOnce() -> Fut,
+    convert: impl Fn(T) -> U,
+) -> (Vec<U>, Option<String>)
+where
+    E: std::fmt::Display,
+    Fut: std::future::Future<Output = Result<Vec<T>, E>>,
+{
+    if !opts.enabled {
+        return (Vec::new(), None);
+    }
+    if opts.remaining.is_zero() {
+        let error = opts
+            .report_zero_timeout
+            .then(|| format!("Timed out before listing {}.", opts.kind));
+        return (Vec::new(), error);
+    }
+    match tokio::time::timeout(opts.remaining, fetch()).await {
+        Ok(Ok(list)) => (list.into_iter().map(convert).collect(), None),
+        Ok(Err(err)) if opts.ignore_method_not_found && is_method_not_found(&err) => {
+            (Vec::new(), None)
+        }
+        Ok(Err(err)) => (
+            Vec::new(),
+            Some(format!("Failed to list {}: {err}", opts.kind)),
+        ),
+        Err(_) => (
+            Vec::new(),
+            Some(format!("Timed out listing {}.", opts.kind)),
+        ),
+    }
+}
+
+fn collect_capabilities(caps: Option<&rmcp::model::ServerCapabilities>) -> InspectedCapabilities {
+    let Some(caps) = caps else {
+        return InspectedCapabilities::default();
+    };
+    let mut experimental: Vec<String> = caps
+        .experimental
+        .as_ref()
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default();
+    experimental.sort_unstable();
+    InspectedCapabilities {
+        tools: caps.tools.is_some(),
+        tools_list_changed: caps
+            .tools
+            .as_ref()
+            .and_then(|c| c.list_changed)
+            .unwrap_or(false),
+        resources: caps.resources.is_some(),
+        resources_subscribe: caps
+            .resources
+            .as_ref()
+            .and_then(|c| c.subscribe)
+            .unwrap_or(false),
+        resources_list_changed: caps
+            .resources
+            .as_ref()
+            .and_then(|c| c.list_changed)
+            .unwrap_or(false),
+        prompts: caps.prompts.is_some(),
+        prompts_list_changed: caps
+            .prompts
+            .as_ref()
+            .and_then(|c| c.list_changed)
+            .unwrap_or(false),
+        logging: caps.logging.is_some(),
+        completions: caps.completions.is_some(),
+        experimental,
+    }
+}
+
 async fn finish_inspection(
     service: RunningService<RoleClient, ClientConfig>,
     started: Instant,
@@ -511,205 +586,111 @@ async fn finish_inspection(
             description: info.description.clone(),
             website_url: info.website_url.clone(),
         });
-
-    let capabilities = peer_info
-        .as_ref()
-        .map_or_else(InspectedCapabilities::default, |info| {
-            let caps = &info.capabilities;
-            let mut experimental: Vec<String> = caps
-                .experimental
-                .as_ref()
-                .map(|map| map.keys().cloned().collect())
-                .unwrap_or_default();
-            experimental.sort_unstable();
-            InspectedCapabilities {
-                tools: caps.tools.is_some(),
-                tools_list_changed: caps
-                    .tools
-                    .as_ref()
-                    .and_then(|c| c.list_changed)
-                    .unwrap_or(false),
-                resources: caps.resources.is_some(),
-                resources_subscribe: caps
-                    .resources
-                    .as_ref()
-                    .and_then(|c| c.subscribe)
-                    .unwrap_or(false),
-                resources_list_changed: caps
-                    .resources
-                    .as_ref()
-                    .and_then(|c| c.list_changed)
-                    .unwrap_or(false),
-                prompts: caps.prompts.is_some(),
-                prompts_list_changed: caps
-                    .prompts
-                    .as_ref()
-                    .and_then(|c| c.list_changed)
-                    .unwrap_or(false),
-                logging: caps.logging.is_some(),
-                completions: caps.completions.is_some(),
-                experimental,
-            }
-        });
-
+    let capabilities = collect_capabilities(peer_info.as_ref().map(|info| &info.capabilities));
     let remaining = timeout.saturating_sub(started.elapsed());
-
-    let tools_fut = async {
-        if !capabilities.tools {
-            return (Vec::new(), None);
-        }
-        if remaining.is_zero() {
-            return (
-                Vec::new(),
-                Some("Timed out before listing tools.".to_owned()),
-            );
-        }
-        match tokio::time::timeout(remaining, service.list_all_tools()).await {
-            Ok(Ok(list)) => {
-                let items = list
-                    .into_iter()
-                    .map(|tool| InspectedTool {
-                        name: tool.name.into_owned(),
-                        title: tool.title,
-                        description: tool.description.map(std::borrow::Cow::into_owned),
-                        input_schema: serde_json::Value::Object((*tool.input_schema).clone()),
-                        output_schema: tool
-                            .output_schema
-                            .map(|schema| serde_json::Value::Object((*schema).clone())),
-                        annotations: tool.annotations.map(|ann| InspectedToolAnnotations {
-                            title: ann.title,
-                            read_only_hint: ann.read_only_hint,
-                            destructive_hint: ann.destructive_hint,
-                            idempotent_hint: ann.idempotent_hint,
-                            open_world_hint: ann.open_world_hint,
-                        }),
-                    })
-                    .collect();
-                (items, None)
-            }
-            Ok(Err(err)) => (Vec::new(), Some(format!("Failed to list tools: {err}"))),
-            Err(_) => (Vec::new(), Some("Timed out listing tools.".to_owned())),
-        }
-    };
-
-    let resources_fut = async {
-        if !capabilities.resources {
-            return (Vec::new(), None);
-        }
-        if remaining.is_zero() {
-            return (
-                Vec::new(),
-                Some("Timed out before listing resources.".to_owned()),
-            );
-        }
-        match tokio::time::timeout(remaining, service.list_all_resources()).await {
-            Ok(Ok(list)) => {
-                let items = list
-                    .into_iter()
-                    .map(|res| InspectedResource {
-                        uri: res.uri,
-                        name: res.name,
-                        title: res.title,
-                        description: res.description,
-                        mime_type: res.mime_type,
-                        size: res.size,
-                    })
-                    .collect();
-                (items, None)
-            }
-            Ok(Err(err)) => (Vec::new(), Some(format!("Failed to list resources: {err}"))),
-            Err(_) => (Vec::new(), Some("Timed out listing resources.".to_owned())),
-        }
-    };
-
-    let templates_fut = async {
-        if !capabilities.resources {
-            return (Vec::new(), None);
-        }
-        if remaining.is_zero() {
-            return (Vec::new(), None);
-        }
-        match tokio::time::timeout(remaining, service.list_all_resource_templates()).await {
-            Ok(Ok(list)) => {
-                let items = list
-                    .into_iter()
-                    .map(|tpl| InspectedResourceTemplate {
-                        uri_template: tpl.uri_template,
-                        name: tpl.name,
-                        title: tpl.title,
-                        description: tpl.description,
-                        mime_type: tpl.mime_type,
-                    })
-                    .collect();
-                (items, None)
-            }
-            Ok(Err(err)) if is_method_not_found(&err) => (Vec::new(), None),
-            Ok(Err(err)) => (
-                Vec::new(),
-                Some(format!("Failed to list resource templates: {err}")),
-            ),
-            Err(_) => (
-                Vec::new(),
-                Some("Timed out listing resource templates.".to_owned()),
-            ),
-        }
-    };
-
-    let prompts_fut = async {
-        if !capabilities.prompts {
-            return (Vec::new(), None);
-        }
-        if remaining.is_zero() {
-            return (
-                Vec::new(),
-                Some("Timed out before listing prompts.".to_owned()),
-            );
-        }
-        match tokio::time::timeout(remaining, service.list_all_prompts()).await {
-            Ok(Ok(list)) => {
-                let items = list
-                    .into_iter()
-                    .map(|prompt| InspectedPrompt {
-                        name: prompt.name,
-                        title: prompt.title,
-                        description: prompt.description,
-                        arguments: prompt
-                            .arguments
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|arg| InspectedPromptArgument {
-                                name: arg.name,
-                                title: arg.title,
-                                description: arg.description,
-                                required: arg.required.unwrap_or(false),
-                            })
-                            .collect(),
-                    })
-                    .collect();
-                (items, None)
-            }
-            Ok(Err(err)) => (Vec::new(), Some(format!("Failed to list prompts: {err}"))),
-            Err(_) => (Vec::new(), Some("Timed out listing prompts.".to_owned())),
-        }
-    };
 
     let (
         (tools, tools_error),
         (resources, resources_error),
         (resource_templates, resource_templates_error),
         (prompts, prompts_error),
-    ) = tokio::join!(tools_fut, resources_fut, templates_fut, prompts_fut);
+    ) = tokio::join!(
+        list_capability(
+            CapabilityFetchOptions {
+                enabled: capabilities.tools,
+                remaining,
+                kind: "tools",
+                report_zero_timeout: true,
+                ignore_method_not_found: false,
+            },
+            || service.list_all_tools(),
+            |tool| InspectedTool {
+                name: tool.name.into_owned(),
+                title: tool.title,
+                description: tool.description.map(std::borrow::Cow::into_owned),
+                input_schema: serde_json::Value::Object((*tool.input_schema).clone()),
+                output_schema: tool
+                    .output_schema
+                    .map(|schema| serde_json::Value::Object((*schema).clone())),
+                annotations: tool.annotations.map(|ann| InspectedToolAnnotations {
+                    title: ann.title,
+                    read_only_hint: ann.read_only_hint,
+                    destructive_hint: ann.destructive_hint,
+                    idempotent_hint: ann.idempotent_hint,
+                    open_world_hint: ann.open_world_hint,
+                }),
+            },
+        ),
+        list_capability(
+            CapabilityFetchOptions {
+                enabled: capabilities.resources,
+                remaining,
+                kind: "resources",
+                report_zero_timeout: true,
+                ignore_method_not_found: false,
+            },
+            || service.list_all_resources(),
+            |res| InspectedResource {
+                uri: res.uri,
+                name: res.name,
+                title: res.title,
+                description: res.description,
+                mime_type: res.mime_type,
+                size: res.size,
+            },
+        ),
+        list_capability(
+            CapabilityFetchOptions {
+                enabled: capabilities.resources,
+                remaining,
+                kind: "resource templates",
+                report_zero_timeout: false,
+                ignore_method_not_found: true,
+            },
+            || service.list_all_resource_templates(),
+            |tpl| InspectedResourceTemplate {
+                uri_template: tpl.uri_template,
+                name: tpl.name,
+                title: tpl.title,
+                description: tpl.description,
+                mime_type: tpl.mime_type,
+            },
+        ),
+        list_capability(
+            CapabilityFetchOptions {
+                enabled: capabilities.prompts,
+                remaining,
+                kind: "prompts",
+                report_zero_timeout: true,
+                ignore_method_not_found: false,
+            },
+            || service.list_all_prompts(),
+            |prompt| InspectedPrompt {
+                name: prompt.name,
+                title: prompt.title,
+                description: prompt.description,
+                arguments: prompt
+                    .arguments
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|arg| InspectedPromptArgument {
+                        name: arg.name,
+                        title: arg.title,
+                        description: arg.description,
+                        required: arg.required.unwrap_or(false),
+                    })
+                    .collect(),
+            },
+        ),
+    );
 
     let elapsed = started.elapsed();
     let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, service.cancel()).await;
 
-    let label = match server_info.as_ref() {
-        Some(info) if !info.name.is_empty() && !info.version.is_empty() => {
-            format!("{} {}", info.name, info.version)
-        }
-        Some(info) if !info.name.is_empty() => info.name.clone(),
-        _ => "MCP server".to_owned(),
-    };
+    let label = format_server_label(
+        server_info.as_ref().map(|info| info.name.as_str()),
+        server_info.as_ref().map(|info| info.version.as_str()),
+    );
     let message = format!("Connected · {label} ({} ms)", elapsed.as_millis());
 
     InspectionReport {
@@ -729,6 +710,16 @@ async fn finish_inspection(
         prompts_error,
         elapsed,
     }
+}
+
+fn init_timeout_error(timeout: Duration, started: Instant) -> (String, Duration) {
+    (
+        format!(
+            "Timed out after {}s waiting for MCP initialize response.",
+            timeout.as_secs()
+        ),
+        started.elapsed(),
+    )
 }
 
 async fn connect_stdio(
@@ -778,13 +769,7 @@ async fn connect_stdio(
             };
             Err((msg, started.elapsed()))
         }
-        Err(_) => Err((
-            format!(
-                "Timed out after {}s waiting for MCP initialize response.",
-                timeout.as_secs()
-            ),
-            started.elapsed(),
-        )),
+        Err(_) => Err(init_timeout_error(timeout, started)),
     }
 }
 
@@ -855,13 +840,7 @@ async fn connect_http(
     match tokio::time::timeout(timeout, probe_client_config().serve(transport)).await {
         Ok(Ok(service)) => Ok((service, started)),
         Ok(Err(err)) => Err((format!("HTTP MCP probe failed: {err}"), started.elapsed())),
-        Err(_) => Err((
-            format!(
-                "Timed out after {}s waiting for MCP initialize response.",
-                timeout.as_secs()
-            ),
-            started.elapsed(),
-        )),
+        Err(_) => Err(init_timeout_error(timeout, started)),
     }
 }
 

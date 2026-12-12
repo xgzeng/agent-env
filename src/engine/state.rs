@@ -197,6 +197,18 @@ pub fn evaluate_project(
 
 /// Evaluates project skill state while recognizing `known_mcp_presets` so MCP-only presets
 /// stored in the unified `[presets]` table are not classified as missing skill presets.
+impl EvaluatedSkill {
+    /// Returns whether managed symlinks for this enabled skill are out of sync with disk or ledger.
+    #[must_use]
+    pub fn links_need_sync(&self) -> bool {
+        !self.missing_links.is_empty()
+            || !self.foreign_links.is_empty()
+            || !self.obsolete_links.is_empty()
+            || self.recorded_links != self.desired_links
+    }
+}
+
+/// Evaluates the full current project state purely read-only, recognizing MCP presets from `known_mcp_presets`.
 pub fn evaluate_project_with_known_mcp_presets(
     project_root: &Path,
     catalog: &Catalog,
@@ -204,10 +216,65 @@ pub fn evaluate_project_with_known_mcp_presets(
     ledger: &StateLedger,
     known_mcp_presets: &BTreeSet<String>,
 ) -> Result<ProjectState> {
-    // 1. Preset resolution & membership map
+    let preset_members = build_preset_members(catalog);
+    let (resolved_presets, missing_presets) =
+        classify_manifest_presets(catalog, manifest, known_mcp_presets);
+    let any_missing_preset = !missing_presets.is_empty();
+    let (covering_presets, effective_enabled) =
+        compute_effective_skills(manifest, &resolved_presets, &preset_members);
+    let (agents, active_target_dirs) = evaluate_agents(catalog, manifest);
+
+    let local_skills_dir = project_root.join(".agents").join("skills");
+    let (skill_names, local_unmanaged_candidates) = collect_skill_universe(
+        project_root,
+        &local_skills_dir,
+        catalog,
+        manifest,
+        ledger,
+        &effective_enabled,
+    );
+
+    let ctx = SkillEvalContext {
+        project_root,
+        local_skills_dir: &local_skills_dir,
+        catalog,
+        manifest,
+        ledger,
+        effective_enabled: &effective_enabled,
+        covering_presets: &covering_presets,
+        active_target_dirs: &active_target_dirs,
+        local_unmanaged_candidates: &local_unmanaged_candidates,
+        any_missing_preset,
+    };
+    let mut skills = BTreeMap::new();
+    for name in skill_names {
+        let evaluated = evaluate_skill(&ctx, name)?;
+        skills.insert(evaluated.name.clone(), evaluated);
+    }
+
+    let mut state = ProjectState {
+        project_root: project_root.to_path_buf(),
+        resolved_presets,
+        missing_presets,
+        any_missing_preset,
+        preset_members,
+        effective_enabled,
+        active_target_dirs,
+        agents,
+        skills,
+        git_awareness: GitAwareness::NoManagedSkills,
+    };
+
+    state.git_awareness = inspect_git_awareness(project_root, &state.managed_paths());
+    Ok(state)
+}
+
+fn build_preset_members(catalog: &Catalog) -> BTreeMap<String, BTreeSet<String>> {
     let mut preset_members: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut id_to_name: BTreeMap<&str, &str> = BTreeMap::new();
     for preset in &catalog.presets {
         preset_members.entry(preset.name.clone()).or_default();
+        id_to_name.insert(preset.id.as_str(), preset.name.as_str());
     }
     for skill in &catalog.skills {
         for preset_name in &skill.presets {
@@ -217,30 +284,42 @@ pub fn evaluate_project_with_known_mcp_presets(
                 .insert(skill.name.clone());
         }
         for preset_id in &skill.preset_ids {
-            if let Some(preset) = catalog.presets.iter().find(|p| p.id == *preset_id) {
+            if let Some(&preset_name) = id_to_name.get(preset_id.as_str()) {
                 preset_members
-                    .entry(preset.name.clone())
+                    .entry(preset_name.to_owned())
                     .or_default()
                     .insert(skill.name.clone());
             }
         }
     }
+    preset_members
+}
 
-    let mut resolved_presets = BTreeSet::new();
-    let mut missing_presets = BTreeSet::new();
+fn classify_manifest_presets(
+    catalog: &Catalog,
+    manifest: &Manifest,
+    known_mcp_presets: &BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut resolved = BTreeSet::new();
+    let mut missing = BTreeSet::new();
     for p in manifest.presets.enabled_keys() {
         if catalog.find_preset(p).is_some() {
-            resolved_presets.insert(p.to_owned());
+            resolved.insert(p.to_owned());
         } else if !known_mcp_presets.contains(p) {
-            missing_presets.insert(p.to_owned());
+            missing.insert(p.to_owned());
         }
     }
-    let any_missing_preset = !missing_presets.is_empty();
+    (resolved, missing)
+}
 
-    // 2. Effective enabled skill set & preset coverage per skill
+fn compute_effective_skills(
+    manifest: &Manifest,
+    resolved_presets: &BTreeSet<String>,
+    preset_members: &BTreeMap<String, BTreeSet<String>>,
+) -> (BTreeMap<String, Vec<String>>, BTreeSet<String>) {
     let mut covering_presets: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut effective_enabled = BTreeSet::new();
-    for preset_name in &resolved_presets {
+    for preset_name in resolved_presets {
         if let Some(members) = preset_members.get(preset_name) {
             for member in members {
                 covering_presets
@@ -257,10 +336,11 @@ pub fn evaluate_project_with_known_mcp_presets(
     for disabled in manifest.skills.disabled_keys() {
         effective_enabled.remove(disabled);
     }
+    (covering_presets, effective_enabled)
+}
 
-    // 3. Installed built-in agents & active_target_dirs (including shared-directory tracking)
+fn evaluate_agents(catalog: &Catalog, manifest: &Manifest) -> (Vec<AgentState>, BTreeSet<String>) {
     let disabled_agents: BTreeSet<&str> = manifest.agents.disabled_keys().collect();
-
     let mut eligible_agents: Vec<(&'static dyn agent::AgentAdapter, String)> = Vec::new();
     let mut active_by_dir: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut active_target_dirs = BTreeSet::new();
@@ -282,56 +362,52 @@ pub fn evaluate_project_with_known_mcp_presets(
                 }
                 eligible_agents.push((*adapter, norm_dir));
             }
-            SkillInstallDir::Canonical | SkillInstallDir::None => {
-                if adapter.supports_mcp() {
-                    eligible_agents.push((*adapter, skill_dir.as_display_dir().to_owned()));
-                }
+            SkillInstallDir::Canonical | SkillInstallDir::None if adapter.supports_mcp() => {
+                eligible_agents.push((*adapter, skill_dir.as_display_dir().to_owned()));
             }
+            SkillInstallDir::Canonical | SkillInstallDir::None => {}
         }
     }
 
-    let agents: Vec<AgentState> = eligible_agents
+    let agents = eligible_agents
         .into_iter()
         .map(|(adapter, target_dir)| {
             let key = adapter.key();
-            let project_disabled = disabled_agents.contains(key);
             let peers = active_by_dir
                 .get(&target_dir)
-                .map(|keys| {
-                    keys.iter()
-                        .filter(|k| k.as_str() != key)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
+                .map(|keys| keys.iter().filter(|k| k.as_str() != key).cloned().collect())
                 .unwrap_or_default();
-            let dir_actively_linked = active_target_dirs.contains(&target_dir);
             AgentState {
                 key: key.to_owned(),
                 display_name: adapter.display_name().to_owned(),
                 skill_install_dir: adapter.skill_install_dir(),
                 has_mcp: adapter.supports_mcp(),
+                dir_actively_linked: active_target_dirs.contains(&target_dir),
                 target_dir,
-                project_disabled,
-                dir_actively_linked,
+                project_disabled: disabled_agents.contains(key),
                 shared_active_peers: peers,
             }
         })
         .collect();
+    (agents, active_target_dirs)
+}
 
-    // 4. Skill universe (catalog + manifest + ledger + local .agents/skills excluding exact pending_cleanup paths)
-    let mut skill_names = BTreeSet::new();
-    for s in &catalog.skills {
-        skill_names.insert(s.name.clone());
-    }
-    for s in &effective_enabled {
-        skill_names.insert(s.clone());
-    }
-    for s in manifest.skills.disabled_keys() {
-        skill_names.insert(s.to_owned());
-    }
-    for s in ledger.deployed.keys() {
-        skill_names.insert(s.clone());
-    }
+fn collect_skill_universe(
+    project_root: &Path,
+    local_skills_dir: &Path,
+    catalog: &Catalog,
+    manifest: &Manifest,
+    ledger: &StateLedger,
+    effective_enabled: &BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut skill_names: BTreeSet<String> = catalog
+        .skills
+        .iter()
+        .map(|s| s.name.clone())
+        .chain(effective_enabled.iter().cloned())
+        .chain(manifest.skills.disabled_keys().map(str::to_owned))
+        .chain(ledger.deployed.keys().cloned())
+        .collect();
 
     let pending_cleanup_paths: BTreeSet<PathBuf> = ledger
         .pending_cleanup
@@ -339,240 +415,257 @@ pub fn evaluate_project_with_known_mcp_presets(
         .filter_map(|rec| rec.resolve_path(project_root, &[]).ok())
         .collect();
 
-    let local_skills_dir = project_root.join(".agents").join("skills");
     let mut local_unmanaged_candidates = BTreeSet::new();
-    if let Ok(read_dir) = fs::read_dir(&local_skills_dir) {
+    if let Ok(read_dir) = fs::read_dir(local_skills_dir) {
         for entry in read_dir.flatten() {
             let path = entry.path();
             if pending_cleanup_paths.contains(&path) {
                 continue;
             }
-            if let Some(name) = entry.file_name().to_str() {
-                let is_dir = fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
-                if is_dir && path.join("SKILL.md").is_file() {
-                    local_unmanaged_candidates.insert(name.to_string());
-                    skill_names.insert(name.to_string());
-                }
+            if let Some(name) = entry.file_name().to_str()
+                && fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir())
+                && path.join("SKILL.md").is_file()
+            {
+                local_unmanaged_candidates.insert(name.to_owned());
+                skill_names.insert(name.to_owned());
             }
         }
     }
+    (skill_names, local_unmanaged_candidates)
+}
 
-    // 5. Evaluate each skill per the mutually exclusive truth table
-    let mut skills = BTreeMap::new();
-    for name in skill_names {
-        let in_eff = effective_enabled.contains(&name);
-        let catalog_entry = catalog.find_skill(&name).cloned();
-        let in_lib = catalog_entry.is_some();
-        let deployed_entry = ledger.deployed.get(&name);
-        let in_ledger = deployed_entry.is_some();
-        let deployed_hash = deployed_entry.map(|d| d.content_hash.clone());
-        let recorded_links: BTreeSet<String> = deployed_entry
-            .map(|d| d.links.iter().cloned().collect())
-            .unwrap_or_default();
+struct SkillEvalContext<'a> {
+    project_root: &'a Path,
+    local_skills_dir: &'a Path,
+    catalog: &'a Catalog,
+    manifest: &'a Manifest,
+    ledger: &'a StateLedger,
+    effective_enabled: &'a BTreeSet<String>,
+    covering_presets: &'a BTreeMap<String, Vec<String>>,
+    active_target_dirs: &'a BTreeSet<String>,
+    local_unmanaged_candidates: &'a BTreeSet<String>,
+    any_missing_preset: bool,
+}
 
-        let canonical_dir = local_skills_dir.join(&name);
-        let meta = fs::symlink_metadata(&canonical_dir).ok();
-        let on_disk = meta.is_some();
-        let on_disk_is_real_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+fn evaluate_skill(ctx: &SkillEvalContext<'_>, name: String) -> Result<EvaluatedSkill> {
+    let in_eff = ctx.effective_enabled.contains(&name);
+    let catalog_entry = ctx.catalog.find_skill(&name).cloned();
+    let in_lib = catalog_entry.is_some();
+    let deployed_entry = ctx.ledger.deployed.get(&name);
+    let in_ledger = deployed_entry.is_some();
+    let deployed_hash = deployed_entry.map(|d| d.content_hash.clone());
+    let recorded_links: BTreeSet<String> = deployed_entry
+        .map(|d| d.links.iter().cloned().collect())
+        .unwrap_or_default();
 
-        let (live_hash, embedded_git) = if on_disk {
-            if on_disk_is_real_dir {
-                (
-                    Some(hash_skill_dir(&canonical_dir)?),
-                    find_embedded_git(&canonical_dir)?,
-                )
-            } else {
-                (Some("non-dir-entry".to_string()), None)
-            }
-        } else {
-            (None, None)
-        };
+    let canonical_dir = ctx.local_skills_dir.join(&name);
+    let meta = fs::symlink_metadata(&canonical_dir).ok();
+    let on_disk = meta.is_some();
+    let on_disk_is_real_dir = meta.as_ref().is_some_and(fs::Metadata::is_dir);
 
-        // Compute central_hash lazily only when needed for comparison or ledger tracking.
-        let central_hash = if let Some(lib) = &catalog_entry
-            && ((in_eff && on_disk) || (in_ledger && on_disk))
-            && fs::symlink_metadata(&lib.path).is_ok_and(|m| m.is_dir())
-        {
-            Some(hash_skill_dir(&lib.path)?)
-        } else {
-            None
-        };
-
-        let desired_links: BTreeSet<String> = if in_eff {
-            active_target_dirs
-                .iter()
-                .map(|dir| format!("{dir}/{name}"))
-                .collect()
-        } else {
-            BTreeSet::new()
-        };
-
-        let mut missing_links = Vec::new();
-        let mut foreign_links = Vec::new();
-        let mut obsolete_links = Vec::new();
-
-        if in_eff {
-            for rel in &desired_links {
-                let abs = project_root.join(rel);
-                match fs::symlink_metadata(&abs) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        missing_links.push(rel.clone());
-                    }
-                    Err(e) => {
-                        return Err(e)
-                            .with_context(|| format!("inspecting symlink '{}'", abs.display()));
-                    }
-                    Ok(_) => {
-                        if !is_managed_symlink(&abs, project_root, &name)? {
-                            foreign_links.push(rel.clone());
-                        }
-                    }
-                }
-            }
-            for rec in &recorded_links {
-                if !desired_links.contains(rec) {
-                    obsolete_links.push(rec.clone());
-                }
-            }
-        }
-
-        let links_ok = in_eff
-            && missing_links.is_empty()
-            && foreign_links.is_empty()
-            && obsolete_links.is_empty()
-            && recorded_links == desired_links;
-
-        let covered = covering_presets.contains_key(&name);
-        let is_disabled_override =
-            !in_eff && manifest.skills.is_disabled(&name) && (covered || any_missing_preset);
-
-        let status = if in_eff && !in_lib {
-            SkillStatus::MissingFromLibrary
-        } else if in_eff && in_lib {
-            if !on_disk {
-                let mut reasons = vec![RepairReason::MissingCanonicalDir];
-                if !foreign_links.is_empty() || !obsolete_links.is_empty() {
-                    reasons.push(RepairReason::LinksOutOfSync {
-                        missing_links: missing_links.clone(),
-                        foreign_links: foreign_links.clone(),
-                        obsolete_links: obsolete_links.clone(),
-                    });
-                }
-                SkillStatus::EnabledNeedRepair(reasons)
-            } else {
-                let live = live_hash.as_deref().unwrap_or("");
-                let central = central_hash.as_deref().unwrap_or("__missing_central_dir__");
-                if !in_ledger {
-                    if live == central {
-                        let mut reasons = vec![RepairReason::AdoptFreshClone];
-                        if !links_ok {
-                            reasons.push(RepairReason::LinksOutOfSync {
-                                missing_links: missing_links.clone(),
-                                foreign_links: foreign_links.clone(),
-                                obsolete_links: obsolete_links.clone(),
-                            });
-                        }
-                        SkillStatus::EnabledNeedRepair(reasons)
-                    } else {
-                        SkillStatus::ConflictUnmanaged
-                    }
-                } else {
-                    let dep_hash = deployed_hash.as_deref().unwrap_or("");
-                    if live == central && dep_hash == central && links_ok {
-                        SkillStatus::EnabledInSync
-                    } else if live == central && dep_hash != central {
-                        let mut reasons = vec![RepairReason::LedgerHashRepair];
-                        if !links_ok {
-                            reasons.push(RepairReason::LinksOutOfSync {
-                                missing_links: missing_links.clone(),
-                                foreign_links: foreign_links.clone(),
-                                obsolete_links: obsolete_links.clone(),
-                            });
-                        }
-                        SkillStatus::EnabledNeedRepair(reasons)
-                    } else if live == central && dep_hash == central && !links_ok {
-                        SkillStatus::EnabledNeedRepair(vec![RepairReason::LinksOutOfSync {
-                            missing_links: missing_links.clone(),
-                            foreign_links: foreign_links.clone(),
-                            obsolete_links: obsolete_links.clone(),
-                        }])
-                    } else if live != central && live == dep_hash {
-                        SkillStatus::EnabledOutdated
-                    } else {
-                        SkillStatus::EnabledModified
-                    }
-                }
-            }
-        } else if !in_eff && in_ledger {
-            SkillStatus::Stale { on_disk }
-        } else if is_disabled_override {
-            SkillStatus::DisabledOverride
-        } else if !in_eff && !in_ledger && on_disk && local_unmanaged_candidates.contains(&name) {
-            SkillStatus::Unmanaged
-        } else if !in_eff
-            && !in_ledger
-            && !on_disk
-            && catalog_entry
-                .as_ref()
-                .is_some_and(|s| !s.deployed_to.is_empty())
-        {
-            SkillStatus::GlobalOnly
-        } else {
-            SkillStatus::LibraryOnly
-        };
-
-        let provenance = if in_eff {
-            if let Some(presets) = covering_presets.get(&name) {
-                SkillProvenance::ViaPresets(presets.clone())
-            } else {
-                SkillProvenance::Explicit
-            }
-        } else if matches!(status, SkillStatus::DisabledOverride) {
-            SkillProvenance::OverrideOff
-        } else {
-            SkillProvenance::None
-        };
-
-        let is_global = catalog_entry
-            .as_ref()
-            .is_some_and(|s| !s.deployed_to.is_empty());
-
-        skills.insert(
-            name.clone(),
-            EvaluatedSkill {
-                name,
-                status,
-                provenance,
-                catalog_entry,
-                central_hash,
-                deployed_hash,
-                live_hash,
-                embedded_git,
-                is_global,
-                desired_links,
-                recorded_links,
-                missing_links,
-                foreign_links,
-                obsolete_links,
-            },
-        );
-    }
-
-    let mut state = ProjectState {
-        project_root: project_root.to_path_buf(),
-        resolved_presets,
-        missing_presets,
-        any_missing_preset,
-        preset_members,
-        effective_enabled,
-        active_target_dirs,
-        agents,
-        skills,
-        git_awareness: GitAwareness::NoManagedSkills,
+    let (live_hash, embedded_git) = if on_disk_is_real_dir {
+        (
+            Some(hash_skill_dir(&canonical_dir)?),
+            find_embedded_git(&canonical_dir)?,
+        )
+    } else {
+        (None, None)
     };
 
-    state.git_awareness = inspect_git_awareness(project_root, &state.managed_paths());
-    Ok(state)
+    // Compute central_hash lazily only when needed for comparison or ledger tracking.
+    let central_hash = if let Some(lib) = &catalog_entry
+        && on_disk
+        && (in_eff || in_ledger)
+        && fs::symlink_metadata(&lib.path).is_ok_and(|m| m.is_dir())
+    {
+        Some(hash_skill_dir(&lib.path)?)
+    } else {
+        None
+    };
+
+    let desired_links: BTreeSet<String> = if in_eff {
+        ctx.active_target_dirs
+            .iter()
+            .map(|dir| format!("{dir}/{name}"))
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+
+    let (missing_links, foreign_links, obsolete_links) = if in_eff {
+        inspect_skill_links(ctx.project_root, &name, &desired_links, &recorded_links)?
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
+
+    let links_ok = in_eff
+        && missing_links.is_empty()
+        && foreign_links.is_empty()
+        && obsolete_links.is_empty()
+        && recorded_links == desired_links;
+    let covered = ctx.covering_presets.contains_key(&name);
+    let is_disabled_override =
+        !in_eff && ctx.manifest.skills.is_disabled(&name) && (covered || ctx.any_missing_preset);
+    let is_global = catalog_entry
+        .as_ref()
+        .is_some_and(|s| !s.deployed_to.is_empty());
+
+    let status = classify_skill_status(SkillClassificationInput {
+        in_eff,
+        in_lib,
+        on_disk,
+        in_ledger,
+        is_disabled_override,
+        is_unmanaged_candidate: ctx.local_unmanaged_candidates.contains(&name),
+        is_global,
+        links_ok,
+        live_hash: live_hash.as_deref(),
+        central_hash: central_hash.as_deref(),
+        deployed_hash: deployed_hash.as_deref(),
+        missing_links: &missing_links,
+        foreign_links: &foreign_links,
+        obsolete_links: &obsolete_links,
+    });
+
+    let provenance = if in_eff {
+        ctx.covering_presets
+            .get(&name)
+            .map_or(SkillProvenance::Explicit, |presets| {
+                SkillProvenance::ViaPresets(presets.clone())
+            })
+    } else if matches!(status, SkillStatus::DisabledOverride) {
+        SkillProvenance::OverrideOff
+    } else {
+        SkillProvenance::None
+    };
+
+    Ok(EvaluatedSkill {
+        name,
+        status,
+        provenance,
+        catalog_entry,
+        central_hash,
+        deployed_hash,
+        live_hash,
+        embedded_git,
+        is_global,
+        desired_links,
+        recorded_links,
+        missing_links,
+        foreign_links,
+        obsolete_links,
+    })
+}
+
+fn inspect_skill_links(
+    project_root: &Path,
+    skill_name: &str,
+    desired_links: &BTreeSet<String>,
+    recorded_links: &BTreeSet<String>,
+) -> Result<(Vec<String>, Vec<String>, Vec<String>)> {
+    let mut missing = Vec::new();
+    let mut foreign = Vec::new();
+    for rel in desired_links {
+        let abs = project_root.join(rel);
+        match fs::symlink_metadata(&abs) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(rel.clone()),
+            Err(e) => {
+                return Err(e).with_context(|| format!("inspecting symlink '{}'", abs.display()));
+            }
+            Ok(_) if !is_managed_symlink(&abs, project_root, skill_name)? => {
+                foreign.push(rel.clone());
+            }
+            Ok(_) => {}
+        }
+    }
+    let obsolete = recorded_links
+        .iter()
+        .filter(|rec| !desired_links.contains(*rec))
+        .cloned()
+        .collect();
+    Ok((missing, foreign, obsolete))
+}
+
+struct SkillClassificationInput<'a> {
+    in_eff: bool,
+    in_lib: bool,
+    on_disk: bool,
+    in_ledger: bool,
+    is_disabled_override: bool,
+    is_unmanaged_candidate: bool,
+    is_global: bool,
+    links_ok: bool,
+    live_hash: Option<&'a str>,
+    central_hash: Option<&'a str>,
+    deployed_hash: Option<&'a str>,
+    missing_links: &'a [String],
+    foreign_links: &'a [String],
+    obsolete_links: &'a [String],
+}
+
+fn classify_skill_status(input: SkillClassificationInput<'_>) -> SkillStatus {
+    let links_reason = || RepairReason::LinksOutOfSync {
+        missing_links: input.missing_links.to_vec(),
+        foreign_links: input.foreign_links.to_vec(),
+        obsolete_links: input.obsolete_links.to_vec(),
+    };
+
+    if input.in_eff {
+        if !input.in_lib {
+            return SkillStatus::MissingFromLibrary;
+        }
+        if !input.on_disk {
+            let mut reasons = vec![RepairReason::MissingCanonicalDir];
+            if !input.foreign_links.is_empty() || !input.obsolete_links.is_empty() {
+                reasons.push(links_reason());
+            }
+            return SkillStatus::EnabledNeedRepair(reasons);
+        }
+        let matches_central = input.live_hash.is_some() && input.live_hash == input.central_hash;
+        if !input.in_ledger {
+            if matches_central {
+                let mut reasons = vec![RepairReason::AdoptFreshClone];
+                if !input.links_ok {
+                    reasons.push(links_reason());
+                }
+                return SkillStatus::EnabledNeedRepair(reasons);
+            }
+            return SkillStatus::ConflictUnmanaged;
+        }
+        let deployed_matches_central =
+            input.deployed_hash.is_some() && input.deployed_hash == input.central_hash;
+        return match (matches_central, deployed_matches_central, input.links_ok) {
+            (true, true, true) => SkillStatus::EnabledInSync,
+            (true, true, false) => SkillStatus::EnabledNeedRepair(vec![links_reason()]),
+            (true, false, links_ok) => {
+                let mut reasons = vec![RepairReason::LedgerHashRepair];
+                if !links_ok {
+                    reasons.push(links_reason());
+                }
+                SkillStatus::EnabledNeedRepair(reasons)
+            }
+            (false, _, _)
+                if input.live_hash.is_some() && input.live_hash == input.deployed_hash =>
+            {
+                SkillStatus::EnabledOutdated
+            }
+            (false, _, _) => SkillStatus::EnabledModified,
+        };
+    }
+
+    if input.in_ledger {
+        SkillStatus::Stale {
+            on_disk: input.on_disk,
+        }
+    } else if input.is_disabled_override {
+        SkillStatus::DisabledOverride
+    } else if input.on_disk && input.is_unmanaged_candidate {
+        SkillStatus::Unmanaged
+    } else if !input.on_disk && input.is_global {
+        SkillStatus::GlobalOnly
+    } else {
+        SkillStatus::LibraryOnly
+    }
 }
 
 #[cfg(test)]

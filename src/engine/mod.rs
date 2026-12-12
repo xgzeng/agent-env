@@ -34,9 +34,7 @@ pub fn run_mutation(
 /// Formats a single MCP action for human-readable summaries and plans.
 #[must_use]
 pub fn format_mcp_action(agent_key: &str, action: &crate::mcp::plan::Action) -> String {
-    let name = crate::agent::find(agent_key)
-        .map(crate::agent::AgentAdapter::display_name)
-        .unwrap_or(agent_key);
+    let name = crate::agent::display_name(agent_key);
     format!(
         "{} MCP server '{}' for {}",
         action.kind, action.server, name

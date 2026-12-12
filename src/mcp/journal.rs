@@ -304,7 +304,7 @@ mod tests {
         assert!(!transition.approves(&transition, EntryState::Absent));
         let changed = Transition {
             after: EntryState::Present(edited),
-            ..transition.clone()
+            ..transition
         };
         assert!(!transition.approves(&changed, transition.before));
     }

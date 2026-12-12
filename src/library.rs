@@ -99,6 +99,20 @@ pub enum TargetStatus {
     Unknown,
 }
 
+impl TargetStatus {
+    /// Returns the human-readable status label shared by CLI, TUI, and desktop views.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Deployed => "Deployed",
+            Self::Unknown => "Status unknown",
+            Self::Unsupported => "Unsupported",
+            Self::Conflict => "Conflict",
+            Self::NeedsRepair => "Needs repair",
+        }
+    }
+}
+
 fn target_statuses(
     plan: Option<&Plan>,
     id: &str,
@@ -187,14 +201,7 @@ impl Row {
             if self.targets.values().any(|value| value != first) {
                 return "Mixed".into();
             }
-            return match first {
-                TargetStatus::Deployed => "Deployed",
-                TargetStatus::Unknown => "Status unknown",
-                TargetStatus::Unsupported => "Unsupported",
-                TargetStatus::Conflict => "Conflict",
-                TargetStatus::NeedsRepair => "Needs repair",
-            }
-            .into();
+            return first.label().into();
         }
         match self.saved_skill_status.as_ref() {
             Some(SkillStatus::EnabledInSync) => "Deployed",
@@ -225,6 +232,7 @@ impl Row {
 
 pub type Rows = BTreeMap<Kind, BTreeMap<String, Row>>;
 
+#[derive(Clone, Copy)]
 pub struct Snapshot<'a> {
     pub manifest: &'a Manifest,
     pub state: &'a ProjectState,
@@ -281,6 +289,247 @@ fn collect_updates<'a>(edits: &'a [MutationIntent], updates: &mut BTreeSet<&'a s
     }
 }
 
+struct RowSpec<'a> {
+    kind: Kind,
+    id: &'a str,
+    display: Option<&'a str>,
+    description: Option<&'a str>,
+    defined: bool,
+    repair: bool,
+    members: BTreeSet<String>,
+}
+
+struct RowBuilder<'a> {
+    registry: &'a Registry,
+    readable: bool,
+    saved: Snapshot<'a>,
+    draft: Snapshot<'a>,
+    saved_mcp: Option<&'a Plan>,
+    before: crate::mcp::McpSelection,
+    after: crate::mcp::McpSelection,
+    updates: BTreeSet<&'a str>,
+    empty_links: BTreeSet<String>,
+    rows: Rows,
+}
+
+impl<'a> RowBuilder<'a> {
+    fn new(
+        catalog: &'a Catalog,
+        registry: &'a Registry,
+        readable: bool,
+        saved: Snapshot<'a>,
+        draft: Snapshot<'a>,
+        saved_mcp: Option<&'a Plan>,
+        edits: &'a [MutationIntent],
+    ) -> Self {
+        let mut updates = BTreeSet::new();
+        collect_updates(edits, &mut updates);
+        let before = registry.selection(saved.manifest, catalog);
+        let after = registry.selection(draft.manifest, catalog);
+        Self {
+            registry,
+            readable,
+            saved,
+            draft,
+            saved_mcp,
+            before,
+            after,
+            updates,
+            empty_links: BTreeSet::new(),
+            rows: Rows::new(),
+        }
+    }
+
+    fn insert(&mut self, spec: RowSpec<'_>) {
+        let old = self
+            .saved
+            .selection(spec.kind, spec.id, &self.before, self.registry);
+        let new = self
+            .draft
+            .selection(spec.kind, spec.id, &self.after, self.registry);
+        let skill = self
+            .draft
+            .state
+            .skills
+            .get(spec.id)
+            .filter(|_| spec.kind == Kind::Skill);
+        let old_skill = self
+            .saved
+            .state
+            .skills
+            .get(spec.id)
+            .filter(|_| spec.kind == Kind::Skill);
+        let links_changed = old_skill.map_or(&self.empty_links, |s| &s.desired_links)
+            != skill.map_or(&self.empty_links, |s| &s.desired_links);
+        let targets = if spec.kind == Kind::McpServer {
+            target_statuses(self.saved_mcp, spec.id, old.enabled && spec.defined)
+        } else {
+            BTreeMap::new()
+        };
+        let repair = spec.repair
+            || targets
+                .values()
+                .any(|status| *status != TargetStatus::Deployed);
+        self.rows.entry(spec.kind).or_default().insert(
+            spec.id.to_owned(),
+            Row {
+                label: spec.display.unwrap_or(spec.id).to_owned(),
+                description: spec
+                    .description
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned),
+                saved: old,
+                draft: new,
+                defined: spec.defined,
+                registry_unavailable: !self.readable
+                    && matches!(spec.kind, Kind::McpPreset | Kind::McpServer),
+                editable: skill.is_none_or(|s| s.status != SkillStatus::Unmanaged),
+                global: skill.is_some_and(|s| s.is_global),
+                repair,
+                targets,
+                saved_skill_status: old_skill.map(|s| s.status.clone()),
+                links_changed,
+                pending: old != new
+                    || links_changed
+                    || (spec.kind == Kind::Skill && self.updates.contains(spec.id)),
+                members: spec.members,
+            },
+        );
+    }
+
+    fn add_skills(&mut self) {
+        let saved_only = self
+            .saved
+            .state
+            .skills
+            .iter()
+            .filter(|(id, _)| !self.draft.state.skills.contains_key(*id));
+        for (id, skill) in self.draft.state.skills.iter().chain(saved_only) {
+            let repair = self.saved.state.skills.get(id).is_some_and(|s| {
+                s.status.is_drifted_or_repair()
+                    || (s.catalog_entry.is_none() && self.saved.manifest.skills.is_disabled(id))
+            });
+            self.insert(RowSpec {
+                kind: Kind::Skill,
+                id,
+                display: None,
+                description: skill
+                    .catalog_entry
+                    .as_ref()
+                    .and_then(|entry| entry.description.as_deref()),
+                defined: skill.catalog_entry.is_some(),
+                repair,
+                members: BTreeSet::new(),
+            });
+        }
+    }
+
+    fn add_skill_presets(&mut self, catalog: &Catalog) {
+        for id in catalog
+            .presets
+            .iter()
+            .map(|p| &p.name)
+            .chain(&self.draft.state.missing_presets)
+            .chain(&self.saved.state.missing_presets)
+        {
+            let preset = catalog.find_preset(id);
+            self.insert(RowSpec {
+                kind: Kind::SkillPreset,
+                id,
+                display: None,
+                description: preset.and_then(|p| p.description.as_deref()),
+                defined: preset.is_some(),
+                repair: self.saved.state.missing_presets.contains(id),
+                members: self
+                    .draft
+                    .state
+                    .preset_members
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_default(),
+            });
+        }
+    }
+
+    fn add_mcp_servers(&mut self) {
+        let ids: BTreeSet<String> = self
+            .registry
+            .servers
+            .keys()
+            .chain(&self.after.missing_servers)
+            .chain(&self.before.missing_servers)
+            .chain(self.registry.presets.values().flat_map(|p| &p.members))
+            .cloned()
+            .collect();
+        for id in &ids {
+            let server = self.registry.servers.get(id);
+            self.insert(RowSpec {
+                kind: Kind::McpServer,
+                id,
+                display: server.and_then(|s| s.name.as_deref()),
+                description: server.and_then(|s| s.description.as_deref()),
+                defined: server.is_some(),
+                repair: self.readable && server.is_none(),
+                members: BTreeSet::new(),
+            });
+        }
+    }
+
+    fn add_mcp_presets(&mut self) {
+        let ids: Vec<String> = self
+            .registry
+            .presets
+            .keys()
+            .chain(&self.after.missing_presets)
+            .chain(&self.before.missing_presets)
+            .cloned()
+            .collect();
+        for id in &ids {
+            let preset = self.registry.presets.get(id);
+            if preset.is_none()
+                && (self.draft.state.missing_presets.contains(id)
+                    || self.saved.state.missing_presets.contains(id))
+            {
+                continue;
+            }
+            self.insert(RowSpec {
+                kind: Kind::McpPreset,
+                id,
+                display: preset.and_then(|p| p.name.as_deref()),
+                description: preset.and_then(|p| p.description.as_deref()),
+                defined: preset.is_some(),
+                repair: self.readable && self.before.missing_presets.contains(id),
+                members: preset.map(|p| p.members.clone()).unwrap_or_default(),
+            });
+        }
+    }
+
+    fn propagate_preset_repair(&mut self) {
+        for (parent, child) in [
+            (Kind::SkillPreset, Kind::Skill),
+            (Kind::McpPreset, Kind::McpServer),
+        ] {
+            let drifted: BTreeSet<_> = self
+                .rows
+                .get(&child)
+                .into_iter()
+                .flatten()
+                .filter(|(_, row)| row.repair)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for row in self
+                .rows
+                .get_mut(&parent)
+                .into_iter()
+                .flat_map(|r| r.values_mut())
+            {
+                row.repair |= !row.members.is_disjoint(&drifted);
+            }
+        }
+    }
+}
+
 /// Build from existing snapshots. Only the saved MCP plan contributes deployment drift.
 pub fn rows(
     catalog: &Catalog,
@@ -293,166 +542,11 @@ pub fn rows(
     let empty = Registry::default();
     let readable = registry.is_some();
     let registry = registry.unwrap_or(&empty);
-    let before = registry.selection(saved.manifest, catalog);
-    let after = registry.selection(draft.manifest, catalog);
-    let mut updates = BTreeSet::new();
-    collect_updates(edits, &mut updates);
-    let empty_links = BTreeSet::new();
-    let mut rows = Rows::new();
-    let mut make = |kind,
-                    id: &String,
-                    display: Option<&str>,
-                    description: Option<&str>,
-                    defined,
-                    repair,
-                    members| {
-        let old = saved.selection(kind, id, &before, registry);
-        let new = draft.selection(kind, id, &after, registry);
-        let skill = draft.state.skills.get(id).filter(|_| kind == Kind::Skill);
-        let old_skill = saved.state.skills.get(id).filter(|_| kind == Kind::Skill);
-        let links_changed = old_skill.map_or(&empty_links, |s| &s.desired_links)
-            != skill.map_or(&empty_links, |s| &s.desired_links);
-        let targets = if kind == Kind::McpServer {
-            target_statuses(saved_mcp, id, old.enabled && defined)
-        } else {
-            BTreeMap::new()
-        };
-        let repair = repair
-            || targets
-                .values()
-                .any(|status| *status != TargetStatus::Deployed);
-        rows.entry(kind).or_default().insert(
-            id.clone(),
-            Row {
-                label: display.map_or_else(|| id.clone(), str::to_owned),
-                description: description
-                    .map(str::trim)
-                    .filter(|text| !text.is_empty())
-                    .map(str::to_owned),
-                saved: old,
-                draft: new,
-                defined,
-                registry_unavailable: !readable
-                    && matches!(kind, Kind::McpPreset | Kind::McpServer),
-                editable: skill.is_none_or(|s| s.status != SkillStatus::Unmanaged),
-                global: skill.is_some_and(|s| s.is_global),
-                repair,
-                targets,
-                saved_skill_status: old_skill.map(|s| s.status.clone()),
-                links_changed,
-                pending: old != new
-                    || links_changed
-                    || (kind == Kind::Skill && updates.contains(id.as_str())),
-                members,
-            },
-        );
-    };
-    let saved_only = saved
-        .state
-        .skills
-        .iter()
-        .filter(|(id, _)| !draft.state.skills.contains_key(*id));
-    for (id, skill) in draft.state.skills.iter().chain(saved_only) {
-        let repair = saved.state.skills.get(id).is_some_and(|s| {
-            s.status.is_drifted_or_repair()
-                || (s.catalog_entry.is_none() && saved.manifest.skills.is_disabled(id))
-        });
-        make(
-            Kind::Skill,
-            id,
-            None,
-            skill
-                .catalog_entry
-                .as_ref()
-                .and_then(|entry| entry.description.as_deref()),
-            skill.catalog_entry.is_some(),
-            repair,
-            BTreeSet::new(),
-        );
-    }
-    for id in catalog
-        .presets
-        .iter()
-        .map(|p| &p.name)
-        .chain(&draft.state.missing_presets)
-        .chain(&saved.state.missing_presets)
-    {
-        let preset = catalog.find_preset(id);
-        make(
-            Kind::SkillPreset,
-            id,
-            None,
-            preset.and_then(|p| p.description.as_deref()),
-            preset.is_some(),
-            saved.state.missing_presets.contains(id),
-            draft
-                .state
-                .preset_members
-                .get(id)
-                .cloned()
-                .unwrap_or_default(),
-        );
-    }
-    for id in registry
-        .servers
-        .keys()
-        .chain(&after.missing_servers)
-        .chain(&before.missing_servers)
-        .chain(registry.presets.values().flat_map(|p| &p.members))
-        .collect::<BTreeSet<_>>()
-    {
-        let server = registry.servers.get(id);
-        make(
-            Kind::McpServer,
-            id,
-            server.and_then(|s| s.name.as_deref()),
-            server.and_then(|s| s.description.as_deref()),
-            server.is_some(),
-            readable && server.is_none(),
-            BTreeSet::new(),
-        );
-    }
-    for id in registry
-        .presets
-        .keys()
-        .chain(&after.missing_presets)
-        .chain(&before.missing_presets)
-    {
-        let preset = registry.presets.get(id);
-        if preset.is_none()
-            && (draft.state.missing_presets.contains(id)
-                || saved.state.missing_presets.contains(id))
-        {
-            continue;
-        }
-        make(
-            Kind::McpPreset,
-            id,
-            preset.and_then(|p| p.name.as_deref()),
-            preset.and_then(|p| p.description.as_deref()),
-            preset.is_some(),
-            readable && before.missing_presets.contains(id),
-            preset.map(|p| p.members.clone()).unwrap_or_default(),
-        );
-    }
-    for (parent, child) in [
-        (Kind::SkillPreset, Kind::Skill),
-        (Kind::McpPreset, Kind::McpServer),
-    ] {
-        let drifted: BTreeSet<_> = rows
-            .get(&child)
-            .into_iter()
-            .flatten()
-            .filter(|(_, row)| row.repair)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for row in rows
-            .get_mut(&parent)
-            .into_iter()
-            .flat_map(|r| r.values_mut())
-        {
-            row.repair |= !row.members.is_disjoint(&drifted);
-        }
-    }
-    rows
+    let mut builder = RowBuilder::new(catalog, registry, readable, saved, draft, saved_mcp, edits);
+    builder.add_skills();
+    builder.add_skill_presets(catalog);
+    builder.add_mcp_servers();
+    builder.add_mcp_presets();
+    builder.propagate_preset_repair();
+    builder.rows
 }

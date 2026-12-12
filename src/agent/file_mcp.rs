@@ -15,8 +15,8 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, renameat, stata
 use serde_json::{Map, Value, json};
 use toml_edit::{DocumentMut, Item, Table};
 
-use crate::fs_ops::{canonicalize_project_root, generate_nonce_hex16};
-use crate::mcp::adapters::RenderOutcome;
+use crate::agent::RenderOutcome;
+use crate::fs_ops::{canonicalize_project_root, generate_nonce_hex16, sync_directory};
 use crate::mcp::capabilities::{Capabilities, Mapping};
 use crate::mcp::exec::FaultPoint;
 use crate::mcp::journal::{FileIdentity, Fingerprint, STAGING_PREFIX, STATE_PATH, Staging};
@@ -587,12 +587,6 @@ fn preserve_restrictions(staged: &File, dest: &Path, staged_metadata: &fs::Metad
     staged
         .set_permissions(fs::Permissions::from_mode(metadata.mode() & 0o600))
         .map_err(|error| io("preserving native MCP file restrictions", dest, error))
-}
-
-pub(crate) fn sync_directory(path: &Path) -> Result<()> {
-    File::open(path)
-        .and_then(|file| file.sync_all())
-        .map_err(|error| io("syncing directory", path, error))
 }
 
 fn parent_of(path: &Path) -> Result<&Path> {

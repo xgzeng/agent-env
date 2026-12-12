@@ -48,44 +48,63 @@ pub(crate) fn read_project_file(
     relative: &Path,
     protected: &[PathBuf],
 ) -> Result<Option<Vec<u8>>> {
+    let Some((path, dir)) = open_parent_dir(root, relative, protected, true, "opening MCP file")?
+    else {
+        return Ok(None);
+    };
+    let file_name = relative
+        .file_name()
+        .ok_or_else(|| anyhow!("unsafe MCP path '{}': expected a file path", path.display()))?;
+    let fd = match openat(
+        &dir,
+        file_name,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(err) => {
+            return Err(anyhow::Error::new(std::io::Error::from(err))
+                .context(format!("opening MCP file '{}'", path.display())));
+        }
+    };
+    let io_error = |err: std::io::Error| {
+        anyhow::Error::new(err).context(format!("reading MCP file '{}'", path.display()))
+    };
+    let mut file = File::from(fd);
+    if !file.metadata().map_err(io_error)?.is_file() {
+        bail!(
+            "unsafe MCP path '{}': expected a regular destination file",
+            path.display()
+        );
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(io_error)?;
+    Ok(Some(bytes))
+}
+
+fn directory_flags() -> OFlags {
+    OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::DIRECTORY
+}
+
+fn open_parent_dir(
+    root: &Path,
+    relative: &Path,
+    protected: &[PathBuf],
+    allow_missing: bool,
+    context_label: &str,
+) -> Result<Option<(PathBuf, OwnedFd)>> {
     let path = checked_file_path(root, relative, protected)?;
     let error = |err: Errno| {
         anyhow::Error::new(std::io::Error::from(err))
-            .context(format!("opening MCP file '{}'", path.display()))
+            .context(format!("{context_label} '{}'", path.display()))
     };
-    let mut dir = open(
-        canonicalize_project_root(root)?,
-        directory_flags(),
-        Mode::empty(),
-    )
-    .map_err(error)?;
-    let mut components = relative.components().peekable();
-    while let Some(component) = components.next() {
-        if components.peek().is_none() {
-            let fd = match openat(
-                &dir,
-                component.as_os_str(),
-                OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-                Mode::empty(),
-            ) {
-                Ok(fd) => fd,
-                Err(Errno::NOENT) => return Ok(None),
-                Err(err) => return Err(error(err)),
-            };
-            let io_error = |err: std::io::Error| {
-                anyhow::Error::new(err).context(format!("reading MCP file '{}'", path.display()))
-            };
-            let mut file = File::from(fd);
-            if !file.metadata().map_err(io_error)?.is_file() {
-                bail!(
-                    "unsafe MCP path '{}': expected a regular destination file",
-                    path.display()
-                );
-            }
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).map_err(io_error)?;
-            return Ok(Some(bytes));
-        }
+    let parent = relative
+        .parent()
+        .ok_or_else(|| anyhow!("unsafe MCP path '{}': expected a file path", path.display()))?;
+    let canonical_root = canonicalize_project_root(root)?;
+    let mut dir = open(canonical_root, directory_flags(), Mode::empty()).map_err(error)?;
+    for component in parent.components() {
         dir = match openat(
             &dir,
             component.as_os_str(),
@@ -93,38 +112,25 @@ pub(crate) fn read_project_file(
             Mode::empty(),
         ) {
             Ok(dir) => dir,
-            Err(Errno::NOENT) => return Ok(None),
+            Err(Errno::NOENT) if allow_missing => return Ok(None),
             Err(err) => return Err(error(err)),
         };
     }
-    bail!("unsafe MCP path '{}': expected a file path", path.display())
-}
-
-fn directory_flags() -> OFlags {
-    OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::DIRECTORY
+    Ok(Some((path, dir)))
 }
 
 /// Opens a verified file's parent with no symlink traversal at any level.
 pub(crate) fn open_parent(root: &Path, relative: &Path, protected: &[PathBuf]) -> Result<OwnedFd> {
-    let path = checked_file_path(root, relative, protected)?;
-    let error = |err: Errno| {
-        anyhow::Error::new(std::io::Error::from(err))
-            .context(format!("opening parent directory for '{}'", path.display()))
+    let Some((_, dir)) = open_parent_dir(
+        root,
+        relative,
+        protected,
+        false,
+        "opening parent directory for",
+    )?
+    else {
+        unreachable!("allow_missing=false always returns Some or Err")
     };
-    let root = canonicalize_project_root(root)?;
-    let mut dir = open(root, directory_flags(), Mode::empty()).map_err(error)?;
-    let parent = relative
-        .parent()
-        .ok_or_else(|| anyhow!("unsafe MCP path '{}': expected a file path", path.display()))?;
-    for component in parent.components() {
-        dir = openat(
-            &dir,
-            component.as_os_str(),
-            directory_flags(),
-            Mode::empty(),
-        )
-        .map_err(error)?;
-    }
     Ok(dir)
 }
 
@@ -134,29 +140,14 @@ pub(crate) fn open_parent_if_exists(
     relative: &Path,
     protected: &[PathBuf],
 ) -> Result<Option<OwnedFd>> {
-    let path = checked_file_path(root, relative, protected)?;
-    let error = |err: Errno| {
-        anyhow::Error::new(std::io::Error::from(err))
-            .context(format!("opening parent directory for '{}'", path.display()))
-    };
-    let root = canonicalize_project_root(root)?;
-    let mut dir = open(root, directory_flags(), Mode::empty()).map_err(error)?;
-    let parent = relative
-        .parent()
-        .ok_or_else(|| anyhow!("unsafe MCP path '{}': expected a file path", path.display()))?;
-    for component in parent.components() {
-        dir = match openat(
-            &dir,
-            component.as_os_str(),
-            directory_flags(),
-            Mode::empty(),
-        ) {
-            Ok(dir) => dir,
-            Err(Errno::NOENT) => return Ok(None),
-            Err(err) => return Err(error(err)),
-        };
-    }
-    Ok(Some(dir))
+    Ok(open_parent_dir(
+        root,
+        relative,
+        protected,
+        true,
+        "opening parent directory for",
+    )?
+    .map(|(_, dir)| dir))
 }
 
 #[cfg(test)]

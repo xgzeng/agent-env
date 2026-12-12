@@ -6,14 +6,13 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde_json::{Map, json};
 
-use crate::mcp::adapters::RenderOutcome;
 use crate::mcp::capabilities::{Capabilities, Mapping};
 use crate::mcp::exec::FaultPoint;
 use crate::mcp::journal::{Fingerprint, Staging};
 use crate::mcp::registry::{Connection, Server};
 
 use super::file_mcp::{FileMcpSpec, Format, NativeEntry};
-use super::{AgentAdapter, McpEntry, SkillInstallDir};
+use super::{AgentAdapter, McpEntry, RenderOutcome, SkillInstallDir};
 
 /// Built-in adapter for Anthropic Claude Code.
 pub struct ClaudeCodeAgent;
@@ -183,10 +182,10 @@ fn is_connection_key(key: &str) -> bool {
 mod tests {
     use serde_json::json;
 
+    use super::super::RenderOutcome;
     use super::{ClaudeCodeAgent, SPEC};
     use crate::agent::AgentAdapter;
     use crate::agent::file_mcp::NativeConfig;
-    use crate::mcp::adapters::RenderOutcome;
     use crate::mcp::registry::Connection;
 
     #[test]

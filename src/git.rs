@@ -6,9 +6,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 
-use crate::fs_ops::{atomic_write_bytes, canonicalize_project_root, check_containment};
+use crate::fs_ops::{
+    atomic_write_bytes, canonicalize_project_root, check_containment,
+    check_target_not_escaping_symlink,
+};
 use crate::ledger::StateLedger;
 
 pub const GITIGNORE_START_MARKER: &str = "# >>> agent-env managed (do not edit) >>>";
@@ -281,27 +284,7 @@ fn validate_gitignore_path(
 ) -> Result<()> {
     let canonical_root = canonicalize_project_root(project_root)?;
     check_containment(gitignore_path, &canonical_root, protected).map_err(|b| anyhow!("{b}"))?;
-    if let Ok(meta) = fs::symlink_metadata(gitignore_path)
-        && meta.file_type().is_symlink()
-    {
-        let resolved = fs::canonicalize(gitignore_path).map_err(|_| {
-            let link =
-                fs::read_link(gitignore_path).unwrap_or_else(|_| gitignore_path.to_path_buf());
-            anyhow!(
-                "path '{}' escapes project root (resolved ancestor '{}')",
-                gitignore_path.display(),
-                link.display()
-            )
-        })?;
-        if !resolved.starts_with(&canonical_root) {
-            bail!(
-                "path '{}' escapes project root (resolved ancestor '{}')",
-                gitignore_path.display(),
-                resolved.display()
-            );
-        }
-    }
-    Ok(())
+    check_target_not_escaping_symlink(gitignore_path, &canonical_root)
 }
 
 fn format_fenced_block(entries: &[String]) -> String {
@@ -591,7 +574,7 @@ mod tests {
         fs::write(skill_dir.join("SKILL.md"), "# Alpha\n").unwrap();
         symlink("../../.agents/skills/alpha", &link_path).unwrap();
 
-        let managed = vec![skill_dir.clone(), link_path.clone()];
+        let managed = vec![skill_dir.clone(), link_path];
         assert_eq!(
             inspect_git_awareness(&proj, &managed),
             GitAwareness::UntrackedOrMixed {

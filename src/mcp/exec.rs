@@ -1,7 +1,6 @@
 //! Durable, per-agent MCP execution. Callers share the project lock with the skill executor.
 
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
@@ -290,12 +289,4 @@ fn record_ownership(state: &mut State, agent: &str, action: &Action) {
             }
         }
     }
-}
-
-pub(crate) fn sync_directory(path: &Path) -> Result<()> {
-    File::open(path)
-        .and_then(|file| file.sync_all())
-        .map_err(|error| {
-            anyhow::Error::new(error).context(format!("syncing directory '{}'", path.display()))
-        })
 }

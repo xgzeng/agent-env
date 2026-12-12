@@ -145,7 +145,7 @@ fn acceptance_2_missing_preset_safeguards() {
     // Remove Rust from local catalog
     let catalog_missing_rust = Catalog {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![s_jeffrey.clone()],
+        skills: vec![s_jeffrey],
         presets: vec![common::preset("Jeffrey", 1)],
     };
     ws.write_catalog_cli(&catalog_missing_rust);
@@ -403,11 +403,10 @@ fn acceptance_9_unconditional_missing_source_blocker() {
 
     // TUI path also blocks unconditionally with HardError (no confirm modal)
     let mut app = AppState::new_with_protected(&ws.project, catalog, None, vec![]).unwrap();
-    app.begin_mutation(MutationIntent::EnableSkills(vec![
+    app.apply_change(MutationIntent::EnableSkills(vec![
         "skill-a".into(),
         "missing-b".into(),
     ]));
-    app.save_pending();
     assert!(matches!(app.modal, ModalState::HardError { .. }));
     assert!(!Manifest::path_in(&ws.project).exists());
 }
@@ -480,8 +479,7 @@ fn acceptance_11_all_or_nothing_preflight_and_tui_cancel() {
 
     // TUI dialog cancel leaves zero writes
     let mut app = AppState::new_with_protected(&ws.project, catalog, None, vec![]).unwrap();
-    app.begin_mutation(MutationIntent::EnablePresets(vec!["P".into()]));
-    app.save_pending();
+    app.apply_change(MutationIntent::EnablePresets(vec!["P".into()]));
     assert!(matches!(app.modal, ModalState::Confirm { .. }));
     app.cancel_modal();
     assert!(!Manifest::path_in(&ws.project).exists());

@@ -133,7 +133,6 @@ pub fn find_embedded_git(dir: &Path) -> Result<Option<PathBuf>> {
         return Ok(None);
     }
 
-    let mut found: Vec<PathBuf> = Vec::new();
     let iter = WalkDir::new(dir)
         .follow_links(false)
         .sort_by_file_name()
@@ -142,8 +141,7 @@ pub fn find_embedded_git(dir: &Path) -> Result<Option<PathBuf>> {
         let entry =
             entry_res.with_context(|| format!("scanning '{}' for embedded .git", dir.display()))?;
         if entry.depth() > 0 && entry.file_name() == ".git" {
-            found.push(entry.into_path());
-            return Ok(found.into_iter().next());
+            return Ok(Some(entry.into_path()));
         }
     }
     Ok(None)

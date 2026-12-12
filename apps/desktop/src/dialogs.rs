@@ -1,0 +1,162 @@
+//! Shared confirmation and prompt dialogs for the desktop workspace.
+
+use nsh_base::{dialog, theme};
+use nsh_core::prelude::*;
+
+use crate::project::Confirmation;
+use crate::ui::{PRESSABLE, SAVE_FOREGROUND, SAVE_SURFACE};
+use crate::{RegistryPrompt, Ui, Workspace, action, missing_kind};
+
+fn modal_dialog(
+    title: &'static str,
+    on_cancel: impl Fn() + 'static,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    dialog().label(title).on_cancel(on_cancel).child(
+        view()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .bg(move || theme().foreground.opacity(0.25))
+            .child(content),
+    )
+}
+
+pub(crate) fn apply_prompt(
+    ui: &Ui,
+    state: &Workspace,
+    confirmation: &Confirmation,
+) -> impl IntoElement + use<> {
+    let title = "Apply over local changes?";
+    let mut panel = view()
+        .test_id("apply-prompt")
+        .p_5()
+        .gap_2()
+        .child(text(title).font_weight(FontWeight::SEMIBOLD));
+    for blocker in &confirmation.blockers {
+        let message = blocker.to_string();
+        panel =
+            panel.child(text(state.project().map_or(message.clone(), |project| {
+                project.display_message(&message)
+            })));
+    }
+    let confirm = ui.clone();
+    let discard = ui.clone();
+    let buttons = view()
+        .flex_row()
+        .gap_2()
+        .child(action("Apply", move || {
+            confirm.edit(|w| {
+                if let Some(confirmation) = w.prompt.take() {
+                    w.commit(Some(confirmation));
+                }
+            })
+        }))
+        .child(action("Cancel", move || discard.edit(Workspace::cancel)));
+    let cancel = ui.clone();
+    modal_dialog(
+        title,
+        move || cancel.edit(Workspace::cancel),
+        view()
+            .w(px(460.))
+            .max_h(px(400.))
+            .bg(move || theme().background)
+            .rounded_md()
+            .child(scroll().child(panel.child(buttons))),
+    )
+}
+
+pub(crate) fn registry_prompt(ui: &Ui, prompt: &RegistryPrompt) -> impl IntoElement + use<> {
+    let is_discard = matches!(prompt, RegistryPrompt::Discard(_));
+    let (title, message, label) = match prompt {
+        RegistryPrompt::Discard(_) => (
+            "Unsaved changes",
+            "Save your changes before leaving, or discard them?".to_owned(),
+            "Discard",
+        ),
+        RegistryPrompt::Delete(_, message) => ("Delete MCP definition?", message.clone(), "Delete"),
+        RegistryPrompt::Missing(kind, ids) => (
+            "Disable missing selections?",
+            format!(
+                "Disable {} missing {} in this project?",
+                ids.len(),
+                missing_kind(*kind)
+            ),
+            "Disable selections",
+        ),
+    };
+
+    let dismiss = ui.clone();
+    let cancel = ui.clone();
+    let confirm = ui.clone();
+    let save_confirm = ui.clone();
+    let add_preset = ui.add_preset;
+    let mut actions = view()
+        .flex_row()
+        .justify_end()
+        .gap_2()
+        .child(action("Cancel", move || {
+            cancel.edit(|w| w.registry_prompt = None)
+        }))
+        .child(action(label, move || {
+            confirm.edit(|w| match w.registry_prompt.take() {
+                Some(RegistryPrompt::Discard(destination)) => w.navigate(destination),
+                Some(RegistryPrompt::Delete(item, _)) => {
+                    if w.registry.delete(item) {
+                        add_preset.focus();
+                    }
+                    if !w.is_registry() {
+                        w.message = w.registry.error().unwrap_or_default().to_owned();
+                    }
+                }
+                Some(RegistryPrompt::Missing(kind, ids)) => {
+                    if let Some(intent) = w.project().map(|p| p.disable_missing(kind, ids)) {
+                        w.apply(intent);
+                    }
+                }
+                None => (),
+            })
+        }));
+
+    if is_discard {
+        actions = actions.child(
+            nsh_base::button()
+                .app_class(PRESSABLE)
+                .h(px(32.0))
+                .px(px(14.0))
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .bg(SAVE_SURFACE)
+                .text_color(SAVE_FOREGROUND)
+                .on_press(move || {
+                    save_confirm.edit(|w| {
+                        if let Some(RegistryPrompt::Discard(destination)) = w.registry_prompt.take()
+                            && w.registry.save_server()
+                        {
+                            w.navigate(destination);
+                        }
+                    })
+                })
+                .child(
+                    text("Save")
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD),
+                ),
+        );
+    }
+
+    modal_dialog(
+        title,
+        move || dismiss.edit(|w| w.registry_prompt = None),
+        view()
+            .max_w(px(460.0))
+            .p_5()
+            .gap_3()
+            .rounded_md()
+            .bg(|| theme().background)
+            .child(text(title).font_weight(FontWeight::SEMIBOLD))
+            .child(text(message))
+            .child(actions),
+    )
+}

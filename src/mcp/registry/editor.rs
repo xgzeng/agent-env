@@ -131,54 +131,39 @@ impl Snapshot {
     pub fn save(&self, edit: Edit<'_>) -> Result<SaveOutcome> {
         let parent = parent(&self.path)?;
         let file = filename(&self.path)?;
-        // Validate before creating anything for an absent configuration.
+        // Validate before creating anything for an absent configuration, reusing the result.
+        let mut prevalidated = None;
         if self.directory.is_none() {
             if directory(parent)?.is_some() {
                 return Ok(SaveOutcome::Stale);
             }
             match candidate(&self.registry, edit.clone()) {
-                CandidateOutcome::Ready(..) => {}
+                CandidateOutcome::Ready(r, c, b) => prevalidated = Some((r, c, b)),
                 CandidateOutcome::Stale => return Ok(SaveOutcome::Stale),
                 CandidateOutcome::Rejected(msg) => return Ok(SaveOutcome::Rejected(msg)),
             }
-            fs::create_dir_all(parent).context("cannot access MCP registry")?;
+            fs::create_dir_all(parent).context(ACCESS_ERR)?;
         }
         let Some(dir) = directory(parent)? else {
             return Ok(SaveOutcome::Stale);
         };
-        let dir_id = identity(&dir.metadata().context("cannot access MCP registry")?);
+        let dir_id = dir_identity(&dir)?;
         if self.directory.is_some_and(|old| old != dir_id) {
             return Ok(SaveOutcome::Stale);
         }
 
-        let lock = openat(
-            &dir,
-            "mcp.toml.lock",
-            FILE_FLAGS | OFlags::RDWR | OFlags::CREATE,
-            PRIVATE,
-        )
-        .map(File::from)
-        .map_err(io::Error::from)
-        .context("cannot access MCP registry")?;
-        if !lock
-            .metadata()
-            .context("cannot access MCP registry")?
-            .is_file()
-        {
-            bail!("Expected a regular MCP registry lock file.");
-        }
-        flock(&lock, FlockOperation::NonBlockingLockExclusive)
-            .map_err(io::Error::from)
-            .context("cannot access MCP registry")?;
-        let _lock = RegistryLock(lock);
+        let _lock = acquire_registry_lock(&dir)?;
         if read_at(&dir, file)? != self.revision {
             return Ok(SaveOutcome::Stale);
         }
 
-        let (registry, created, bytes) = match candidate(&self.registry, edit) {
-            CandidateOutcome::Ready(r, c, b) => (r, c, b),
-            CandidateOutcome::Stale => return Ok(SaveOutcome::Stale),
-            CandidateOutcome::Rejected(msg) => return Ok(SaveOutcome::Rejected(msg)),
+        let (registry, created, bytes) = match prevalidated {
+            Some(ready) => ready,
+            None => match candidate(&self.registry, edit) {
+                CandidateOutcome::Ready(r, c, b) => (r, c, b),
+                CandidateOutcome::Stale => return Ok(SaveOutcome::Stale),
+                CandidateOutcome::Rejected(msg) => return Ok(SaveOutcome::Rejected(msg)),
+            },
         };
         if registry == self.registry {
             return Ok(SaveOutcome::Saved {
@@ -187,62 +172,109 @@ impl Snapshot {
             });
         }
         let temp_name = format!(".mcp-{}.tmp", Uuid::new_v4());
-        let mut temp = openat(
-            &dir,
-            temp_name.as_str(),
-            FILE_FLAGS | OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
-            PRIVATE,
-        )
-        .map(File::from)
-        .map_err(io::Error::from)
-        .context("cannot access MCP registry")?;
-        let result: Result<SaveOutcome> = (|| {
-            temp.write_all(&bytes)
-                .context("cannot access MCP registry")?;
-            if let Some(revision) = &self.revision {
-                temp.set_permissions(fs::Permissions::from_mode(revision.mode & 0o777))
-                    .context("cannot access MCP registry")?;
-            }
-            temp.sync_all().context("cannot access MCP registry")?;
-            let metadata = temp.metadata().context("cannot access MCP registry")?;
-            let Some(live_dir) = directory(parent)? else {
-                return Ok(SaveOutcome::Stale);
-            };
-            if identity(&live_dir.metadata().context("cannot access MCP registry")?) != dir_id
-                || read_at(&dir, file)? != self.revision
-            {
-                return Ok(SaveOutcome::Stale);
-            }
-            if self.revision.is_none() {
-                if let Err(err) = linkat(&dir, temp_name.as_str(), &dir, file, AtFlags::empty()) {
-                    let error = io::Error::from(err);
-                    if error.kind() == io::ErrorKind::AlreadyExists {
-                        return Ok(SaveOutcome::Stale);
-                    }
-                    return Err(error).context("cannot access MCP registry");
-                }
-            } else {
-                renameat(&dir, temp_name.as_str(), &dir, file)
-                    .map_err(io::Error::from)
-                    .context("cannot access MCP registry")?;
-            }
-            Ok(SaveOutcome::Saved {
-                snapshot: Self {
-                    path: self.path.clone(),
-                    directory: Some(dir_id),
-                    revision: Some(Revision {
-                        bytes,
-                        identity: identity(&metadata),
-                        mode: metadata.mode(),
-                    }),
-                    registry,
-                },
-                created,
-            })
-        })();
+        let mut temp = open_temp_file(&dir, &temp_name)?;
+        let result = self.commit_temp_file(
+            parent, &dir, dir_id, file, &temp_name, &mut temp, registry, created, bytes,
+        );
         let _ = unlinkat(&dir, temp_name.as_str(), AtFlags::empty());
         result
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_temp_file(
+        &self,
+        parent: &Path,
+        dir: &File,
+        dir_id: (u64, u64),
+        file: &OsStr,
+        temp_name: &str,
+        temp: &mut File,
+        registry: Registry,
+        created: Option<String>,
+        bytes: Vec<u8>,
+    ) -> Result<SaveOutcome> {
+        let metadata =
+            write_and_sync_temp(temp, &bytes, self.revision.as_ref().map(|r| r.mode & 0o777))
+                .context(ACCESS_ERR)?;
+        let Some(live_dir) = directory(parent)? else {
+            return Ok(SaveOutcome::Stale);
+        };
+        if dir_identity(&live_dir)? != dir_id || read_at(dir, file)? != self.revision {
+            return Ok(SaveOutcome::Stale);
+        }
+        if self.revision.is_none() {
+            if let Err(err) = linkat(dir, temp_name, dir, file, AtFlags::empty()) {
+                let error = io::Error::from(err);
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    return Ok(SaveOutcome::Stale);
+                }
+                return Err(error).context(ACCESS_ERR);
+            }
+        } else {
+            renameat(dir, temp_name, dir, file)
+                .map_err(io::Error::from)
+                .context(ACCESS_ERR)?;
+        }
+        Ok(SaveOutcome::Saved {
+            snapshot: Self {
+                path: self.path.clone(),
+                directory: Some(dir_id),
+                revision: Some(Revision {
+                    bytes,
+                    identity: identity(&metadata),
+                    mode: metadata.mode(),
+                }),
+                registry,
+            },
+            created,
+        })
+    }
+}
+
+const ACCESS_ERR: &str = "cannot access MCP registry";
+
+fn dir_identity(dir: &File) -> Result<(u64, u64)> {
+    Ok(identity(&dir.metadata().context(ACCESS_ERR)?))
+}
+
+fn acquire_registry_lock(dir: &File) -> Result<RegistryLock> {
+    let lock = openat(
+        dir,
+        "mcp.toml.lock",
+        FILE_FLAGS | OFlags::RDWR | OFlags::CREATE,
+        PRIVATE,
+    )
+    .map(File::from)
+    .map_err(io::Error::from)
+    .context(ACCESS_ERR)?;
+    if !lock.metadata().context(ACCESS_ERR)?.is_file() {
+        bail!("Expected a regular MCP registry lock file.");
+    }
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)
+        .map_err(io::Error::from)
+        .context(ACCESS_ERR)?;
+    Ok(RegistryLock(lock))
+}
+
+fn open_temp_file(dir: &File, temp_name: &str) -> Result<File> {
+    openat(
+        dir,
+        temp_name,
+        FILE_FLAGS | OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+        PRIVATE,
+    )
+    .map(File::from)
+    .map_err(io::Error::from)
+    .context(ACCESS_ERR)
+}
+
+fn write_and_sync_temp(temp: &mut File, bytes: &[u8], mode: Option<u32>) -> io::Result<Metadata> {
+    temp.write_all(bytes)?;
+    if let Some(mode) = mode {
+        temp.set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    temp.sync_all()?;
+    temp.metadata()
 }
 
 fn parent(path: &Path) -> Result<&Path> {
@@ -270,7 +302,7 @@ fn directory(path: &Path) -> Result<Option<File>> {
     {
         Ok(dir) => Ok(Some(dir)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).context("cannot access MCP registry"),
+        Err(error) => Err(error).context(ACCESS_ERR),
     }
 }
 
@@ -281,15 +313,14 @@ fn read_at(dir: &File, name: &OsStr) -> Result<Option<Revision>> {
     {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error).context("cannot access MCP registry"),
+        Err(error) => return Err(error).context(ACCESS_ERR),
     };
-    let metadata = file.metadata().context("cannot access MCP registry")?;
+    let metadata = file.metadata().context(ACCESS_ERR)?;
     if !metadata.is_file() {
         bail!("Expected a regular MCP registry file.");
     }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .context("cannot access MCP registry")?;
+    file.read_to_end(&mut bytes).context(ACCESS_ERR)?;
     Ok(Some(Revision {
         bytes,
         identity: identity(&metadata),

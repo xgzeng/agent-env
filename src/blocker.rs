@@ -8,9 +8,6 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// Fingerprint key used for exact Phase 3a confirmation subset checks.
-pub type BlockerKey = ConfirmableBlocker;
-
 /// Class A unconditional hard blocker (never bypassed by `--force` or confirmation).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HardBlocker {
@@ -175,8 +172,7 @@ impl fmt::Display for ConfirmableBlocker {
                 fields,
                 ..
             } => {
-                let name = crate::agent::find(agent)
-                    .map_or(*agent, crate::agent::AgentAdapter::display_name);
+                let name = crate::agent::display_name(agent);
                 write!(f, "confirm MCP {action} for '{server}' in {name}{fields}")
             }
         }

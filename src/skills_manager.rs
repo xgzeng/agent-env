@@ -45,6 +45,15 @@ impl Catalog {
         out
     }
 
+    /// Returns [`Self::protected_paths`] using the process `HOME` environment variable.
+    #[must_use]
+    pub fn default_protected_paths(&self) -> Vec<PathBuf> {
+        let home = env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from);
+        self.protected_paths(home.as_deref())
+    }
+
     /// Finds a skill in the central catalog by exact name.
     pub fn find_skill(&self, name: &str) -> Option<&SkillInfo> {
         self.skills.iter().find(|s| s.name == name)

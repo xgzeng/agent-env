@@ -1,5 +1,7 @@
 //! Human-readable CLI output and error rendering.
 
+use std::fmt::Write as _;
+
 use agent_env::blocker::{ConfirmableBlocker, HardBlocker};
 use agent_env::config::Manifest;
 use agent_env::engine::{
@@ -9,19 +11,40 @@ use agent_env::engine::{
 use agent_env::git::GitAwareness;
 use agent_env::skills_manager::Catalog;
 
+/// Filter criteria for [`format_skill_list`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SkillListFilter<'a> {
+    pub enabled_only: bool,
+    pub global_only: bool,
+    pub drifted_only: bool,
+    pub preset: Option<&'a str>,
+    pub tag: Option<&'a str>,
+}
+
+impl SkillListFilter<'_> {
+    pub fn is_active(&self) -> bool {
+        self.enabled_only
+            || self.global_only
+            || self.drifted_only
+            || self.preset.is_some()
+            || self.tag.is_some()
+    }
+}
+
 /// Formats `agent-env status` output.
 pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
     let mut out = String::new();
-    out.push_str(&format!("Project: {}\n", state.project_root.display()));
-    out.push_str(&format!(
-        "Git awareness: {}\n",
+    let _ = writeln!(out, "Project: {}", state.project_root.display());
+    let _ = writeln!(
+        out,
+        "Git awareness: {}",
         format_git_awareness(&state.git_awareness)
-    ));
-    out.push_str(&format!("Auto-gitignore: {}\n", manifest.gitignore));
+    );
+    let _ = writeln!(out, "Auto-gitignore: {}", manifest.gitignore);
 
     if !state.missing_presets.is_empty() {
         let missing: Vec<_> = state.missing_presets.iter().cloned().collect();
-        out.push_str(&format!("Missing Preset(s): {}\n", missing.join(", ")));
+        let _ = writeln!(out, "Missing Preset(s): {}", missing.join(", "));
     }
 
     let enabled_count = state
@@ -36,9 +59,10 @@ pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
         .count();
     let global_count = state.skills.values().filter(|s| s.is_global).count();
 
-    out.push_str(&format!(
-        "Summary: {enabled_count} enabled · {drifted_count} drifted/repair · {global_count} global\n"
-    ));
+    let _ = writeln!(
+        out,
+        "Summary: {enabled_count} enabled · {drifted_count} drifted/repair · {global_count} global"
+    );
 
     out.push_str("\nPresets:\n");
     let enabled_presets: Vec<&str> = manifest.presets.enabled_keys().collect();
@@ -47,19 +71,10 @@ pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
     } else {
         for p in enabled_presets {
             if state.missing_presets.contains(p) {
-                out.push_str(&format!("  [!] {p} (Missing Preset)\n"));
+                let _ = writeln!(out, "  [!] {p} (Missing Preset)");
             } else if state.resolved_presets.contains(p) {
-                let members = state.preset_members.get(p).map(|m| m.len()).unwrap_or(0);
-                let active = state
-                    .preset_members
-                    .get(p)
-                    .map(|m| {
-                        m.iter()
-                            .filter(|s| state.effective_enabled.contains(*s))
-                            .count()
-                    })
-                    .unwrap_or(0);
-                out.push_str(&format!("  [x] {p} ({active}/{members} active)\n"));
+                let (active, members) = preset_active_counts(state, p);
+                let _ = writeln!(out, "  [x] {p} ({active}/{members} active)");
             }
         }
     }
@@ -69,13 +84,13 @@ pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
     for agent in &state.agents {
         let mark = if agent.project_disabled { "[ ]" } else { "[x]" };
         let note = agent_shared_note(agent);
-        out.push_str(&format!(
-            "  {mark} {} ({}) — {}{}\n",
+        let _ = writeln!(
+            out,
+            "  {mark} {} ({}) — {}{note}",
             agent.display_name,
             agent.key,
             agent_destination(agent),
-            note
-        ));
+        );
     }
 
     out.push_str("\nSkills:\n");
@@ -99,11 +114,12 @@ pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
         for skill in relevant {
             let prov = format_provenance(&skill.provenance);
             let global = if skill.is_global { " [Global]" } else { "" };
-            out.push_str(&format!(
-                "  - {}: {}{prov}{global}\n",
+            let _ = writeln!(
+                out,
+                "  - {}: {}{prov}{global}",
                 skill.name,
                 skill.status.label()
-            ));
+            );
         }
     }
 
@@ -111,45 +127,28 @@ pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
 }
 
 /// Formats `agent-env list` output.
-pub fn format_skill_list(
-    state: &ProjectState,
-    enabled_only: bool,
-    global_only: bool,
-    drifted_only: bool,
-    preset_filter: Option<&str>,
-    tag_filter: Option<&str>,
-) -> String {
-    let mut rows = Vec::new();
-    for skill in state.skills.values() {
-        if enabled_only && !skill.status.is_effectively_enabled() {
-            continue;
-        }
-        if global_only && !skill.is_global {
-            continue;
-        }
-        if drifted_only && !skill.status.is_drifted_or_repair() {
-            continue;
-        }
-        if let Some(p) = preset_filter {
-            let in_preset = skill
-                .catalog_entry
-                .as_ref()
-                .is_some_and(|c| c.presets.iter().any(|x| x == p));
-            if !in_preset {
-                continue;
-            }
-        }
-        if let Some(t) = tag_filter {
-            let has_tag = skill
-                .catalog_entry
-                .as_ref()
-                .is_some_and(|c| c.tags.iter().any(|x| x == t));
-            if !has_tag {
-                continue;
-            }
-        }
-        rows.push(skill);
-    }
+pub fn format_skill_list(state: &ProjectState, filter: SkillListFilter<'_>) -> String {
+    let rows: Vec<_> = state
+        .skills
+        .values()
+        .filter(|skill| {
+            (!filter.enabled_only || skill.status.is_effectively_enabled())
+                && (!filter.global_only || skill.is_global)
+                && (!filter.drifted_only || skill.status.is_drifted_or_repair())
+                && filter.preset.is_none_or(|p| {
+                    skill
+                        .catalog_entry
+                        .as_ref()
+                        .is_some_and(|c| c.presets.iter().any(|x| x == p))
+                })
+                && filter.tag.is_none_or(|t| {
+                    skill
+                        .catalog_entry
+                        .as_ref()
+                        .is_some_and(|c| c.tags.iter().any(|x| x == t))
+                })
+        })
+        .collect();
 
     if rows.is_empty() {
         return "No matching skills.\n".to_string();
@@ -164,11 +163,12 @@ pub fn format_skill_list(
         };
         let prov = format_provenance(&skill.provenance);
         let global = if skill.is_global { " · Global" } else { "" };
-        out.push_str(&format!(
-            "{mark} {:<24} {}{prov}{global}\n",
+        let _ = writeln!(
+            out,
+            "{mark} {:<24} {}{prov}{global}",
             skill.name,
             skill.status.label()
-        ));
+        );
     }
     out
 }
@@ -177,18 +177,15 @@ pub fn format_skill_list(
 pub fn format_preset_list(state: &ProjectState, catalog: &Catalog, manifest: &Manifest) -> String {
     let mut out = String::new();
     for preset in &catalog.presets {
-        let enabled = manifest.presets.is_enabled(&preset.name);
-        let mark = if enabled { "[x]" } else { "[ ]" };
-        let members = state.preset_members.get(&preset.name);
-        let total = members.map(|m| m.len()).unwrap_or(0);
-        let active = members
-            .map(|m| {
-                m.iter()
-                    .filter(|s| state.effective_enabled.contains(*s))
-                    .count()
-            })
-            .unwrap_or(0);
-        let overridden = members
+        let mark = if manifest.presets.is_enabled(&preset.name) {
+            "[x]"
+        } else {
+            "[ ]"
+        };
+        let (active, total) = preset_active_counts(state, &preset.name);
+        let overridden = state
+            .preset_members
+            .get(&preset.name)
             .map(|m| m.iter().filter(|s| manifest.skills.is_disabled(s)).count())
             .unwrap_or(0);
         let override_note = if overridden > 0 {
@@ -196,13 +193,14 @@ pub fn format_preset_list(state: &ProjectState, catalog: &Catalog, manifest: &Ma
         } else {
             String::new()
         };
-        out.push_str(&format!(
-            "{mark} {} ({active}/{total} active{override_note})\n",
+        let _ = writeln!(
+            out,
+            "{mark} {} ({active}/{total} active{override_note})",
             preset.name
-        ));
+        );
     }
     for missing in &state.missing_presets {
-        out.push_str(&format!("[!] {missing} (Missing Preset)\n"));
+        let _ = writeln!(out, "[!] {missing} (Missing Preset)");
     }
     if out.is_empty() {
         out.push_str("No presets found.\n");
@@ -212,8 +210,7 @@ pub fn format_preset_list(state: &ProjectState, catalog: &Catalog, manifest: &Ma
 
 /// Formats `agent-env agents list` output, including shared-directory notes.
 pub fn format_agents_list(state: &ProjectState) -> String {
-    let mut out = String::new();
-    out.push_str("Canonical directory: .agents/skills (always deployed)\n");
+    let mut out = String::from("Canonical directory: .agents/skills (always deployed)\n");
     if state.agents.is_empty() {
         out.push_str("No installed & globally-enabled non-canonical agents.\n");
         return out;
@@ -225,14 +222,13 @@ pub fn format_agents_list(state: &ProjectState) -> String {
             "active"
         };
         let note = agent_shared_note(agent);
-        out.push_str(&format!(
-            "- {} ({}) [{}]: {}{}\n",
+        let _ = writeln!(
+            out,
+            "- {} ({}) [{status}]: {}{note}",
             agent.key,
             agent.display_name,
-            status,
             agent_destination(agent),
-            note
-        ));
+        );
     }
     out
 }
@@ -323,13 +319,9 @@ pub(super) fn format_sync_preview(plan: &PlannedMutation) -> String {
 pub use agent_env::engine::{format_mcp_action, format_summary};
 
 pub(super) fn format_mcp_plan(plan: &agent_env::mcp::plan::Plan) -> String {
-    use std::fmt::Write;
-
     let mut output = String::new();
     for file in &plan.files {
-        let name = agent_env::agent::find(file.agent)
-            .map(agent_env::agent::AgentAdapter::display_name)
-            .unwrap_or(file.agent);
+        let name = agent_env::agent::display_name(file.agent);
         if file.pending && file.actions.is_empty() {
             let _ = writeln!(output, "Recover MCP config for {name}");
         }
@@ -350,8 +342,6 @@ pub(super) fn format_mcp_plan(plan: &agent_env::mcp::plan::Plan) -> String {
 }
 
 pub(super) fn format_mcp_status(plan: &agent_env::mcp::plan::Plan) -> String {
-    use std::fmt::Write;
-
     let mut output = String::new();
     if !plan.eligible_targets.is_empty() {
         let keys: Vec<_> = plan.eligible_targets.iter().copied().collect();
@@ -374,7 +364,7 @@ pub(super) fn format_mcp_status(plan: &agent_env::mcp::plan::Plan) -> String {
 pub fn format_hard_blockers(blockers: &[HardBlocker]) -> String {
     let mut out = String::from("Aborted due to hard blocker(s) (cannot proceed):\n");
     for b in blockers {
-        out.push_str(&format!("  - {b}\n"));
+        let _ = writeln!(out, "  - {b}");
     }
     out
 }
@@ -383,10 +373,22 @@ pub fn format_hard_blockers(blockers: &[HardBlocker]) -> String {
 pub fn format_confirmable_blockers(blockers: &[ConfirmableBlocker]) -> String {
     let mut out = String::from("Confirmation required before overwriting/deleting:\n");
     for b in blockers {
-        out.push_str(&format!("  - {b}\n"));
+        let _ = writeln!(out, "  - {b}");
     }
     out.push_str("Re-run with --force to confirm and apply these changes.\n");
     out
+}
+
+pub(super) fn format_partial_failure(
+    error: impl std::fmt::Display,
+    manifest_written: bool,
+    summary_text: &str,
+    pending: &[String],
+) -> String {
+    format!(
+        "{error}\nManifest saved: {manifest_written}\n{summary_text}Pending actions:\n{}",
+        pending.join("\n")
+    )
 }
 
 /// Renders a [`CommitOutcome`] to stdout/stderr or returns an error exit message.
@@ -410,13 +412,24 @@ pub fn render_outcome(
             summary,
             pending,
             error,
-        } => Err(format!(
-            "{error}\nManifest saved: {}\n{}Pending actions:\n{}",
+        } => Err(format_partial_failure(
+            error,
             summary.manifest_written,
-            format_summary(summary, state_after),
-            pending.join("\n")
+            &format_summary(summary, state_after),
+            pending,
         )),
     }
+}
+
+fn preset_active_counts(state: &ProjectState, preset_name: &str) -> (usize, usize) {
+    let Some(members) = state.preset_members.get(preset_name) else {
+        return (0, 0);
+    };
+    let active = members
+        .iter()
+        .filter(|s| state.effective_enabled.contains(*s))
+        .count();
+    (active, members.len())
 }
 
 fn agent_shared_note(agent: &agent_env::engine::AgentState) -> String {

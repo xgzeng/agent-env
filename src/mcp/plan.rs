@@ -6,12 +6,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
 
-use crate::agent::{self, AgentAdapter, McpEntry};
+use crate::agent::{self, AgentAdapter, McpEntry, RenderOutcome};
 use crate::blocker::ConfirmableBlocker;
 use crate::config::Manifest;
 use crate::skills_manager::Catalog;
 
-use super::adapters::RenderOutcome;
 use super::capabilities::Capabilities;
 use super::eligible_agents;
 use super::journal::{
@@ -197,12 +196,15 @@ pub fn plan(
 ) -> Plan {
     let state = State::read_snapshot(root, protected);
     let registry = registry::RegistryLoad::read(registry_path);
-    plan_from(
-        registry_path,
-        &registry,
+    plan_scoped_from(
+        PlanContext {
+            registry_path,
+            load: &registry,
+            manifest,
+            scope: None,
+            catalog,
+        },
         state,
-        manifest,
-        catalog,
         AgentAdapter::mcp_capabilities,
         |adapter| adapter.inspect_mcp(root, protected),
     )
@@ -282,11 +284,14 @@ impl Snapshot {
         servers: Option<&BTreeSet<String>>,
     ) -> Plan {
         plan_scoped_from(
-            path,
-            &self.registry,
+            PlanContext {
+                registry_path: path,
+                load: &self.registry,
+                manifest,
+                scope: servers,
+                catalog,
+            },
             Ok(self.state.clone()),
-            (manifest, servers),
-            catalog,
             AgentAdapter::mcp_capabilities,
             |adapter| {
                 self.agents
@@ -301,36 +306,27 @@ impl Snapshot {
     }
 }
 
-fn plan_from(
-    registry_path: &Path,
-    load: &registry::RegistryLoad,
-    state: Result<(State, Option<Fingerprint>)>,
-    manifest: &Manifest,
-    catalog: &Catalog,
-    capabilities: impl Fn(&'static dyn AgentAdapter) -> Capabilities,
-    inspect: impl Fn(&'static dyn AgentAdapter) -> Result<InspectedAgent>,
-) -> Plan {
-    plan_scoped_from(
-        registry_path,
-        load,
-        state,
-        (manifest, None),
-        catalog,
-        capabilities,
-        inspect,
-    )
+struct PlanContext<'a> {
+    registry_path: &'a Path,
+    load: &'a registry::RegistryLoad,
+    manifest: &'a Manifest,
+    scope: Option<&'a BTreeSet<String>>,
+    catalog: &'a Catalog,
 }
 
 fn plan_scoped_from(
-    registry_path: &Path,
-    load: &registry::RegistryLoad,
+    ctx: PlanContext<'_>,
     state: Result<(State, Option<Fingerprint>)>,
-    scope: (&Manifest, Option<&BTreeSet<String>>),
-    catalog: &Catalog,
     capabilities: impl Fn(&'static dyn AgentAdapter) -> Capabilities,
     inspect: impl Fn(&'static dyn AgentAdapter) -> Result<InspectedAgent>,
 ) -> Plan {
-    let (manifest, scope) = scope;
+    let PlanContext {
+        registry_path,
+        load,
+        manifest,
+        scope,
+        catalog,
+    } = ctx;
     let supported: BTreeSet<String> = agent::mcp_agents()
         .map(|adapter| adapter.key().to_owned())
         .collect();
@@ -401,11 +397,6 @@ fn plan_scoped_from(
         let mut owned = state.owned.get(key).cloned().unwrap_or_default();
         if let Some(scope) = scope {
             owned.retain(|id, _| scope.contains(id));
-            let pending_here =
-                pending.is_some_and(|p| p.entries.keys().any(|id| scope.contains(id)));
-            if owned.is_empty() && !pending_here && (!wants || known_selected.is_empty()) {
-                continue;
-            }
             if pending.is_some_and(|p| p.entries.keys().any(|id| !scope.contains(id))) {
                 plan.blockers.push(format!(
                     "Pending MCP work for another server in {}. Run agent-env sync --mcp to recover it.",
@@ -413,7 +404,11 @@ fn plan_scoped_from(
                 ));
                 continue;
             }
-        } else if owned.is_empty() && pending.is_none() && (!wants || known_selected.is_empty()) {
+        }
+        let has_pending = pending.is_some_and(|p| {
+            scope.is_none_or(|scope| p.entries.keys().any(|id| scope.contains(id)))
+        });
+        if owned.is_empty() && !has_pending && (!wants || known_selected.is_empty()) {
             continue;
         }
         let inputs = AgentPlanInputs {
@@ -451,6 +446,179 @@ struct AgentPlanInputs<'a> {
     disabled: &'a BTreeSet<String>,
 }
 
+struct PlannedEntry {
+    kind: ActionKind,
+    after: EntryState,
+    ownership: Ownership,
+    confirm: bool,
+    discarded_fields: Vec<String>,
+}
+
+fn replay_pending_recovery(
+    adapter: &'static dyn AgentAdapter,
+    pending: &PendingFile,
+    entries: &BTreeMap<String, McpEntry>,
+    owned: &mut BTreeMap<String, Fingerprint>,
+    file: &mut FilePlan,
+    blockers: &mut Vec<String>,
+) {
+    for (id, transition) in &pending.entries {
+        match transition.classify(entry_state(entries.get(id))) {
+            Recovery::Completed(ownership) => {
+                match ownership {
+                    Ownership::Managed(fingerprint) => {
+                        owned.insert(id.clone(), fingerprint);
+                    }
+                    Ownership::Removed => {
+                        owned.remove(id);
+                    }
+                }
+                file.actions.push(Action {
+                    server: id.clone(),
+                    kind: ActionKind::Recover,
+                    transition: transition.clone(),
+                    confirm: false,
+                    discarded_fields: Vec::new(),
+                });
+            }
+            Recovery::Pending => (),
+            Recovery::Conflict => {
+                let key = adapter.key();
+                let reason = format!(
+                    "conflicted interrupted write. To keep the native entry, review ownership with agent-env relinquish {key} {id}"
+                );
+                blockers.push(entry_error(adapter, id, &reason));
+                file.statuses
+                    .insert(id.clone(), DeploymentStatus::RecoveryConflict);
+            }
+        }
+    }
+}
+
+fn plan_desired_server(
+    inputs: &AgentPlanInputs<'_>,
+    id: &str,
+    live: Option<&McpEntry>,
+    baseline: Option<Fingerprint>,
+    edited: bool,
+    file: &mut FilePlan,
+    blockers: &mut Vec<String>,
+) -> Option<PlannedEntry> {
+    let adapter = inputs.adapter;
+    let server = &inputs.registry.servers[id];
+    let desired =
+        match adapter.preview_mcp_server_with_capabilities(id, server, inputs.capabilities) {
+            RenderOutcome::Rendered(entry) => entry,
+            RenderOutcome::Unsupported(reason) => {
+                blockers.push(entry_error(adapter, id, reason));
+                file.statuses
+                    .insert(id.to_owned(), DeploymentStatus::UnsupportedMapping);
+                return None;
+            }
+        };
+    let before = entry_state(live);
+    let fingerprint = desired.connection;
+    let ownership = Ownership::Managed(fingerprint);
+    if baseline.is_none() && live.is_some() {
+        if live.is_some_and(|l| l.full == desired.full) {
+            return Some(PlannedEntry {
+                kind: ActionKind::Adopt,
+                after: before,
+                ownership,
+                confirm: false,
+                discarded_fields: Vec::new(),
+            });
+        }
+        blockers.push(entry_error(adapter, id, "unmanaged entry does not match"));
+        file.statuses
+            .insert(id.to_owned(), DeploymentStatus::UnmanagedConflict);
+        return None;
+    }
+    if live.map(|e| e.connection) == Some(fingerprint) {
+        if edited {
+            return Some(PlannedEntry {
+                kind: ActionKind::Adopt,
+                after: before,
+                ownership,
+                confirm: true,
+                discarded_fields: Vec::new(),
+            });
+        }
+        file.statuses
+            .insert(id.to_owned(), DeploymentStatus::InSync);
+        return None;
+    }
+    let after = EntryState::Present(desired.full);
+    if before == after {
+        return Some(PlannedEntry {
+            kind: ActionKind::Adopt,
+            after,
+            ownership,
+            confirm: edited,
+            discarded_fields: Vec::new(),
+        });
+    }
+    file.changes.insert(id.to_owned(), Some(server.clone()));
+    let kind = if live.is_some() {
+        ActionKind::Update
+    } else {
+        ActionKind::Create
+    };
+    Some(PlannedEntry {
+        kind,
+        after,
+        ownership,
+        confirm: edited,
+        discarded_fields: Vec::new(),
+    })
+}
+
+fn plan_removed_server(
+    inputs: &AgentPlanInputs<'_>,
+    id: &str,
+    live: Option<&McpEntry>,
+    edited: bool,
+    file: &mut FilePlan,
+    blockers: &mut Vec<String>,
+) -> Option<PlannedEntry> {
+    if inputs.wants
+        && !inputs.disabled.contains(id)
+        && (inputs.selected.contains(id) || inputs.unresolved_preset)
+    {
+        let status = if inputs.selected.contains(id) {
+            DeploymentStatus::MissingDefinition
+        } else {
+            DeploymentStatus::UnresolvedPreset
+        };
+        file.statuses.insert(id.to_owned(), status);
+        return None;
+    }
+    if !inputs.capabilities.removal {
+        blockers.push(entry_error(
+            inputs.adapter,
+            id,
+            "MCP removal is unverified on this platform",
+        ));
+        file.statuses
+            .insert(id.to_owned(), DeploymentStatus::UnsupportedMapping);
+        return None;
+    }
+    let (kind, confirm, discarded_fields) = if let Some(entry) = live {
+        let fields = entry.unrelated_keys.clone();
+        file.changes.insert(id.to_owned(), None);
+        (ActionKind::Remove, edited || !fields.is_empty(), fields)
+    } else {
+        (ActionKind::Forget, false, Vec::new())
+    };
+    Some(PlannedEntry {
+        kind,
+        after: EntryState::Absent,
+        ownership: Ownership::Removed,
+        confirm,
+        discarded_fields,
+    })
+}
+
 fn plan_agent(
     inputs: AgentPlanInputs<'_>,
     (snapshot, entries): InspectedAgent,
@@ -468,39 +636,9 @@ fn plan_agent(
         statuses: BTreeMap::new(),
         changes: BTreeMap::new(),
     };
-    let mut owned = inputs.owned;
+    let mut owned = inputs.owned.clone();
     if let Some(pending) = inputs.pending {
-        for (id, transition) in &pending.entries {
-            match transition.classify(entry_state(entries.get(id))) {
-                Recovery::Completed(ownership) => {
-                    match ownership {
-                        Ownership::Managed(fingerprint) => {
-                            owned.insert(id.clone(), fingerprint);
-                        }
-                        Ownership::Removed => {
-                            owned.remove(id);
-                        }
-                    }
-                    file.actions.push(Action {
-                        server: id.clone(),
-                        kind: ActionKind::Recover,
-                        transition: transition.clone(),
-                        confirm: false,
-                        discarded_fields: Vec::new(),
-                    });
-                }
-                Recovery::Pending => (),
-                Recovery::Conflict => {
-                    let key = adapter.key();
-                    let reason = format!(
-                        "conflicted interrupted write. To keep the native entry, review ownership with agent-env relinquish {key} {id}"
-                    );
-                    blockers.push(entry_error(adapter, id, &reason));
-                    file.statuses
-                        .insert(id.clone(), DeploymentStatus::RecoveryConflict);
-                }
-            }
-        }
+        replay_pending_recovery(adapter, pending, &entries, &mut owned, &mut file, blockers);
     }
 
     let mut ids: BTreeSet<_> = owned.keys().cloned().collect();
@@ -514,98 +652,19 @@ fn plan_agent(
         let live = entries.get(&id);
         let before = entry_state(live);
         let baseline = owned.get(&id).copied();
-        let live_connection = live.map(|entry| entry.connection);
-        let edited = baseline.is_some() && live_connection != baseline;
-        let (kind, after, ownership, confirm, discarded_fields) =
-            if inputs.wants && inputs.known_selected.contains(&id) {
-                let server = &inputs.registry.servers[&id];
-                let desired = match adapter.preview_mcp_server_with_capabilities(
-                    &id,
-                    server,
-                    inputs.capabilities,
-                ) {
-                    RenderOutcome::Rendered(entry) => entry,
-                    RenderOutcome::Unsupported(reason) => {
-                        blockers.push(entry_error(adapter, &id, reason));
-                        file.statuses
-                            .insert(id, DeploymentStatus::UnsupportedMapping);
-                        continue;
-                    }
-                };
-                let fingerprint = desired.connection;
-                let ownership = Ownership::Managed(fingerprint);
-                if baseline.is_none() && live.is_some() {
-                    if live.is_some_and(|l| l.full == desired.full) {
-                        (ActionKind::Adopt, before, ownership, false, Vec::new())
-                    } else {
-                        blockers.push(entry_error(adapter, &id, "unmanaged entry does not match"));
-                        file.statuses
-                            .insert(id, DeploymentStatus::UnmanagedConflict);
-                        continue;
-                    }
-                } else if live_connection == Some(fingerprint) {
-                    if edited {
-                        (ActionKind::Adopt, before, ownership, true, Vec::new())
-                    } else {
-                        file.statuses.insert(id, DeploymentStatus::InSync);
-                        continue;
-                    }
-                } else {
-                    let after = EntryState::Present(desired.full);
-                    if before == after {
-                        (ActionKind::Adopt, after, ownership, edited, Vec::new())
-                    } else {
-                        file.changes.insert(id.clone(), Some(server.clone()));
-                        let kind = if live.is_some() {
-                            ActionKind::Update
-                        } else {
-                            ActionKind::Create
-                        };
-                        (kind, after, ownership, edited, Vec::new())
-                    }
-                }
-            } else {
-                if inputs.wants
-                    && !inputs.disabled.contains(&id)
-                    && (inputs.selected.contains(&id) || inputs.unresolved_preset)
-                {
-                    let status = if inputs.selected.contains(&id) {
-                        DeploymentStatus::MissingDefinition
-                    } else {
-                        DeploymentStatus::UnresolvedPreset
-                    };
-                    file.statuses.insert(id, status);
-                    continue;
-                }
-                if !inputs.capabilities.removal {
-                    blockers.push(entry_error(
-                        adapter,
-                        &id,
-                        "MCP removal is unverified on this platform",
-                    ));
-                    file.statuses
-                        .insert(id, DeploymentStatus::UnsupportedMapping);
-                    continue;
-                }
-                let (kind, confirm, discarded_fields) = if let Some(entry) = live {
-                    let fields = entry.unrelated_keys.clone();
-                    file.changes.insert(id.clone(), None);
-                    (ActionKind::Remove, edited || !fields.is_empty(), fields)
-                } else {
-                    (ActionKind::Forget, false, Vec::new())
-                };
-                (
-                    kind,
-                    EntryState::Absent,
-                    Ownership::Removed,
-                    confirm,
-                    discarded_fields,
-                )
-            };
+        let edited = baseline.is_some() && live.map(|e| e.connection) != baseline;
+        let planned = if inputs.wants && inputs.known_selected.contains(&id) {
+            plan_desired_server(&inputs, &id, live, baseline, edited, &mut file, blockers)
+        } else {
+            plan_removed_server(&inputs, &id, live, edited, &mut file, blockers)
+        };
+        let Some(planned) = planned else {
+            continue;
+        };
         let mut transition = Transition {
             before,
-            after,
-            ownership,
+            after: planned.after,
+            ownership: planned.ownership,
             approved: false,
         };
         transition.approved = inputs
@@ -614,10 +673,10 @@ fn plan_agent(
             .is_some_and(|previous| previous.approves(&transition, before));
         file.actions.push(Action {
             server: id,
-            kind,
+            kind: planned.kind,
             transition,
-            confirm,
-            discarded_fields,
+            confirm: planned.confirm,
+            discarded_fields: planned.discarded_fields,
         });
     }
     Ok(file)
@@ -672,12 +731,15 @@ bearer_token_env_var = "FIXTURE_TOKEN"
             for id in selected {
                 manifest.mcps.enable(*id);
             }
-            let result = plan_from(
-                &path,
-                &registry,
+            let result = plan_scoped_from(
+                PlanContext {
+                    registry_path: &path,
+                    load: &registry,
+                    manifest: &manifest,
+                    scope: None,
+                    catalog: &catalog,
+                },
                 Ok((State::default(), None)),
-                &manifest,
-                &catalog,
                 |_| Capabilities {
                     mappings: &[Mapping::Stdio],
                     removal: false,

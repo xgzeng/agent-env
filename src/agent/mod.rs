@@ -22,7 +22,6 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use rustix::fs::{Access, access};
 
-use crate::mcp::adapters::RenderOutcome;
 use crate::mcp::capabilities::Capabilities;
 use crate::mcp::exec::FaultPoint;
 use crate::mcp::journal::{Fingerprint, Staging};
@@ -55,6 +54,15 @@ impl SkillInstallDir {
             Self::None => "",
         }
     }
+}
+
+/// Result of previewing or rendering a registry server for an agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenderOutcome<T> {
+    /// Successfully rendered value.
+    Rendered(T),
+    /// Unavailable server-to-agent mapping (with no credential values).
+    Unsupported(&'static str),
 }
 
 /// Secret-safe fingerprints and unrelated-field metadata for an MCP server entry.
@@ -190,6 +198,12 @@ pub const BUILTIN: &[&dyn AgentAdapter] = &[&CodexAgent, &ClaudeCodeAgent, &Anti
 #[must_use]
 pub fn find(key: &str) -> Option<&'static dyn AgentAdapter> {
     BUILTIN.iter().copied().find(|adapter| adapter.key() == key)
+}
+
+/// Returns the human-readable display name for `key`, falling back to `key` if unknown.
+#[must_use]
+pub fn display_name(key: &str) -> &str {
+    find(key).map(AgentAdapter::display_name).unwrap_or(key)
 }
 
 /// Iterates over all built-in agents that support native MCP server management.

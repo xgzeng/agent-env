@@ -74,13 +74,11 @@ pub(super) fn handle_mouse_event(
             .get(index)
             .is_some_and(ListItem::is_selectable)
         {
-            app.selected_idx = index;
             app.search_cursor = None;
-            app.preview_scroll = 0;
+            app.select_index(index);
             if targets.rows.is_disclosure_column(position) {
                 app.fold_selected_preset(PresetFold::Toggle);
             }
-            app.refresh_selected_doc_cache();
         }
     } else {
         return false;
@@ -183,7 +181,7 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
         KeyCode::Char('q') => app.request_quit(),
         KeyCode::Char('?') => app.modal = ModalState::Help,
         KeyCode::Char('r') => app.sync_selected(),
-        KeyCode::Char(' ') => toggle_selected(app),
+        KeyCode::Char(' ') => app.toggle_selected(),
         KeyCode::Char('R') => {
             if let Err(e) = app.refresh_from_skills_manager() {
                 app.toast = Some(format!("Refresh failed: {e}"));
@@ -288,45 +286,5 @@ fn handle_navigation(app: &mut AppState, key: KeyEvent) {
         KeyCode::Char('g') => app.jump_top(),
         KeyCode::Char('G') => app.jump_bottom(),
         _ => {}
-    }
-}
-
-fn toggle_selected(app: &mut AppState) {
-    use agent_env::library::Kind;
-
-    if let Some(ListItem::Preset {
-        name,
-        mcp_id: Some(mcp_id),
-        ..
-    }) = app.selected_item().cloned()
-    {
-        let skill_row = app
-            .library
-            .get(&Kind::SkillPreset)
-            .and_then(|items| items.get(&name));
-        let mcp_row = app
-            .library
-            .get(&Kind::McpPreset)
-            .and_then(|items| items.get(&mcp_id));
-        if let (Some(s), Some(m)) = (skill_row, mcp_row)
-            && s.editable
-            && m.editable
-        {
-            let both_enabled = s.draft.enabled && m.draft.enabled;
-            app.apply_preset_pair(name, mcp_id, Some(!both_enabled));
-        }
-        return;
-    }
-    let (kind, id) = match app.selected_item().cloned() {
-        Some(ListItem::Preset { name, .. }) => (Kind::SkillPreset, name),
-        Some(ListItem::Skill { name, .. }) => (Kind::Skill, name),
-        Some(ListItem::McpPreset { id }) => (Kind::McpPreset, id),
-        Some(ListItem::McpServer { id, .. }) => (Kind::McpServer, id),
-        _ => return,
-    };
-    if let Some(row) = app.library.get(&kind).and_then(|items| items.get(&id))
-        && row.editable
-    {
-        app.apply_item(kind, id, Some(!row.draft.enabled));
     }
 }

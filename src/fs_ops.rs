@@ -241,20 +241,7 @@ pub fn generate_nonce_hex16() -> String {
     hasher.update(seq.to_le_bytes());
     let digest = hasher.finalize();
 
-    let mut out = String::with_capacity(16);
-    for byte in &digest[..8] {
-        out.push(hex_nibble(byte >> 4));
-        out.push(hex_nibble(byte & 0x0f));
-    }
-    out
-}
-
-fn hex_nibble(n: u8) -> char {
-    match n {
-        0..=9 => (b'0' + n) as char,
-        10..=15 => (b'a' + (n - 10)) as char,
-        _ => unreachable!(),
-    }
+    crate::hash::to_lower_hex(&digest[..8])
 }
 
 fn is_valid_nonce_hex16(nonce: &str) -> bool {
@@ -400,30 +387,21 @@ pub fn check_containment(
             }
             Some(ancestor) => match fs::symlink_metadata(ancestor) {
                 Ok(meta) => {
-                    if meta.file_type().is_symlink() {
-                        match fs::canonicalize(ancestor) {
-                            Ok(resolved) => {
-                                let mut full = resolved.clone();
-                                for seg in tail_rev.iter().rev() {
-                                    full.push(seg);
-                                }
-                                break (resolved, full);
-                            }
-                            Err(_) => {
-                                let link_dest = fs::read_link(ancestor)
-                                    .unwrap_or_else(|_| ancestor.to_path_buf());
-                                return Err(path_escapes_blocker(target, &link_dest));
-                            }
-                        }
+                    let resolved = if meta.file_type().is_symlink() {
+                        fs::canonicalize(ancestor).map_err(|_| {
+                            let link_dest =
+                                fs::read_link(ancestor).unwrap_or_else(|_| ancestor.to_path_buf());
+                            path_escapes_blocker(target, &link_dest)
+                        })?
                     } else {
-                        let resolved = fs::canonicalize(ancestor)
-                            .map_err(|_| path_escapes_blocker(target, ancestor))?;
-                        let mut full = resolved.clone();
-                        for seg in tail_rev.iter().rev() {
-                            full.push(seg);
-                        }
-                        break (resolved, full);
+                        fs::canonicalize(ancestor)
+                            .map_err(|_| path_escapes_blocker(target, ancestor))?
+                    };
+                    let mut full = resolved.clone();
+                    for seg in tail_rev.iter().rev() {
+                        full.push(seg);
                     }
+                    break (resolved, full);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     if let Some(name) = ancestor.file_name() {
@@ -442,16 +420,50 @@ pub fn check_containment(
         return Err(path_escapes_blocker(target, &resolved_ancestor));
     }
 
+    check_protected_overlap(target, &resolved_target, protected)?;
+
+    Ok(())
+}
+
+fn check_protected_overlap(
+    target: &Path,
+    resolved_target: &Path,
+    protected: &[PathBuf],
+) -> std::result::Result<(), HardBlocker> {
     for prot in protected {
         let prot_resolved = canonicalize_or_lexical(prot);
-        if resolved_target.starts_with(&prot_resolved)
-            || prot_resolved.starts_with(&resolved_target)
+        if resolved_target.starts_with(&prot_resolved) || prot_resolved.starts_with(resolved_target)
         {
             return Err(path_overlaps_blocker(target, prot));
         }
     }
-
     Ok(())
+}
+
+/// Checks that if `target` itself is a symlink, its resolved destination stays inside `canonical_root`.
+pub(crate) fn check_target_not_escaping_symlink(
+    target: &Path,
+    canonical_root: &Path,
+) -> Result<()> {
+    if let Ok(meta) = fs::symlink_metadata(target)
+        && meta.file_type().is_symlink()
+    {
+        let resolved = fs::canonicalize(target).map_err(|_| {
+            let link = fs::read_link(target).unwrap_or_else(|_| target.to_path_buf());
+            anyhow!("{}", path_escapes_blocker(target, &link))
+        })?;
+        if !resolved.starts_with(canonical_root) {
+            bail!("{}", path_escapes_blocker(target, &resolved));
+        }
+    }
+    Ok(())
+}
+
+/// Fsyncs a directory so renames and creations inside it are durable.
+pub(crate) fn sync_directory(path: &Path) -> Result<()> {
+    File::open(path)
+        .and_then(|file| file.sync_all())
+        .with_context(|| format!("syncing directory '{}'", path.display()))
 }
 
 /// Ensures `dir` exists as a contained real directory inside `canonical_root`,
@@ -462,19 +474,7 @@ pub fn ensure_dir_contained(
     protected: &[PathBuf],
 ) -> Result<PathBuf> {
     check_containment(dir, canonical_root, protected).map_err(|b| anyhow!("{b}"))?;
-
-    // Also check if `dir` itself already exists as a symlink before create_dir_all.
-    if let Ok(meta) = fs::symlink_metadata(dir)
-        && meta.file_type().is_symlink()
-    {
-        let resolved = fs::canonicalize(dir).map_err(|_| {
-            let link = fs::read_link(dir).unwrap_or_else(|_| dir.to_path_buf());
-            anyhow!("{}", path_escapes_blocker(dir, &link))
-        })?;
-        if !resolved.starts_with(canonical_root) {
-            bail!("{}", path_escapes_blocker(dir, &resolved));
-        }
-    }
+    check_target_not_escaping_symlink(dir, canonical_root)?;
 
     fs::create_dir_all(dir).with_context(|| format!("creating directory '{}'", dir.display()))?;
 
@@ -483,12 +483,7 @@ pub fn ensure_dir_contained(
     if !resolved.starts_with(canonical_root) {
         bail!("{}", path_escapes_blocker(dir, &resolved));
     }
-    for prot in protected {
-        let prot_resolved = canonicalize_or_lexical(prot);
-        if resolved.starts_with(&prot_resolved) || prot_resolved.starts_with(&resolved) {
-            bail!("{}", path_overlaps_blocker(dir, prot));
-        }
-    }
+    check_protected_overlap(dir, &resolved, protected).map_err(|b| anyhow!("{b}"))?;
     Ok(resolved)
 }
 
@@ -769,7 +764,7 @@ pub fn cleanup_recorded_entries(
     Ok(None)
 }
 
-fn remove_any_entry(path: &Path) -> Result<()> {
+pub(crate) fn remove_any_entry(path: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(path).with_context(|| format!("stat '{}'", path.display()))?;
     if meta.is_dir() && !meta.file_type().is_symlink() {
         fs::remove_dir_all(path)

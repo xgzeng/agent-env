@@ -1,6 +1,5 @@
 //! Registry-independent resolution of project MCP selections and target agents.
 
-pub mod adapters;
 pub mod capabilities;
 pub mod commands;
 pub mod exec;

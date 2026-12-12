@@ -26,64 +26,113 @@ pub struct Registry {
     pub presets: BTreeMap<String, Preset>,
 }
 
+fn display_key<'a>(id: &'a str, name: Option<&'a str>) -> &'a str {
+    name.map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(id)
+}
+
+fn resolve_id<'a, T>(
+    map: &'a BTreeMap<String, T>,
+    key: &str,
+    name: fn(&T) -> Option<&str>,
+) -> Option<&'a str> {
+    map.iter()
+        .find(|(id, item)| display_key(id, name(item)) == key)
+        .map(|(id, _)| id.as_str())
+        .or_else(|| map.get_key_value(key).map(|(id, _)| id.as_str()))
+}
+
+fn looks_like_uuid(word: &str) -> bool {
+    word.len() == 36
+        && word.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
 impl Registry {
     /// Human-readable manifest key for a preset (`name` when non-empty, else registry `id`).
     #[must_use]
     pub fn preset_key<'a>(&'a self, id: &'a str) -> &'a str {
-        self.presets
-            .get(id)
-            .and_then(|preset| preset.name.as_deref())
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .unwrap_or(id)
+        display_key(
+            id,
+            self.presets
+                .get(id)
+                .and_then(|preset| preset.name.as_deref()),
+        )
     }
 
     /// Human-readable manifest key for a server (`name` when non-empty, else registry `id`).
     #[must_use]
     pub fn server_key<'a>(&'a self, id: &'a str) -> &'a str {
-        self.servers
-            .get(id)
-            .and_then(|server| server.name.as_deref())
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .unwrap_or(id)
+        display_key(
+            id,
+            self.servers
+                .get(id)
+                .and_then(|server| server.name.as_deref()),
+        )
     }
 
     /// Human-readable manifest keys for all presets defined in this registry.
     #[must_use]
     pub fn preset_keys(&self) -> BTreeSet<String> {
         self.presets
-            .keys()
-            .map(|id| self.preset_key(id).to_owned())
+            .iter()
+            .map(|(id, preset)| display_key(id, preset.name.as_deref()).to_owned())
             .collect()
     }
 
     /// Resolves a preset reference (either its human-readable name or registry ID) to its registry ID.
     #[must_use]
     pub fn resolve_preset_id<'a>(&'a self, key: &str) -> Option<&'a str> {
-        self.presets
-            .iter()
-            .find(|(id, _)| self.preset_key(id) == key)
-            .map(|(id, _)| id.as_str())
-            .or_else(|| {
-                self.presets
-                    .contains_key(key)
-                    .then(|| self.presets.get_key_value(key).unwrap().0.as_str())
-            })
+        resolve_id(&self.presets, key, |preset| preset.name.as_deref())
     }
 
     /// Resolves a server reference (either its human-readable name or registry ID) to its registry ID.
     #[must_use]
     pub fn resolve_server_id<'a>(&'a self, key: &str) -> Option<&'a str> {
-        self.servers
-            .iter()
-            .find(|(id, _)| self.server_key(id) == key)
-            .map(|(id, _)| id.as_str())
-            .or_else(|| {
-                self.servers
-                    .contains_key(key)
-                    .then(|| self.servers.get_key_value(key).unwrap().0.as_str())
-            })
+        resolve_id(&self.servers, key, |server| server.name.as_deref())
+    }
+
+    /// Replaces any UUID-shaped tokens in `message` with matching server or preset display names.
+    #[must_use]
+    pub fn replace_uuid_labels(&self, message: &str) -> String {
+        let mut result = String::with_capacity(message.len());
+        for token in
+            message.split_inclusive(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        {
+            let word = token
+                .trim_end_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+            if looks_like_uuid(word) {
+                let label = self
+                    .servers
+                    .get(word)
+                    .and_then(|server| server.name.as_deref())
+                    .or_else(|| {
+                        self.presets
+                            .get(word)
+                            .and_then(|preset| preset.name.as_deref())
+                    })
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("unavailable MCP item");
+                result.push_str(label);
+                result.push_str(&token[word.len()..]);
+            } else {
+                result.push_str(token);
+            }
+        }
+        result
+    }
+
+    /// Returns whether `word` has the canonical 36-character hyphenated UUID shape.
+    #[must_use]
+    pub fn is_uuid_like(word: &str) -> bool {
+        looks_like_uuid(word)
     }
 
     /// Resolves project server selections against the definitions currently available.
@@ -160,6 +209,14 @@ pub struct Preset {
     pub members: BTreeSet<String>,
 }
 
+impl Preset {
+    /// Returns the trimmed display name when present and non-empty, or `fallback`.
+    #[must_use]
+    pub fn display_name<'a>(&'a self, fallback: &'a str) -> &'a str {
+        display_key(fallback, self.name.as_deref())
+    }
+}
+
 /// A centrally defined MCP server.
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -170,6 +227,14 @@ pub struct Server {
     pub description: Option<String>,
     /// Process or endpoint and its credential references.
     pub connection: Connection,
+}
+
+impl Server {
+    /// Returns the trimmed display name when present and non-empty, or `fallback`.
+    #[must_use]
+    pub fn display_name<'a>(&'a self, fallback: &'a str) -> &'a str {
+        display_key(fallback, self.name.as_deref())
+    }
 }
 
 impl std::fmt::Debug for Server {
@@ -220,10 +285,26 @@ pub enum Connection {
 
 impl Connection {
     /// Returns the transport family of this definition.
-    pub fn transport(&self) -> Transport {
+    #[must_use]
+    pub const fn transport(&self) -> Transport {
         match self {
             Self::Stdio { .. } => Transport::Stdio,
             Self::Http { .. } => Transport::Http,
+        }
+    }
+
+    /// Formats a concise transport summary (`stdio: <command> [args]` or `http: <url>`).
+    #[must_use]
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Stdio { command, args, .. } => {
+                if args.is_empty() {
+                    format!("stdio: {command}")
+                } else {
+                    format!("stdio: {command} {}", args.join(" "))
+                }
+            }
+            Self::Http { url, .. } => format!("http: {url}"),
         }
     }
 }

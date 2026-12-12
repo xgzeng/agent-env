@@ -7,10 +7,10 @@ use anyhow::{Result, anyhow, bail};
 
 use crate::agent::{self, AgentAdapter};
 use crate::config::{self, Manifest};
-use crate::fs_ops::{LockOutcome, ProjectLock};
+use crate::fs_ops::{LockOutcome, ProjectLock, sync_directory};
 use crate::skills_manager::Catalog;
 
-use super::exec::{Approval, Outcome, apply_locked, sync_directory};
+use super::exec::{Approval, Outcome, apply_locked};
 use super::journal::{EntryState, Fingerprint, Recovery, State};
 use super::plan::{Plan, plan};
 use super::registry::{self, valid_id};
@@ -26,6 +26,31 @@ pub enum SelectionChange {
     EnablePreset(String),
     /// Remove the preset selection, retaining per-server overrides.
     DisablePreset(String),
+}
+
+impl SelectionChange {
+    /// Returns the raw selection key (name or ID).
+    #[must_use]
+    pub fn key(&self) -> &str {
+        match self {
+            Self::EnableServer(id)
+            | Self::DisableServer(id)
+            | Self::EnablePreset(id)
+            | Self::DisablePreset(id) => id,
+        }
+    }
+
+    /// Returns whether this change enables an entry (and therefore requires a valid registry).
+    #[must_use]
+    pub const fn is_enable(&self) -> bool {
+        matches!(self, Self::EnableServer(_) | Self::EnablePreset(_))
+    }
+
+    /// Returns whether this change targets an MCP preset (rather than a server).
+    #[must_use]
+    pub const fn is_preset(&self) -> bool {
+        matches!(self, Self::EnablePreset(_) | Self::DisablePreset(_))
+    }
 }
 
 /// Resolves the per-user registry path from the same home as the CLI catalog.
@@ -52,10 +77,7 @@ fn acquire_lock(root: &Path, protected: &[PathBuf]) -> Result<ProjectLock> {
 /// Computes protected user and catalog paths for an MCP operation.
 #[must_use]
 pub fn protected_paths(catalog: &Catalog) -> Vec<PathBuf> {
-    let home = env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from);
-    catalog.protected_paths(home.as_deref())
+    catalog.default_protected_paths()
 }
 
 /// Stages a batch of selections under the project lock without applying native config changes.
@@ -73,9 +95,6 @@ pub fn stage_selections(
     let original = Manifest::load(root)?;
     let mut updated = original.clone();
     change_selections(&mut updated, changes, registry_path)?;
-    updated.normalize();
-    let mut original = original;
-    original.normalize();
     if updated == original {
         return Ok(false);
     }
@@ -102,12 +121,7 @@ fn change_selections(
     changes: &[SelectionChange],
     registry_path: &Path,
 ) -> Result<()> {
-    let requires_registry = changes.iter().any(|change| {
-        matches!(
-            change,
-            SelectionChange::EnableServer(_) | SelectionChange::EnablePreset(_)
-        )
-    });
+    let requires_registry = changes.iter().any(SelectionChange::is_enable);
     let registry = if requires_registry {
         registry::load(registry_path)?
     } else {
@@ -128,84 +142,60 @@ pub(crate) fn change_selections_from_registry(
 ) -> Result<()> {
     let mut resolved = Vec::with_capacity(changes.len());
     for change in changes {
-        let key = match change {
-            SelectionChange::EnableServer(id)
-            | SelectionChange::DisableServer(id)
-            | SelectionChange::EnablePreset(id)
-            | SelectionChange::DisablePreset(id) => id,
-        };
+        let key = change.key();
         if !valid_selection_key(key) {
             bail!("MCP apply stopped: invalid MCP selection name");
         }
-        let manifest_key = match (change, registry) {
-            (SelectionChange::EnableServer(key), Some(registry)) => {
-                let Some(id) = registry.resolve_server_id(key) else {
-                    bail!("MCP apply stopped: unknown MCP selection '{key}'");
+        let manifest_key = match registry {
+            None if change.is_enable() => bail!(
+                "MCP apply stopped: MCP registry is missing at '{}'",
+                registry_path.display()
+            ),
+            None => key.to_owned(),
+            Some(registry) => {
+                let resolved_key = if change.is_preset() {
+                    registry
+                        .resolve_preset_id(key)
+                        .map(|id| registry.preset_key(id))
+                } else {
+                    registry
+                        .resolve_server_id(key)
+                        .map(|id| registry.server_key(id))
                 };
-                registry.server_key(id).to_owned()
-            }
-            (SelectionChange::EnablePreset(key), Some(registry)) => {
-                let Some(id) = registry.resolve_preset_id(key) else {
-                    bail!("MCP apply stopped: unknown MCP selection '{key}'");
-                };
-                registry.preset_key(id).to_owned()
-            }
-            (SelectionChange::EnableServer(_) | SelectionChange::EnablePreset(_), None) => {
-                bail!(
-                    "MCP apply stopped: MCP registry is missing at '{}'",
-                    registry_path.display()
-                );
-            }
-            (SelectionChange::DisableServer(key), Some(registry)) => registry
-                .resolve_server_id(key)
-                .map_or_else(|| key.clone(), |id| registry.server_key(id).to_owned()),
-            (SelectionChange::DisablePreset(key), Some(registry)) => registry
-                .resolve_preset_id(key)
-                .map_or_else(|| key.clone(), |id| registry.preset_key(id).to_owned()),
-            (SelectionChange::DisableServer(key) | SelectionChange::DisablePreset(key), None) => {
-                key.clone()
+                match resolved_key {
+                    Some(canonical) => canonical.to_owned(),
+                    None if change.is_enable() => {
+                        bail!("MCP apply stopped: unknown MCP selection '{key}'")
+                    }
+                    None => key.to_owned(),
+                }
             }
         };
         resolved.push((change, manifest_key));
     }
     for (change, manifest_key) in resolved {
+        let raw = change.key();
+        let target = if change.is_preset() {
+            &mut manifest.presets
+        } else {
+            &mut manifest.mcps
+        };
+        if raw != manifest_key {
+            target.remove(raw);
+        }
         match change {
-            SelectionChange::EnableServer(raw) => {
-                if raw != &manifest_key {
-                    manifest.mcps.remove(raw);
-                }
-                manifest.mcps.enable(manifest_key);
+            SelectionChange::EnableServer(_) | SelectionChange::EnablePreset(_) => {
+                target.enable(manifest_key);
             }
-            SelectionChange::DisableServer(raw) => {
-                if raw != &manifest_key {
-                    manifest.mcps.remove(raw);
-                }
-                manifest.mcps.disable(manifest_key);
+            SelectionChange::DisableServer(_) => {
+                target.disable(manifest_key);
             }
-            SelectionChange::EnablePreset(raw) => {
-                if raw != &manifest_key {
-                    manifest.presets.remove(raw);
-                }
-                manifest.presets.enable(manifest_key);
-            }
-            SelectionChange::DisablePreset(raw) => {
-                manifest.presets.remove(raw);
-                manifest.presets.remove(&manifest_key);
+            SelectionChange::DisablePreset(_) => {
+                target.remove(&manifest_key);
             }
         }
     }
     Ok(())
-}
-
-pub(crate) fn apply_selection(manifest: &mut Manifest, change: &SelectionChange) {
-    match change {
-        SelectionChange::EnableServer(id) => manifest.mcps.enable(id.clone()),
-        SelectionChange::DisableServer(id) => manifest.mcps.disable(id.clone()),
-        SelectionChange::EnablePreset(id) => manifest.presets.enable(id.clone()),
-        SelectionChange::DisablePreset(id) => {
-            manifest.presets.remove(id);
-        }
-    }
 }
 
 /// Applies only MCP work while bypassing the skill planner and ledger.

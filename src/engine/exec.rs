@@ -111,10 +111,7 @@ pub fn commit_mutation(
     confirmed: Option<&HashSet<ConfirmableBlocker>>,
     force: bool,
 ) -> Result<CommitOutcome> {
-    let home = std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
-    let protected = catalog.protected_paths(home.as_deref());
+    let protected = catalog.default_protected_paths();
     let mut hook = FaultHook::None;
     commit_mutation_with_hook(
         project_root,
@@ -125,6 +122,39 @@ pub fn commit_mutation(
         &protected,
         &mut hook,
     )
+}
+
+fn check_confirmation(
+    plan: &PlannedMutation,
+    confirmed: Option<&HashSet<ConfirmableBlocker>>,
+    force: bool,
+    revised: bool,
+) -> Option<CommitOutcome> {
+    if force || plan.confirmable_blockers.is_empty() {
+        return None;
+    }
+    let current_set: HashSet<_> = plan.confirmable_blockers.iter().cloned().collect();
+    if confirmed.is_some_and(|c| current_set.is_subset(c)) {
+        return None;
+    }
+    Some(CommitOutcome::NeedsConfirmation {
+        plan: Box::new(plan.clone()),
+        blockers: plan.confirmable_blockers.clone(),
+        revised,
+    })
+}
+
+fn partial_outcome(
+    progress: ApplyProgress,
+    plan: &PlannedMutation,
+    error: String,
+) -> CommitOutcome {
+    let pending = progress.pending(plan);
+    CommitOutcome::Partial {
+        summary: progress.summary,
+        pending,
+        error,
+    }
 }
 
 /// Commits a planned mutation with explicit `protected` paths and a deterministic [`FaultHook`].
@@ -142,17 +172,8 @@ pub fn commit_mutation_with_hook(
     if !plan.hard_blockers.is_empty() {
         return Ok(CommitOutcome::HardBlocked(plan.hard_blockers.clone()));
     }
-
-    if !force && !plan.confirmable_blockers.is_empty() {
-        let current_set: HashSet<_> = plan.confirmable_blockers.iter().cloned().collect();
-        let all_confirmed = confirmed.is_some_and(|c| current_set.is_subset(c));
-        if !all_confirmed {
-            return Ok(CommitOutcome::NeedsConfirmation {
-                plan: Box::new(plan.clone()),
-                blockers: plan.confirmable_blockers.clone(),
-                revised: false,
-            });
-        }
+    if let Some(outcome) = check_confirmation(plan, confirmed, force, false) {
+        return Ok(outcome);
     }
 
     // Fast path for clean no-op mutations with no leftover pending cleanup and no fault hooks:
@@ -190,65 +211,11 @@ pub fn commit_mutation_with_hook(
         LockOutcome::Blocked(hb) => return Ok(CommitOutcome::HardBlocked(vec![hb])),
     };
 
-    let toml_path = Manifest::path_in(project_root);
-    if config::snapshot_hash(&toml_path)? != plan.toml_snapshot {
-        return Ok(CommitOutcome::HardBlocked(vec![
-            HardBlocker::stale_snapshot(".agent-env.toml"),
-        ]));
-    }
-    if StateLedger::read_snapshot(project_root, protected)?.1 != plan.ledger_snapshot {
-        return Ok(CommitOutcome::HardBlocked(vec![
-            HardBlocker::stale_snapshot(ProjectLock::REL_PATH),
-        ]));
-    }
-
     let refreshed_plan =
-        plan_mutation_with_protected(project_root, catalog, &plan.intent, protected)?;
-    if !refreshed_plan.hard_blockers.is_empty() {
-        return Ok(CommitOutcome::HardBlocked(refreshed_plan.hard_blockers));
-    }
-
-    if let MutationIntent::Select { registry_path, .. } = &plan.intent
-        && plan.target_manifest != refreshed_plan.target_manifest
-    {
-        return Ok(CommitOutcome::HardBlocked(vec![
-            HardBlocker::stale_snapshot(registry_path.display()),
-        ]));
-    }
-
-    if plan
-        .mcp
-        .as_ref()
-        .map(|plan| (&plan.files, plan.state_snapshot))
-        != refreshed_plan
-            .mcp
-            .as_ref()
-            .map(|plan| (&plan.files, plan.state_snapshot))
-    {
-        let blockers = refreshed_plan.confirmable_blockers.clone();
-        return Ok(CommitOutcome::NeedsConfirmation {
-            plan: Box::new(refreshed_plan),
-            blockers,
-            revised: true,
-        });
-    }
-
-    if !force && !refreshed_plan.confirmable_blockers.is_empty() {
-        let current_set: HashSet<_> = refreshed_plan
-            .confirmable_blockers
-            .iter()
-            .cloned()
-            .collect();
-        let subset_ok = confirmed.is_some_and(|c| current_set.is_subset(c));
-        if !subset_ok {
-            let blockers = refreshed_plan.confirmable_blockers.clone();
-            return Ok(CommitOutcome::NeedsConfirmation {
-                plan: Box::new(refreshed_plan),
-                blockers,
-                revised: true,
-            });
-        }
-    }
+        match revalidate_under_lock(project_root, catalog, plan, confirmed, force, protected)? {
+            Ok(plan) => plan,
+            Err(outcome) => return Ok(outcome),
+        };
 
     if let FaultHook::AfterLockedRePreflight(callback) = hook
         && let Some(callback) = callback.take()
@@ -290,28 +257,75 @@ pub fn commit_mutation_with_hook(
     );
     match remaining {
         Ok(ApplyOutcome::Applied) => Ok(CommitOutcome::Applied(progress.summary)),
-        Ok(ApplyOutcome::Blocked(blocker)) => {
-            if refreshed_plan.mcp.is_some() {
-                let pending = progress.pending(&refreshed_plan);
-                Ok(CommitOutcome::Partial {
-                    summary: progress.summary,
-                    pending,
-                    error: blocker.to_string(),
-                })
-            } else {
-                Ok(CommitOutcome::HardBlocked(vec![blocker]))
-            }
-        }
-        Err(error) if refreshed_plan.mcp.is_some() => {
-            let pending = progress.pending(&refreshed_plan);
-            Ok(CommitOutcome::Partial {
-                summary: progress.summary,
-                pending,
-                error: format!("{error:#}"),
-            })
-        }
+        Ok(ApplyOutcome::Blocked(blocker)) if refreshed_plan.mcp.is_some() => Ok(partial_outcome(
+            progress,
+            &refreshed_plan,
+            blocker.to_string(),
+        )),
+        Ok(ApplyOutcome::Blocked(blocker)) => Ok(CommitOutcome::HardBlocked(vec![blocker])),
+        Err(error) if refreshed_plan.mcp.is_some() => Ok(partial_outcome(
+            progress,
+            &refreshed_plan,
+            format!("{error:#}"),
+        )),
         Err(error) => Err(error),
     }
+}
+
+fn revalidate_under_lock(
+    project_root: &Path,
+    catalog: &Catalog,
+    plan: &PlannedMutation,
+    confirmed: Option<&HashSet<ConfirmableBlocker>>,
+    force: bool,
+    protected: &[PathBuf],
+) -> Result<std::result::Result<PlannedMutation, CommitOutcome>> {
+    let toml_path = Manifest::path_in(project_root);
+    if config::snapshot_hash(&toml_path)? != plan.toml_snapshot {
+        return Ok(Err(CommitOutcome::HardBlocked(vec![
+            HardBlocker::stale_snapshot(".agent-env.toml"),
+        ])));
+    }
+    if StateLedger::read_snapshot(project_root, protected)?.1 != plan.ledger_snapshot {
+        return Ok(Err(CommitOutcome::HardBlocked(vec![
+            HardBlocker::stale_snapshot(ProjectLock::REL_PATH),
+        ])));
+    }
+
+    let refreshed_plan =
+        plan_mutation_with_protected(project_root, catalog, &plan.intent, protected)?;
+    if !refreshed_plan.hard_blockers.is_empty() {
+        return Ok(Err(CommitOutcome::HardBlocked(
+            refreshed_plan.hard_blockers,
+        )));
+    }
+    if let MutationIntent::Select { registry_path, .. } = &plan.intent
+        && plan.target_manifest != refreshed_plan.target_manifest
+    {
+        return Ok(Err(CommitOutcome::HardBlocked(vec![
+            HardBlocker::stale_snapshot(registry_path.display()),
+        ])));
+    }
+
+    if plan.mcp.as_ref().map(|p| (&p.files, p.state_snapshot))
+        != refreshed_plan
+            .mcp
+            .as_ref()
+            .map(|p| (&p.files, p.state_snapshot))
+    {
+        let blockers = refreshed_plan.confirmable_blockers.clone();
+        return Ok(Err(CommitOutcome::NeedsConfirmation {
+            plan: Box::new(refreshed_plan),
+            blockers,
+            revised: true,
+        }));
+    }
+
+    if let Some(outcome) = check_confirmation(&refreshed_plan, confirmed, force, true) {
+        return Ok(Err(outcome));
+    }
+
+    Ok(Ok(refreshed_plan))
 }
 
 enum ApplyOutcome {
@@ -383,7 +397,7 @@ fn apply_deployments(
         .as_ref()
         .is_some_and(crate::mcp::plan::Plan::has_changes)
     {
-        crate::mcp::exec::sync_directory(project_root)?;
+        crate::fs_ops::sync_directory(project_root)?;
     }
 
     // Phase 3c: Recover skill cleanup and deploy skills only for skill-inclusive actions.
@@ -571,45 +585,20 @@ fn execute_skill_op(
             }
 
             reconcile_symlinks(project_root, canonical_root, protected, op, &canonical_dest)?;
-
             ledger
                 .pending_cleanup
                 .retain(|r| r != &tmp_rec && r != &old_rec);
-            ledger.deployed.insert(
-                op.skill.clone(),
-                DeployedSkill {
-                    content_hash: central_hash.clone(),
-                    deployed_at: now_utc_rfc3339(),
-                    links: op.desired_links.iter().cloned().collect(),
-                },
-            );
-            ledger.save(lock, protected)?;
+            record_deployed_skill(ledger, op, central_hash, lock, protected)?;
             summary.copied_or_updated.push(op.skill.clone());
         }
         SkillOpKind::AdoptAndRecord { central_hash } => {
             reconcile_symlinks(project_root, canonical_root, protected, op, &canonical_dest)?;
-            ledger.deployed.insert(
-                op.skill.clone(),
-                DeployedSkill {
-                    content_hash: central_hash.clone(),
-                    deployed_at: now_utc_rfc3339(),
-                    links: op.desired_links.iter().cloned().collect(),
-                },
-            );
-            ledger.save(lock, protected)?;
+            record_deployed_skill(ledger, op, central_hash, lock, protected)?;
             summary.adopted.push(op.skill.clone());
         }
         SkillOpKind::RepairHashAndLinks { central_hash } => {
             reconcile_symlinks(project_root, canonical_root, protected, op, &canonical_dest)?;
-            ledger.deployed.insert(
-                op.skill.clone(),
-                DeployedSkill {
-                    content_hash: central_hash.clone(),
-                    deployed_at: now_utc_rfc3339(),
-                    links: op.desired_links.iter().cloned().collect(),
-                },
-            );
-            ledger.save(lock, protected)?;
+            record_deployed_skill(ledger, op, central_hash, lock, protected)?;
             summary.repaired_links.push(op.skill.clone());
         }
         SkillOpKind::ReconcileLinksOnly => {
@@ -624,6 +613,24 @@ fn execute_skill_op(
     }
 
     Ok(())
+}
+
+fn record_deployed_skill(
+    ledger: &mut StateLedger,
+    op: &PlannedSkillOp,
+    central_hash: &str,
+    lock: &ProjectLock,
+    protected: &[PathBuf],
+) -> Result<()> {
+    ledger.deployed.insert(
+        op.skill.clone(),
+        DeployedSkill {
+            content_hash: central_hash.to_owned(),
+            deployed_at: now_utc_rfc3339(),
+            links: op.desired_links.iter().cloned().collect(),
+        },
+    );
+    ledger.save(lock, protected)
 }
 
 fn unlink_if_managed(
@@ -660,34 +667,26 @@ fn reconcile_symlinks(
             ensure_dir_contained(parent, canonical_root, protected)?;
         }
 
-        match fs::symlink_metadata(&abs) {
-            Ok(meta) => {
+        let needs_link = match fs::symlink_metadata(&abs) {
+            Ok(_) => {
                 if is_managed_symlink(&abs, project_root, &op.skill)? {
-                    continue;
-                }
-                if op.foreign_links_to_replace.contains(des_rel) {
-                    if meta.is_dir() && !meta.file_type().is_symlink() {
-                        fs::remove_dir_all(&abs).with_context(|| {
-                            format!("replacing foreign directory '{}'", abs.display())
-                        })?;
-                    } else {
-                        fs::remove_file(&abs).with_context(|| {
-                            format!("replacing foreign entry '{}'", abs.display())
-                        })?;
-                    }
-                    let target = relative_symlink_target(&abs, canonical_dest);
-                    symlink(&target, &abs)
-                        .with_context(|| format!("creating symlink '{}'", abs.display()))?;
+                    false
+                } else if op.foreign_links_to_replace.contains(des_rel) {
+                    crate::fs_ops::remove_any_entry(&abs)?;
+                    true
+                } else {
+                    false
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let target = relative_symlink_target(&abs, canonical_dest);
-                symlink(&target, &abs)
-                    .with_context(|| format!("creating symlink '{}'", abs.display()))?;
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
             Err(e) => {
                 return Err(e).with_context(|| format!("inspecting symlink '{}'", abs.display()));
             }
+        };
+        if needs_link {
+            let target = relative_symlink_target(&abs, canonical_dest);
+            symlink(&target, &abs)
+                .with_context(|| format!("creating symlink '{}'", abs.display()))?;
         }
     }
 

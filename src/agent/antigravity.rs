@@ -6,14 +6,13 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde_json::{Map, json};
 
-use crate::mcp::adapters::RenderOutcome;
 use crate::mcp::capabilities::{Capabilities, Mapping};
 use crate::mcp::exec::FaultPoint;
 use crate::mcp::journal::{Fingerprint, Staging};
 use crate::mcp::registry::{Connection, Server};
 
 use super::file_mcp::{FileMcpSpec, Format, NativeEntry};
-use super::{AgentAdapter, McpEntry, SkillInstallDir};
+use super::{AgentAdapter, McpEntry, RenderOutcome, SkillInstallDir};
 
 /// Built-in adapter for Antigravity CLI (`agy`).
 pub struct AntigravityAgent;

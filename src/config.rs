@@ -245,16 +245,11 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// Normalizes the manifest in place before comparison or serialization.
+    /// Serializes this manifest to deterministic TOML text.
     ///
     /// `ToggleMap` uses `BTreeMap`, so keys are already deduplicated and sorted.
-    pub fn normalize(&mut self) {}
-
-    /// Serializes a normalized copy of this manifest to deterministic TOML text.
     pub fn to_toml_string(&self) -> Result<String> {
-        let mut normalized = self.clone();
-        normalized.normalize();
-        let body = toml::to_string_pretty(&normalized).context("failed to serialize manifest")?;
+        let body = toml::to_string_pretty(self).context("failed to serialize manifest")?;
         Ok(format!("{MANIFEST_HEADER}{body}"))
     }
 

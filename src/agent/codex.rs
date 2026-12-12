@@ -6,14 +6,13 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde_json::{Map, json};
 
-use crate::mcp::adapters::RenderOutcome;
 use crate::mcp::capabilities::{Capabilities, Mapping};
 use crate::mcp::exec::FaultPoint;
 use crate::mcp::journal::{Fingerprint, Staging};
 use crate::mcp::registry::{Connection, Server};
 
 use super::file_mcp::{FileMcpSpec, Format, NativeEntry};
-use super::{AgentAdapter, McpEntry, SkillInstallDir};
+use super::{AgentAdapter, McpEntry, RenderOutcome, SkillInstallDir};
 
 /// Built-in adapter for OpenAI Codex CLI.
 pub struct CodexAgent;
@@ -191,10 +190,10 @@ fn is_connection_key(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::RenderOutcome;
     use super::{CodexAgent, SPEC};
     use crate::agent::AgentAdapter;
     use crate::agent::file_mcp::NativeConfig;
-    use crate::mcp::adapters::RenderOutcome;
     use crate::mcp::registry::{Connection, Server};
 
     #[test]
