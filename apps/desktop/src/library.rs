@@ -11,7 +11,8 @@ use crate::ui::{
     CARD_DIVIDER, LIBRARY_SURFACE, PENDING_SURFACE, PRESET_DISABLED_SURFACE, PRESET_SURFACE,
     PRESSABLE, ROW_ENABLED_SURFACE, WARNING_BORDER, WARNING_FOREGROUND, WARNING_SURFACE,
     WORKSPACE_BORDER, WORKSPACE_SURFACE, availability_badge, enable_switch, filter_select,
-    library_disclosure, library_item_title, library_kind_badge, library_warning, search_input,
+    library_disclosure, library_item_title, library_kind_badge, library_warning, repair_button,
+    repair_button_label, search_input,
 };
 use crate::{Detail, Project, RegistryPrompt, Ui, action, missing_kind};
 
@@ -303,6 +304,11 @@ fn others_header(expanded: bool, browse: Signal<Browse>) -> impl IntoElement + u
         )
 }
 
+struct RepairAction {
+    label: String,
+    detail: String,
+}
+
 struct RowViewModel<'a> {
     kind: Kind,
     id: &'a String,
@@ -315,10 +321,17 @@ struct RowViewModel<'a> {
     pending: bool,
     description: Option<&'a String>,
     warning: Option<String>,
+    repair: Option<RepairAction>,
 }
 
 impl<'a> RowViewModel<'a> {
-    fn build(rows: &'a Rows, kind: Kind, id: &'a String, parent: Option<&'a String>) -> Self {
+    fn build(
+        rows: &'a Rows,
+        repair_details: &BTreeMap<(Kind, String), String>,
+        kind: Kind,
+        id: &'a String,
+        parent: Option<&'a String>,
+    ) -> Self {
         let row = &rows[&kind][id];
         let prefix = format!("{kind:?}/{}/{id}", parent.map(String::as_str).unwrap_or(""));
         let label = format!("{} · {}", row.label, kind.label());
@@ -327,7 +340,23 @@ impl<'a> RowViewModel<'a> {
         let needs_attention = row.repair
             || row.registry_unavailable
             || (kind == Kind::McpServer && row.draft.enabled && row.targets.is_empty());
-        let warning = needs_attention.then(|| row.status(kind, rows));
+        let can_repair = row.repair && row.can_sync();
+        let (warning, repair) = if can_repair {
+            let status = row.status(kind, rows);
+            let detail = repair_details
+                .get(&(kind, id.clone()))
+                .cloned()
+                .unwrap_or_else(|| status.clone());
+            (
+                None,
+                Some(RepairAction {
+                    label: repair_button_label(&status),
+                    detail,
+                }),
+            )
+        } else {
+            (needs_attention.then(|| row.status(kind, rows)), None)
+        };
         Self {
             kind,
             id,
@@ -340,11 +369,16 @@ impl<'a> RowViewModel<'a> {
             pending: row.pending,
             description: row.description.as_ref(),
             warning,
+            repair,
         }
     }
 
+    fn needs_warning_surface(&self) -> bool {
+        self.warning.is_some() || self.repair.is_some()
+    }
+
     fn background(&self) -> AdaptiveColor {
-        if self.warning.is_some() {
+        if self.needs_warning_surface() {
             WARNING_SURFACE
         } else if self.pending {
             PENDING_SURFACE
@@ -370,7 +404,7 @@ fn item_row(
     health: Option<&HealthEntry>,
     vm: RowViewModel<'_>,
 ) -> impl IntoElement + use<> {
-    let has_warning = vm.warning.is_some();
+    let has_warning = vm.needs_warning_surface();
     let mut line = view()
         .key(vm.prefix.clone())
         .test_id(&vm.prefix)
@@ -417,9 +451,10 @@ fn item_row(
 
     let summary = vm
         .description
-        .into_iter()
-        .chain(&vm.warning)
         .map(String::as_str)
+        .into_iter()
+        .chain(vm.warning.as_deref())
+        .chain(vm.repair.as_ref().map(|r| r.detail.as_str()))
         .collect::<Vec<_>>()
         .join(". ");
     let inspect = ui.clone();
@@ -454,6 +489,19 @@ fn item_row(
             .text_center()
             .into_element()
     };
+
+    let repair_control = vm.repair.map(|action| {
+        let repair_ui = ui.clone();
+        let repair_id = vm.id.clone();
+        repair_button(
+            &format!("{}/repair", vm.prefix),
+            action.label,
+            format!("Repair {}", vm.label),
+            action.detail,
+            true,
+            move || repair_ui.repair_item(kind, repair_id.clone()),
+        )
+    });
 
     let row_el = line
         .child(library_kind_badge(kind, vm.enabled))
@@ -505,6 +553,7 @@ fn item_row(
                         .map(|status| library_warning(&format!("{}/warning", vm.prefix), status)),
                 ),
         )
+        .child(repair_control)
         .child(control);
 
     if !vm.preset {
@@ -538,6 +587,15 @@ pub(crate) fn panel(
         })
         .collect();
 
+    let mut repair_details = BTreeMap::new();
+    for (&kind, map) in &rows {
+        for id in map.keys() {
+            if let Some(detail) = project.repair_detail(kind, id, &rows) {
+                repair_details.insert((kind, id.clone()), detail);
+            }
+        }
+    }
+
     let ui = ui.clone();
     view()
         .gap(px(10.0))
@@ -561,7 +619,7 @@ pub(crate) fn panel(
                         list = list.child(others_header(!state.collapsed(&Group::Others), browse));
                     }
                     VisibleRow::Item { kind, id, preset } => {
-                        let vm = RowViewModel::build(&rows, kind, id, preset);
+                        let vm = RowViewModel::build(&rows, &repair_details, kind, id, preset);
                         let row_health = (kind == Kind::McpServer && vm.enabled)
                             .then(|| enabled_health.get(id))
                             .flatten();

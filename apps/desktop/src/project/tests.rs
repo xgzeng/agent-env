@@ -43,6 +43,8 @@ fn unified_preset_toggles_skills_and_mcps_together_and_preflights_both() {
     fs::create_dir(&source).unwrap();
     fs::write(source.join("SKILL.md"), "Fixture").unwrap();
     let definition = r#"version = 1
+[servers.lookup]
+name = "lookup"
 [servers.lookup.connection]
 transport = "stdio"
 command = "lookup"
@@ -126,7 +128,7 @@ fn refresh_preserves_edits_through_registry_and_agent_changes() {
     }))
     .unwrap();
     let registry = temp.path().join("registry.toml");
-    let definition = "version=1\n[servers.lookup.connection]\ntransport='stdio'\ncommand='noop'";
+    let definition = "version=1\n[servers.lookup]\nname='lookup'\n[servers.lookup.connection]\ntransport='stdio'\ncommand='noop'";
     fs::write(&registry, definition).unwrap();
     let mut desktop = Project::with_catalog(&root, catalog.clone(), registry.clone()).unwrap();
     let mut terminal = AppState::new_with_protected(&root, catalog.clone(), None, vec![]).unwrap();
@@ -438,7 +440,7 @@ fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_save() {
     let registry = tmp.path().join("registry.toml");
     fs::write(
         &registry,
-        "version=1\n[servers.tool.connection]\ntransport='stdio'\ncommand='fixture'\n",
+        "version=1\n[servers.tool]\nname='tool'\n[servers.tool.connection]\ntransport='stdio'\ncommand='fixture'\n",
     )
     .unwrap();
     let catalog: Catalog = serde_json::from_value(serde_json::json!({
@@ -504,6 +506,8 @@ fn project_edits_are_staged_and_saved_through_the_shared_engine() {
         &registry,
         r#"
 version = 1
+[servers.lookup]
+name = "lookup"
 [servers.lookup.connection]
 transport = "stdio"
 command = "lookup"
@@ -590,6 +594,8 @@ name = "lookup"
 [servers.lookup-service.connection]
 transport = "stdio"
 command = "lookup"
+[servers.inherited]
+name = "inherited"
 [servers.inherited.connection]
 transport = "stdio"
 command = "inherited"
@@ -710,7 +716,7 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
     }))
     .unwrap();
     let server_def = |name: &str| Server {
-        name: Some(name.into()),
+        name: name.into(),
         description: None,
         connection: Connection::Stdio {
             command: "fixture".into(),
@@ -782,7 +788,9 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
     ));
     let native = fs::read_to_string(project_dir.path().join(".codex/config.toml")).unwrap();
     assert!(!native.contains(&server));
-    assert!(native.contains(&other));
+    assert!(!native.contains(&other));
+    assert!(!native.contains("Research"));
+    assert!(native.contains("[mcp_servers.Keep]"));
     assert!(!project_dir.path().join(".agents/skills/pending").exists());
     let after = Manifest::load(project_dir.path()).unwrap();
     assert_eq!(after.skills, manifest.skills);
@@ -803,7 +811,7 @@ fn server_status_counts_uninspected_targets_and_pending_recovery() {
     let registry = tmp.path().join("registry.toml");
     std::fs::write(
         &registry,
-        "version=1\n[servers.lookup.connection]\ntransport='stdio'\ncommand='lookup'\n",
+        "version=1\n[servers.lookup]\nname='lookup'\n[servers.lookup.connection]\ntransport='stdio'\ncommand='lookup'\n",
     )
     .unwrap();
     let mut manifest = Manifest::default();
@@ -858,4 +866,135 @@ fn server_status_counts_uninspected_targets_and_pending_recovery() {
     check(&plan, "Needs repair", true, true);
     plan.files = vec![file("claude_code", DeploymentStatus::UnresolvedPreset)];
     check(&plan, "Needs repair", true, false);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn repair_item_reconciles_drifted_skills_modified_copies_and_mcp_servers() {
+    use agent_env::library::Kind;
+    use std::fs;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let source = tmp.path().join("source");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("SKILL.md"), "# Central\n").unwrap();
+
+    let registry = tmp.path().join("registry.toml");
+    fs::write(
+        &registry,
+        r#"version = 1
+[servers.srv_1]
+name = "lookup"
+[servers.srv_1.connection]
+transport = "stdio"
+command = "lookup-v1"
+"#,
+    )
+    .unwrap();
+
+    let catalog: Catalog = serde_json::from_value(serde_json::json!({
+        "installed_agents": ["codex"],
+        "skills": [{"name": "sample", "path": source}],
+    }))
+    .unwrap();
+
+    let mut project = Project::with_catalog(&root, catalog, registry.clone()).unwrap();
+    project.select_item(Kind::Skill, "sample", true).unwrap();
+    project.select_item(Kind::McpServer, "srv_1", true).unwrap();
+    assert!(matches!(
+        project.save_with_reload(reload_fixture).unwrap(),
+        SaveOutcome::Saved
+    ));
+    let rows = project.library();
+    assert!(!rows[&Kind::Skill]["sample"].repair);
+    assert!(!rows[&Kind::McpServer]["srv_1"].repair);
+
+    // 1. Delete skill symlink -> repair restores it without confirmation.
+    let link = root.join(".codex/skills/sample");
+    fs::remove_file(&link).unwrap();
+    reload_fixture(&mut project).unwrap();
+    let rows = project.library();
+    assert!(rows[&Kind::Skill]["sample"].repair);
+    assert!(rows[&Kind::Skill]["sample"].can_sync());
+    assert!(
+        project
+            .repair_detail(Kind::Skill, "sample", &rows)
+            .unwrap()
+            .contains("Missing link: .codex/skills/sample")
+    );
+
+    let intent = project.repair_item_intent(Kind::Skill, "sample".into());
+    project.stage(intent).unwrap();
+    assert!(matches!(
+        project.save_with_reload(reload_fixture).unwrap(),
+        SaveOutcome::Saved
+    ));
+    assert!(link.is_symlink());
+    assert!(!project.library()[&Kind::Skill]["sample"].repair);
+
+    // 2. Edit skill locally -> repair prompts confirmation, then overwrites on confirm.
+    let local_md = root.join(".agents/skills/sample/SKILL.md");
+    fs::write(&local_md, "# Locally edited\n").unwrap();
+    reload_fixture(&mut project).unwrap();
+    let rows = project.library();
+    assert!(rows[&Kind::Skill]["sample"].repair);
+    assert!(
+        project
+            .repair_detail(Kind::Skill, "sample", &rows)
+            .unwrap()
+            .contains("Locally edited")
+    );
+
+    let intent = project.repair_item_intent(Kind::Skill, "sample".into());
+    project.stage(intent).unwrap();
+    let SaveOutcome::Confirm(confirmation) = project.save_with_reload(reload_fixture).unwrap()
+    else {
+        panic!("expected confirmation before overwriting locally edited skill");
+    };
+    assert!(matches!(
+        project
+            .commit(Some(confirmation), &mut FaultHook::None, reload_fixture)
+            .unwrap(),
+        SaveOutcome::Saved
+    ));
+    assert_eq!(fs::read_to_string(&local_md).unwrap(), "# Central\n");
+    assert!(!project.library()[&Kind::Skill]["sample"].repair);
+
+    // 3. Update MCP server command in registry -> repair reconciles native config.
+    fs::write(
+        &registry,
+        r#"version = 1
+[servers.srv_1]
+name = "lookup"
+[servers.srv_1.connection]
+transport = "stdio"
+command = "lookup-v2"
+"#,
+    )
+    .unwrap();
+    reload_fixture(&mut project).unwrap();
+    let rows = project.library();
+    assert!(rows[&Kind::McpServer]["srv_1"].repair);
+    assert!(rows[&Kind::McpServer]["srv_1"].can_sync());
+    assert!(
+        project
+            .repair_detail(Kind::McpServer, "srv_1", &rows)
+            .unwrap()
+            .contains("Codex: Update native entry")
+    );
+
+    let intent = project.repair_item_intent(Kind::McpServer, "srv_1".into());
+    project.stage(intent).unwrap();
+    assert!(matches!(
+        project.save_with_reload(reload_fixture).unwrap(),
+        SaveOutcome::Saved
+    ));
+    assert!(
+        fs::read_to_string(root.join(".codex/config.toml"))
+            .unwrap()
+            .contains("lookup-v2")
+    );
+    assert!(!project.library()[&Kind::McpServer]["srv_1"].repair);
 }

@@ -65,7 +65,7 @@ impl PresetCardData {
             .mcps
             .iter()
             .map(|server_id| match registry.servers.get(server_id) {
-                Some(server) => (server.display_name("Unnamed server").to_owned(), false),
+                Some(server) => (server.name.clone(), false),
                 None => {
                     let label = if Registry::is_uuid_like(server_id) {
                         "Missing server".to_owned()

@@ -26,19 +26,13 @@ pub struct Registry {
     pub presets: BTreeMap<String, Preset>,
 }
 
-fn display_key<'a>(id: &'a str, name: Option<&'a str>) -> &'a str {
-    name.map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(id)
-}
-
 fn resolve_id<'a, T>(
     map: &'a BTreeMap<String, T>,
     key: &str,
-    name: fn(&T) -> Option<&str>,
+    name: fn(&T) -> &str,
 ) -> Option<&'a str> {
     map.iter()
-        .find(|(id, item)| display_key(id, name(item)) == key)
+        .find(|(_, item)| name(item).trim() == key)
         .map(|(id, _)| id.as_str())
         .or_else(|| map.get_key_value(key).map(|(id, _)| id.as_str()))
 }
@@ -61,15 +55,10 @@ impl Registry {
         self.presets.get(id).map_or(id, |preset| preset.name.trim())
     }
 
-    /// Human-readable manifest key for a server (`name` when non-empty, else registry `id`).
+    /// Native MCP entry name and manifest key for a server (its required trimmed `name`, or `id` if unknown).
     #[must_use]
     pub fn server_key<'a>(&'a self, id: &'a str) -> &'a str {
-        display_key(
-            id,
-            self.servers
-                .get(id)
-                .and_then(|server| server.name.as_deref()),
-        )
+        self.servers.get(id).map_or(id, |server| server.name.trim())
     }
 
     /// Human-readable manifest keys for all presets defined in this registry.
@@ -84,7 +73,7 @@ impl Registry {
     /// Resolves a preset reference (either its unique display name or registry ID) to its registry ID.
     #[must_use]
     pub fn resolve_preset_id<'a>(&'a self, key: &str) -> Option<&'a str> {
-        resolve_id(&self.presets, key, |preset| Some(preset.name.as_str()))
+        resolve_id(&self.presets, key, |preset| preset.name.as_str())
     }
 
     /// Resolves a preset reference (name or registry ID) to `(id, &Preset)`.
@@ -94,10 +83,10 @@ impl Registry {
         self.presets.get(id).map(|preset| (id, preset))
     }
 
-    /// Resolves a server reference (either its human-readable name or registry ID) to its registry ID.
+    /// Resolves a server reference (either its unique `name` or registry ID) to its registry ID.
     #[must_use]
     pub fn resolve_server_id<'a>(&'a self, key: &str) -> Option<&'a str> {
-        resolve_id(&self.servers, key, |server| server.name.as_deref())
+        resolve_id(&self.servers, key, |server| server.name.as_str())
     }
 
     /// Replaces any UUID-shaped tokens in `message` with matching server or preset display names.
@@ -113,7 +102,7 @@ impl Registry {
                 let label = self
                     .servers
                     .get(word)
-                    .and_then(|server| server.name.as_deref())
+                    .map(|server| server.name.as_str())
                     .or_else(|| self.presets.get(word).map(|preset| preset.name.as_str()))
                     .map(str::trim)
                     .filter(|name| !name.is_empty())
@@ -210,20 +199,12 @@ pub struct Preset {
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Server {
-    /// Optional display name. The ID remains the native entry key.
-    pub name: Option<String>,
+    /// Required unique identifier (`[A-Za-z0-9_-]+`) used verbatim as the native MCP entry key.
+    pub name: String,
     /// Optional summary for display in the Library.
     pub description: Option<String>,
     /// Process or endpoint and its credential references.
     pub connection: Connection,
-}
-
-impl Server {
-    /// Returns the trimmed display name when present and non-empty, or `fallback`.
-    #[must_use]
-    pub fn display_name<'a>(&'a self, fallback: &'a str) -> &'a str {
-        display_key(fallback, self.name.as_deref())
-    }
 }
 
 impl std::fmt::Debug for Server {
@@ -413,7 +394,15 @@ pub(super) fn parse_bytes(bytes: &[u8]) -> std::result::Result<Registry, &'stati
             return Err("duplicate preset name");
         }
     }
+    let mut seen_server_names = BTreeSet::new();
     for server in registry.servers.values() {
+        let trimmed = server.name.trim();
+        if !valid_id(trimmed) {
+            return Err("invalid server name");
+        }
+        if !seen_server_names.insert(trimmed) {
+            return Err("duplicate server name");
+        }
         if let Some(reason) = invalid_connection(&server.connection) {
             return Err(reason);
         }
@@ -522,10 +511,14 @@ version = 1
 name = "Work"
 skills = ["rust-review"]
 mcps = ["local", "retired"]
+[servers.local]
+name = "local"
 [servers.local.connection]
 transport = "stdio"
 command = "example-server"
 env = { TOKEN = "WORK_TOKEN" }
+[servers.remote]
+name = "remote"
 [servers.remote.connection]
 transport = "http"
 url = "https://example.test/mcp"
@@ -574,23 +567,35 @@ bearer_token_env_var = "REMOTE_TOKEN"
                 "invalid server, skill, or preset ID",
             ),
             (
-                "version = 1\n[servers.remote.connection]\ntransport = 'stdio'\ncommand = 'program'\nurl = 'https://example.org/mcp'",
+                "version = 1\n[servers.unnamed.connection]\ntransport = 'stdio'\ncommand = 'program'",
                 "malformed TOML",
             ),
             (
-                "version = 1\n[servers.remote.connection]\ntransport = 'stdio'\ncommand = ''",
+                "version = 1\n[servers.bad]\nname = 'Has Space'\n[servers.bad.connection]\ntransport = 'stdio'\ncommand = 'program'",
+                "invalid server name",
+            ),
+            (
+                "version = 1\n[servers.s1]\nname = 'dup'\n[servers.s1.connection]\ntransport = 'stdio'\ncommand = 'a'\n[servers.s2]\nname = ' dup '\n[servers.s2.connection]\ntransport = 'stdio'\ncommand = 'b'",
+                "duplicate server name",
+            ),
+            (
+                "version = 1\n[servers.remote]\nname = 'remote'\n[servers.remote.connection]\ntransport = 'stdio'\ncommand = 'program'\nurl = 'https://example.org/mcp'",
+                "malformed TOML",
+            ),
+            (
+                "version = 1\n[servers.remote]\nname = 'remote'\n[servers.remote.connection]\ntransport = 'stdio'\ncommand = ''",
                 "invalid stdio command",
             ),
             (
-                "version = 1\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://user:fixture-secret@example.org/mcp'",
+                "version = 1\n[servers.remote]\nname = 'remote'\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://user:fixture-secret@example.org/mcp'",
                 "embedded credentials",
             ),
             (
-                "version = 1\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://example.org/mcp'\nheaders = { Authorization = 'fixture-secret' }",
+                "version = 1\n[servers.remote]\nname = 'remote'\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://example.org/mcp'\nheaders = { Authorization = 'fixture-secret' }",
                 "malformed TOML",
             ),
             (
-                "version = 1\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://example.org/mcp'\nbearer_token_env_var = 'fixture-secret'",
+                "version = 1\n[servers.remote]\nname = 'remote'\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://example.org/mcp'\nbearer_token_env_var = 'fixture-secret'",
                 "invalid HTTP credential",
             ),
         ] {

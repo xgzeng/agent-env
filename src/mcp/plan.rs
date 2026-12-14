@@ -51,7 +51,7 @@ impl fmt::Display for ActionKind {
 /// A reviewable change bound to the whole observed and intended entry states.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Action {
-    /// Stable registry key used verbatim for the native entry.
+    /// Native MCP entry name (`server.name`) used verbatim in the agent config file.
     pub server: String,
     /// User-visible operation.
     pub kind: ActionKind,
@@ -259,6 +259,11 @@ impl Snapshot {
             return BTreeSet::new();
         };
         let selection = registry.selection(manifest);
+        let enabled_keys: BTreeSet<&str> = selection
+            .enabled_servers
+            .iter()
+            .map(|id| registry.server_key(id))
+            .collect();
         self.state
             .0
             .owned
@@ -271,7 +276,7 @@ impl Snapshot {
                     .values()
                     .flat_map(|pending| pending.entries.keys()),
             )
-            .filter(|id| !selection.enabled_servers.contains(*id))
+            .filter(|entry_key| !enabled_keys.contains(entry_key.as_str()))
             .cloned()
             .collect()
     }
@@ -384,20 +389,43 @@ fn plan_scoped_from(
             .iter()
             .map(|id| format!("missing MCP server '{id}'")),
     );
-    let known_selected: BTreeSet<_> = selection
+    let scope_keys: Option<BTreeSet<String>> = scope.map(|scope| {
+        scope
+            .iter()
+            .map(|id| registry.server_key(id).to_owned())
+            .collect()
+    });
+    let desired: BTreeMap<String, &Server> = selection
         .enabled_servers
         .intersection(&server_ids)
-        .filter(|id| scope.is_none_or(|scope| scope.contains(*id)))
-        .cloned()
+        .filter_map(|id| {
+            let server = registry.servers.get(id)?;
+            let entry_key = server.name.trim().to_owned();
+            scope_keys
+                .as_ref()
+                .is_none_or(|scope| scope.contains(&entry_key))
+                .then_some((entry_key, server))
+        })
+        .collect();
+    let selected_keys: BTreeSet<String> = selection
+        .enabled_servers
+        .iter()
+        .map(|id| registry.server_key(id).to_owned())
+        .collect();
+    let disabled_keys: BTreeSet<String> = selection
+        .disabled_servers
+        .iter()
+        .map(|id| registry.server_key(id).to_owned())
         .collect();
     for adapter in agent::mcp_agents() {
         let key = adapter.key();
         let wants = plan.eligible_targets.contains(key);
         let pending = state.pending.get(key);
         let mut owned = state.owned.get(key).cloned().unwrap_or_default();
-        if let Some(scope) = scope {
-            owned.retain(|id, _| scope.contains(id));
-            if pending.is_some_and(|p| p.entries.keys().any(|id| !scope.contains(id))) {
+        if let Some(scope) = &scope_keys {
+            owned.retain(|entry_key, _| scope.contains(entry_key));
+            if pending.is_some_and(|p| p.entries.keys().any(|entry_key| !scope.contains(entry_key)))
+            {
                 plan.blockers.push(format!(
                     "Pending MCP work for another server in {}. Run agent-env sync to recover it.",
                     adapter.display_name()
@@ -406,9 +434,11 @@ fn plan_scoped_from(
             }
         }
         let has_pending = pending.is_some_and(|p| {
-            scope.is_none_or(|scope| p.entries.keys().any(|id| scope.contains(id)))
+            scope_keys
+                .as_ref()
+                .is_none_or(|scope| p.entries.keys().any(|entry_key| scope.contains(entry_key)))
         });
-        if owned.is_empty() && !has_pending && (!wants || known_selected.is_empty()) {
+        if owned.is_empty() && !has_pending && (!wants || desired.is_empty()) {
             continue;
         }
         let inputs = AgentPlanInputs {
@@ -417,11 +447,14 @@ fn plan_scoped_from(
             wants,
             owned,
             pending,
-            registry,
-            selected: &selection.enabled_servers,
-            known_selected: &known_selected,
+            desired: &desired,
+            selected: &selected_keys,
             unresolved_preset: !selection.missing_presets.is_empty(),
-            disabled: &selection.disabled_servers,
+            has_missing_server: selection
+                .enabled_servers
+                .iter()
+                .any(|id| !server_ids.contains(id)),
+            disabled: &disabled_keys,
         };
         match inspect(adapter)
             .and_then(|inspected| plan_agent(inputs, inspected, &mut plan.blockers))
@@ -439,10 +472,10 @@ struct AgentPlanInputs<'a> {
     wants: bool,
     owned: BTreeMap<String, Fingerprint>,
     pending: Option<&'a PendingFile>,
-    registry: &'a Registry,
+    desired: &'a BTreeMap<String, &'a Server>,
     selected: &'a BTreeSet<String>,
-    known_selected: &'a BTreeSet<String>,
     unresolved_preset: bool,
+    has_missing_server: bool,
     disabled: &'a BTreeSet<String>,
 }
 
@@ -505,7 +538,7 @@ fn plan_desired_server(
     blockers: &mut Vec<String>,
 ) -> Option<PlannedEntry> {
     let adapter = inputs.adapter;
-    let server = &inputs.registry.servers[id];
+    let server = inputs.desired[id];
     let desired =
         match adapter.preview_mcp_server_with_capabilities(id, server, inputs.capabilities) {
             RenderOutcome::Rendered(entry) => entry,
@@ -583,9 +616,9 @@ fn plan_removed_server(
 ) -> Option<PlannedEntry> {
     if inputs.wants
         && !inputs.disabled.contains(id)
-        && (inputs.selected.contains(id) || inputs.unresolved_preset)
+        && (inputs.selected.contains(id) || inputs.unresolved_preset || inputs.has_missing_server)
     {
-        let status = if inputs.selected.contains(id) {
+        let status = if inputs.selected.contains(id) || inputs.has_missing_server {
             DeploymentStatus::MissingDefinition
         } else {
             DeploymentStatus::UnresolvedPreset
@@ -643,7 +676,7 @@ fn plan_agent(
 
     let mut ids: BTreeSet<_> = owned.keys().cloned().collect();
     if inputs.wants {
-        ids.extend(inputs.known_selected.iter().cloned());
+        ids.extend(inputs.desired.keys().cloned());
     }
     for id in ids {
         if file.statuses.contains_key(&id) {
@@ -653,7 +686,7 @@ fn plan_agent(
         let before = entry_state(live);
         let baseline = owned.get(&id).copied();
         let edited = baseline.is_some() && live.map(|e| e.connection) != baseline;
-        let planned = if inputs.wants && inputs.known_selected.contains(&id) {
+        let planned = if inputs.wants && inputs.desired.contains_key(&id) {
             plan_desired_server(&inputs, &id, live, baseline, edited, &mut file, blockers)
         } else {
             plan_removed_server(&inputs, &id, live, edited, &mut file, blockers)
@@ -706,9 +739,13 @@ mod capability_tests {
             &path,
             r#"
 version = 1
+[servers.local]
+name = "local"
 [servers.local.connection]
 transport = "stdio"
 command = "fixture"
+[servers.remote]
+name = "remote"
 [servers.remote.connection]
 transport = "http"
 url = "http://127.0.0.1:3000"
@@ -755,5 +792,100 @@ bearer_token_env_var = "FIXTURE_TOKEN"
                 blocks.then_some(&DeploymentStatus::UnsupportedMapping)
             );
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn uuid_server_uses_name_in_native_configs_and_tracks_renames() {
+        use crate::fs_ops::{LockOutcome, ProjectLock};
+        use crate::mcp::exec::{Approval, apply_locked};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let reg_path = tmp.path().join("registry.toml");
+        let uuid = "41470d05-2664-46ec-acff-768e89aeec08";
+        let write_reg = |name: &str| {
+            std::fs::write(
+                &reg_path,
+                format!(
+                    r#"
+version = 1
+[presets.p1]
+name = "Core"
+mcps = ["{uuid}"]
+[servers.{uuid}]
+name = "{name}"
+[servers.{uuid}.connection]
+transport = "stdio"
+command = "mail-server"
+"#
+                ),
+            )
+            .unwrap();
+        };
+        write_reg("agent-mail");
+
+        let catalog = Catalog {
+            installed_agents: ["codex".into(), "claude_code".into()].into(),
+            ..Catalog::default()
+        };
+        let mut manifest = Manifest::default();
+        manifest.presets.enable("Core");
+
+        let lock = match ProjectLock::try_acquire(&project, &[]).unwrap() {
+            LockOutcome::Acquired(lock) => lock,
+            LockOutcome::Blocked(b) => panic!("unexpected lock blocker: {b}"),
+        };
+
+        let initial = plan(&project, &reg_path, &manifest, &catalog, &[]);
+        assert!(initial.blockers.is_empty(), "{:?}", initial.blockers);
+        assert!(
+            apply_locked(&project, &[], &initial, Approval::None, &lock)
+                .failure
+                .is_none()
+        );
+
+        let codex = std::fs::read_to_string(project.join(".codex/config.toml")).unwrap();
+        let claude = std::fs::read_to_string(project.join(".mcp.json")).unwrap();
+        assert!(codex.contains("[mcp_servers.agent-mail]"), "{codex}");
+        assert!(!codex.contains(uuid), "UUID leaked into Codex config");
+        assert!(claude.contains("\"agent-mail\""), "{claude}");
+        assert!(!claude.contains(uuid), "UUID leaked into Claude config");
+        let state = State::load(&project, &[]).unwrap();
+        assert!(state.owned["codex"].contains_key("agent-mail"));
+        assert!(!state.owned["codex"].contains_key(uuid));
+
+        // Rename server in registry -> next sync atomically removes old entry and writes new one.
+        write_reg("mail-hub");
+        let rename = plan(&project, &reg_path, &manifest, &catalog, &[]);
+        assert!(rename.blockers.is_empty(), "{:?}", rename.blockers);
+        for file in &rename.files {
+            assert!(
+                file.actions
+                    .iter()
+                    .any(|a| a.server == "agent-mail" && a.kind == ActionKind::Remove)
+            );
+            assert!(
+                file.actions
+                    .iter()
+                    .any(|a| a.server == "mail-hub" && a.kind == ActionKind::Create)
+            );
+        }
+        assert!(
+            apply_locked(&project, &[], &rename, Approval::None, &lock)
+                .failure
+                .is_none()
+        );
+
+        let codex = std::fs::read_to_string(project.join(".codex/config.toml")).unwrap();
+        let claude = std::fs::read_to_string(project.join(".mcp.json")).unwrap();
+        assert!(codex.contains("[mcp_servers.mail-hub]"), "{codex}");
+        assert!(!codex.contains("agent-mail"), "{codex}");
+        assert!(claude.contains("\"mail-hub\""), "{claude}");
+        assert!(!claude.contains("agent-mail"), "{claude}");
+        let state = State::load(&project, &[]).unwrap();
+        assert!(state.owned["codex"].contains_key("mail-hub"));
+        assert!(!state.owned["codex"].contains_key("agent-mail"));
     }
 }

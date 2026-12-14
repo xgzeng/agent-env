@@ -418,7 +418,7 @@ mod tests {
 
     fn stdio_server(command: &str) -> Server {
         Server {
-            name: Some(command.to_owned()),
+            name: command.to_owned(),
             description: None,
             connection: Connection::Stdio {
                 command: command.to_owned(),
@@ -448,7 +448,7 @@ mod tests {
         let prober: ProberFn = Arc::new(move |server, _| {
             calls_clone.fetch_add(1, Ordering::SeqCst);
             ProbeOutcome::connected(
-                server.name,
+                Some(server.name),
                 Some("1.0".into()),
                 Some(2),
                 Duration::from_millis(5),
@@ -542,14 +542,14 @@ mod tests {
         let prober: ProberFn = Arc::new(move |server, _| {
             let now_active = active_clone.fetch_add(1, Ordering::SeqCst) + 1;
             peak_clone.fetch_max(now_active, Ordering::SeqCst);
-            let delay = if server.name.as_deref() == Some("fast") {
+            let delay = if server.name == "fast" {
                 Duration::from_millis(5)
             } else {
                 Duration::from_millis(80)
             };
             thread::sleep(delay);
             active_clone.fetch_sub(1, Ordering::SeqCst);
-            ProbeOutcome::connected(server.name, None, None, delay)
+            ProbeOutcome::connected(Some(server.name), None, None, delay)
         });
 
         let mut monitor = HealthMonitor::with_prober(

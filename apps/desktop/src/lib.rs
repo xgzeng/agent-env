@@ -315,17 +315,6 @@ impl Workspace {
 
     pub(crate) fn sync_view_health_checks(&mut self) -> bool {
         match &self.route {
-            ActiveRoute::Registry if matches!(self.registry.page, registry::Page::Library) => {
-                let targets: Vec<(String, agent_env::mcp::registry::Server)> = self
-                    .registry
-                    .registry()
-                    .into_iter()
-                    .flat_map(|reg| reg.servers.iter())
-                    .map(|(id, srv)| (id.clone(), srv.clone()))
-                    .collect();
-                self.health
-                    .ensure_checked(targets.iter().map(|(id, srv)| (id.as_str(), srv)))
-            }
             ActiveRoute::Project { project, .. } => {
                 let targets: Vec<(String, agent_env::mcp::registry::Server)> = project
                     .enabled_mcp_servers()
@@ -485,6 +474,14 @@ impl Ui {
                 .project()
                 .map(|p| p.item_intent(kind, id, enabled))
             {
+                workspace.apply(intent);
+            }
+        });
+    }
+
+    pub(crate) fn repair_item(&self, kind: agent_env::library::Kind, id: String) {
+        self.edit(|workspace| {
+            if let Some(intent) = workspace.project().map(|p| p.repair_item_intent(kind, id)) {
                 workspace.apply(intent);
             }
         });
@@ -879,7 +876,7 @@ command = "fail-cmd"
 
         let prober: ProberFn = Arc::new(|server, _| match &server.connection {
             agent_env::mcp::registry::Connection::Stdio { command, .. } if command == "ok-cmd" => {
-                ProbeOutcome::connected(server.name, None, Some(1), Duration::from_millis(2))
+                ProbeOutcome::connected(Some(server.name), None, Some(1), Duration::from_millis(2))
             }
             _ => ProbeOutcome::failed("unreachable", Duration::from_millis(2)),
         });
@@ -944,22 +941,16 @@ command = "fail-cmd"
         );
         assert!(ws.health.get("disabled_srv", &disabled_conn).is_none());
 
-        // MCP Library route checks remaining servers while reusing fresh cache for enabled_srv.
+        // MCP Library route does not automatically probe servers on entry.
         ws.route = ActiveRoute::Registry;
         ws.registry.open(registry::Page::Library);
-        assert!(ws.sync_view_health_checks());
-        wait_health(&mut ws.health);
+        assert!(!ws.sync_view_health_checks());
         assert_eq!(
             ws.health
                 .get("enabled_srv", &enabled_conn)
                 .map(|e| e.availability()),
             Some(Availability::Available)
         );
-        assert_eq!(
-            ws.health
-                .get("disabled_srv", &disabled_conn)
-                .map(|e| e.availability()),
-            Some(Availability::Unavailable)
-        );
+        assert!(ws.health.get("disabled_srv", &disabled_conn).is_none());
     }
 }

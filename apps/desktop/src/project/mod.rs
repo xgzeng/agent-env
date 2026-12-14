@@ -82,6 +82,10 @@ impl Project {
         MutationIntent::library_item(kind, id, Some(enabled), Some(&self.registry_path))
     }
 
+    pub fn repair_item_intent(&self, kind: library::Kind, id: String) -> MutationIntent {
+        MutationIntent::library_item(kind, id, None, Some(&self.registry_path))
+    }
+
     pub fn dirty(&self) -> bool {
         !self.edits.is_empty()
     }
@@ -213,7 +217,7 @@ impl Project {
             ),
             library::Kind::McpServer => registry
                 .and_then(|r| r.servers.get(id))
-                .map_or("Missing server", |s| s.display_name("Unnamed server")),
+                .map_or("Missing server", |s| s.name.as_str()),
             library::Kind::Skill => "",
         }
     }
@@ -227,6 +231,176 @@ impl Project {
 
     pub fn saved_mcp(&self) -> Option<&agent_env::mcp::plan::Plan> {
         self.saved_plan.mcp.as_ref()
+    }
+
+    /// Returns a human-readable explanation of why an item needs repair or attention.
+    pub fn repair_detail(&self, kind: library::Kind, id: &str, rows: &Rows) -> Option<String> {
+        use agent_env::engine::{RepairReason, SkillStatus};
+        use agent_env::mcp::plan::{ActionKind, DeploymentStatus};
+
+        let row = rows.get(&kind)?.get(id)?;
+        if row.registry_unavailable {
+            return Some("MCP registry is unavailable.".into());
+        }
+        if !row.defined {
+            return Some(format!("{} is missing from the library.", kind.label()));
+        }
+
+        match kind {
+            library::Kind::Skill => {
+                let skill = self.saved_plan.initial_state.skills.get(id)?;
+                let mut detail = match &skill.status {
+                    SkillStatus::EnabledNeedRepair(reasons) => {
+                        let mut parts = Vec::new();
+                        for reason in reasons {
+                            match reason {
+                                RepairReason::MissingCanonicalDir => {
+                                    parts.push(format!("Missing .agents/skills/{id}"));
+                                }
+                                RepairReason::AdoptFreshClone => {
+                                    parts.push("Local copy matches library; ready to adopt".into());
+                                }
+                                RepairReason::LedgerHashRepair => {
+                                    parts.push("State ledger hash is out of date".into());
+                                }
+                                RepairReason::LinksOutOfSync {
+                                    missing_links,
+                                    foreign_links,
+                                    obsolete_links,
+                                } => {
+                                    if !missing_links.is_empty() {
+                                        parts.push(format!(
+                                            "Missing link: {}",
+                                            missing_links.join(", ")
+                                        ));
+                                    }
+                                    if !foreign_links.is_empty() {
+                                        parts.push(format!(
+                                            "Foreign link conflict: {}",
+                                            foreign_links.join(", ")
+                                        ));
+                                    }
+                                    if !obsolete_links.is_empty() {
+                                        parts.push(format!(
+                                            "Obsolete link: {}",
+                                            obsolete_links.join(", ")
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        if parts.is_empty() {
+                            "Deployment needs repair".into()
+                        } else {
+                            parts.join("; ")
+                        }
+                    }
+                    SkillStatus::EnabledOutdated => {
+                        let has_links = !skill.missing_links.is_empty()
+                            || !skill.foreign_links.is_empty()
+                            || !skill.obsolete_links.is_empty();
+                        if has_links {
+                            "Central library has a newer version and agent links need repair".into()
+                        } else {
+                            "Central library has a newer version".into()
+                        }
+                    }
+                    SkillStatus::EnabledModified => {
+                        format!("Locally edited in .agents/skills/{id}")
+                    }
+                    SkillStatus::ConflictUnmanaged => {
+                        format!("Differing unmanaged copy exists at .agents/skills/{id}")
+                    }
+                    SkillStatus::Stale { on_disk: true } => {
+                        "No longer enabled; deployed copy remains on disk".into()
+                    }
+                    SkillStatus::Stale { on_disk: false } => {
+                        "No longer enabled; orphaned ledger or links remain".into()
+                    }
+                    SkillStatus::MissingFromLibrary => {
+                        "Requested skill is missing from Skills Manager".into()
+                    }
+                    _ => return None,
+                };
+                if skill.embedded_git.is_some() {
+                    detail.push_str("; embedded .git detected");
+                }
+                Some(detail)
+            }
+            library::Kind::McpServer => {
+                let entry_key = self.registry().map_or(id, |r| r.server_key(id));
+                let mut parts = Vec::new();
+                if let Some(plan) = self.saved_mcp() {
+                    for file in &plan.files {
+                        let agent = agent_env::agent::display_name(file.agent);
+                        for action in file.actions.iter().filter(|a| a.server == entry_key) {
+                            let verb = match action.kind {
+                                ActionKind::Create => "Create native entry",
+                                ActionKind::Adopt => "Adopt matching native entry",
+                                ActionKind::Update => "Update native entry",
+                                ActionKind::Remove => "Remove stale native entry",
+                                ActionKind::Forget => "Clear missing ownership",
+                                ActionKind::Recover => "Recover interrupted write",
+                            };
+                            if action.confirm {
+                                parts.push(format!("{agent}: {verb} (confirmation required)"));
+                            } else {
+                                parts.push(format!("{agent}: {verb}"));
+                            }
+                        }
+                        if let Some(status) = file.statuses.get(entry_key)
+                            && *status != DeploymentStatus::InSync
+                        {
+                            parts.push(format!("{agent}: {}", status.label()));
+                        }
+                    }
+                }
+                if parts.is_empty() {
+                    for (agent_key, status) in &row.targets {
+                        if *status != agent_env::library::TargetStatus::Deployed {
+                            let agent = agent_env::agent::display_name(agent_key);
+                            parts.push(format!("{agent}: {}", status.label()));
+                        }
+                    }
+                }
+                if parts.is_empty() && row.draft.enabled && row.targets.is_empty() {
+                    return Some("No eligible active target agent in this project".into());
+                }
+                (!parts.is_empty()).then(|| parts.join("; "))
+            }
+            library::Kind::Preset => {
+                let preset = row.preset.as_ref()?;
+                let mut members = Vec::new();
+                for skill_id in &preset.skills {
+                    if let Some(member) = rows
+                        .get(&library::Kind::Skill)
+                        .and_then(|map| map.get(skill_id))
+                        && member.repair
+                    {
+                        members.push(member.label.clone());
+                    }
+                }
+                for mcp_id in &preset.mcps {
+                    if let Some(member) = rows
+                        .get(&library::Kind::McpServer)
+                        .and_then(|map| map.get(mcp_id))
+                        && member.repair
+                    {
+                        members.push(member.label.clone());
+                    }
+                }
+                if members.is_empty() {
+                    return None;
+                }
+                let shown = members.len().min(3);
+                let mut summary =
+                    format!("Members needing repair: {}", members[..shown].join(", "));
+                if members.len() > shown {
+                    summary.push_str(&format!(", and {} more", members.len() - shown));
+                }
+                Some(summary)
+            }
+        }
     }
 
     pub fn library(&self) -> Rows {

@@ -912,20 +912,28 @@ impl AppState {
         self.mcp_registry.replace_uuid_labels(message)
     }
 
-    pub(super) fn mcp_server_name(&self, id: &str) -> &str {
+    pub(super) fn mcp_server_name<'a>(&'a self, id: &'a str) -> &'a str {
         self.mcp_registry
             .servers
             .get(id)
-            .and_then(|s| s.name.as_deref())
+            .map(|s| s.name.as_str())
             .unwrap_or_else(|| {
-                self.library_row(Kind::McpServer, id)
-                    .map_or("Unnamed server", |row| {
+                self.library_row(Kind::McpServer, id).map_or_else(
+                    || {
+                        if Registry::is_uuid_like(id) {
+                            "Unavailable MCP server"
+                        } else {
+                            id
+                        }
+                    },
+                    |row| {
                         if Registry::is_uuid_like(&row.label) {
                             "Unavailable MCP server"
                         } else {
                             row.label.as_str()
                         }
-                    })
+                    },
+                )
             })
     }
 

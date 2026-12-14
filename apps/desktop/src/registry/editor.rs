@@ -115,7 +115,7 @@ pub(super) struct ServerForm {
 impl From<&Server> for ServerForm {
     fn from(server: &Server) -> Self {
         let mut form = Self {
-            name: server.name.clone().unwrap_or_default(),
+            name: server.name.clone(),
             description: server.description.clone().unwrap_or_default(),
             transport: server.connection.transport(),
             ..Self::default()
@@ -228,7 +228,7 @@ impl ServerForm {
             }
         };
         Ok(Server {
-            name: optional(self.name.trim()),
+            name: self.name.trim().to_owned(),
             description: optional(&self.description),
             connection,
         })
@@ -521,7 +521,7 @@ impl Editor {
     pub(crate) fn delete_message(&self, item: &Delete) -> Option<String> {
         let registry = self.registry()?;
         let name = match item {
-            Delete::Server(id) => registry.servers.get(id)?.display_name("Unnamed server"),
+            Delete::Server(id) => registry.servers.get(id)?.name.as_str(),
             Delete::Preset(id) => registry.presets.get(id)?.name.as_str(),
         };
         let discards = match item {
@@ -675,7 +675,7 @@ mod tests {
     #[test]
     fn command_line_round_trips_literal_arguments() {
         let server = Server {
-            name: Some("Search".into()),
+            name: "Search".into(),
             description: None,
             connection: Connection::Stdio {
                 command: "/path with spaces/server".into(),
@@ -709,7 +709,7 @@ mod tests {
         };
         let saved = Snapshot::read(&path).unwrap();
         let server = &saved.registry().servers[&id];
-        assert_eq!(server.name.as_deref(), Some("New server"));
+        assert_eq!(server.name, "new-server");
         assert!(
             matches!(&server.connection, Connection::Stdio { command, .. } if command == "false")
         );
@@ -721,8 +721,8 @@ mod tests {
         };
         assert_ne!(&id, second);
         assert_eq!(
-            editor.registry().unwrap().servers[second].name.as_deref(),
-            Some("New server 2")
+            editor.registry().unwrap().servers[second].name,
+            "new-server-2"
         );
         editor.open(Page::Server(id.clone()));
         let saved = std::fs::read(&path).unwrap();
@@ -738,10 +738,7 @@ mod tests {
         assert!(matches!(editor.page, Page::Library));
         let saved = Snapshot::read(&path).unwrap();
         assert_eq!(saved.registry().servers.len(), 2);
-        assert_eq!(
-            saved.registry().servers[&id].name.as_deref(),
-            Some("Research")
-        );
+        assert_eq!(saved.registry().servers[&id].name, "Research");
 
         editor.add_server(Transport::Http);
         let Page::Server(http) = editor.page.clone() else {

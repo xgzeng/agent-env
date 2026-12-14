@@ -8,8 +8,8 @@ use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
 use super::icons::{
-    PLUS_ICON, SERVER_ACTIONS_ICON, TRASH_ICON, WARNING_ICON, back_chevron, search_icon,
-    sidebar_toggle_button, transport_svg,
+    PLUS_ICON, SERVER_ACTIONS_ICON, TRASH_ICON, WARNING_ICON, WRENCH_ICON, back_chevron,
+    search_icon, sidebar_toggle_button, transport_svg,
 };
 use super::tokens::*;
 
@@ -247,6 +247,59 @@ pub(crate) fn two_col_grid<T, E: IntoElement>(
         grid = grid.child(row);
     }
     grid
+}
+
+/// Formats the Repair button label, appending a short state when more specific than "Needs repair".
+pub(crate) fn repair_button_label(status: &str) -> String {
+    if status.is_empty() || status == "Needs repair" {
+        "Repair".to_owned()
+    } else {
+        format!("Repair({status})")
+    }
+}
+
+/// Action button for repairing drifted or unapplied project items.
+pub(crate) fn repair_button<F: Fn() + 'static>(
+    id: &str,
+    label: String,
+    accessibility_label: String,
+    tooltip_text: String,
+    compact: bool,
+    on_press: F,
+) -> impl IntoElement + use<F> {
+    let (height, pad_x, icon_size, font_size) = if compact {
+        (26.0, 8.0, 12.0, 11.5)
+    } else {
+        (34.0, 14.0, 14.0, 13.0)
+    };
+    button()
+        .test_id(id)
+        .accessibility_label(accessibility_label)
+        .tooltip(styled_tooltip(tooltip_text))
+        .app_class(PRESSABLE)
+        .h(px(height))
+        .px(px(pad_x))
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .gap(px(5.0))
+        .rounded_md()
+        .border_1()
+        .border_color(WARNING_BORDER)
+        .bg(WARNING_BADGE_SURFACE)
+        .text_color(WARNING_FOREGROUND)
+        .on_press(on_press)
+        .child(
+            svg(ImageSrc::svg_markup(WRENCH_ICON))
+                .w(px(icon_size))
+                .h(px(icon_size)),
+        )
+        .child(
+            text(label)
+                .text_size(px(font_size))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
 }
 
 pub(crate) fn library_warning(id: &str, status: String) -> impl IntoElement + use<> {

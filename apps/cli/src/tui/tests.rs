@@ -69,6 +69,8 @@ mcps = ["tool"]
 [presets.overlap]
 name = "overlap"
 mcps = ["tool"]
+[servers.tool]
+name = "tool"
 [servers.tool.connection]
 transport = "stdio"
 command = "fixture"
@@ -464,7 +466,7 @@ command = "{command}"
     let native = project.join(".codex/config.toml");
     let ownership = project.join(agent_env::mcp::journal::STATE_PATH);
     let manual_config =
-        b"# User-managed configuration\n[mcp_servers.tool]\ncommand = 'first-command'\n";
+        b"# User-managed configuration\n[mcp_servers.skill-000]\ncommand = 'first-command'\n";
     fs::create_dir_all(native.parent().unwrap()).unwrap();
     fs::write(&native, manual_config).unwrap();
     app.refresh_local().unwrap();
@@ -476,7 +478,7 @@ command = "{command}"
 
     // Editing a managed native MCP entry locally requires confirmation before overwriting.
     let locally_edited =
-        b"# User-managed configuration\n[mcp_servers.tool]\ncommand = 'local-edit'\n";
+        b"# User-managed configuration\n[mcp_servers.skill-000]\ncommand = 'local-edit'\n";
     fs::write(&native, locally_edited).unwrap();
     app.refresh_local().unwrap();
     app.apply_change(MutationIntent::Sync { update: false });
@@ -635,7 +637,7 @@ fn tui_partial_result_loads_saved_selection_and_keeps_pending_deployment() {
     let registry = tmp.path().join("registry.toml");
     fs::write(
         &registry,
-        "version = 1\n[servers.tool.connection]\ntransport = 'stdio'\ncommand = 'fixture-tool'\n",
+        "version = 1\n[servers.tool]\nname = 'tool'\n[servers.tool.connection]\ntransport = 'stdio'\ncommand = 'fixture-tool'\n",
     )
     .unwrap();
     let catalog = build_large_catalog(&tmp.path().join("library"), &["codex"], 1);
@@ -681,7 +683,7 @@ fn empty_sync_reads_registry_again_and_detects_manifest_edit() {
     app.set_mcp_registry_path(registry.clone());
     fs::write(
         &registry,
-        "version=1\n[servers.new.connection]\ntransport='stdio'\ncommand='fixture'",
+        "version=1\n[servers.new]\nname='new'\n[servers.new.connection]\ntransport='stdio'\ncommand='fixture'",
     )
     .unwrap();
     app.refresh_local().unwrap();
@@ -1371,7 +1373,7 @@ description = "Curated search servers"
 mcps = ["{docs_uid}"]
 
 [servers.{docs_uid}]
-name = "Docs API"
+name = "docs-api"
 description = "Query online docs"
 [servers.{docs_uid}.connection]
 transport = "http"
@@ -1379,7 +1381,7 @@ url = "https://docs.example.test/mcp"
 bearer_token_env_var = "DOCS_TOKEN"
 
 [servers.{cli_uid}]
-name = "Local CLI"
+name = "local-cli"
 [servers.{cli_uid}.connection]
 transport = "stdio"
 command = "mcp-cli"
@@ -1444,8 +1446,8 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
     assert!(text.contains("Curated search servers"));
     assert!(text.contains("Query online docs"));
     assert!(text.contains("  |- S skill-000"));
-    assert!(text.contains("  |- M Docs API"));
-    assert!(text.contains("  |- M Local CLI"));
+    assert!(text.contains("  |- M docs-api"));
+    assert!(text.contains("  |- M local-cli"));
     assert!(text.contains("stdio: mcp-cli --stdio"));
     // Ensure zero UIDs leak into rendered TUI table or status panel
     for uid in [core_uid, search_uid, docs_uid, cli_uid] {
@@ -1476,7 +1478,7 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
     assert!(core_text.contains("Member skills (S):"));
     assert!(core_text.contains("  - S skill-000:"));
     assert!(core_text.contains("Member servers (M):"));
-    assert!(core_text.contains("  - M Docs API:"));
+    assert!(core_text.contains("  - M docs-api:"));
     for uid in [core_uid, search_uid, docs_uid, cli_uid] {
         assert!(
             !core_text.contains(uid),
@@ -1504,7 +1506,7 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
     assert!(preview_text.contains("Description: Curated search servers"));
     assert!(preview_text.contains("Enabled in project: true"));
     assert!(preview_text.contains("Member servers (M):"));
-    assert!(preview_text.contains("  - M Docs API:"));
+    assert!(preview_text.contains("  - M docs-api:"));
     for uid in [core_uid, search_uid, docs_uid, cli_uid] {
         assert!(
             !preview_text.contains(uid),
@@ -1518,7 +1520,7 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
     handle_key_event(&mut app, key(KeyCode::Enter));
     let server_buf = render_to_test_buffer(&app, 120, 26);
     let server_text: String = server_buf.content().iter().map(|c| c.symbol()).collect();
-    assert!(server_text.contains("M Local CLI"));
+    assert!(server_text.contains("M local-cli"));
     assert!(server_text.contains("Status: Available in Registry"));
     assert!(server_text.contains("Transport: stdio"));
     assert!(server_text.contains("Command: stdio: mcp-cli --stdio"));
@@ -1558,14 +1560,14 @@ fn tui_background_mcp_health_checks_enabled_servers_and_supports_manual_c_rechec
         &registry_path,
         r#"version = 1
 [servers.live_srv]
-name = "Live Server"
+name = "live-server"
 description = "Healthy MCP"
 [servers.live_srv.connection]
 transport = "stdio"
 command = "ok-bin"
 
 [servers.down_srv]
-name = "Down Server"
+name = "down-server"
 description = "Broken MCP"
 [servers.down_srv.connection]
 transport = "stdio"

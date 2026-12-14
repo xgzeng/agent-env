@@ -422,12 +422,7 @@ pub fn registry_listing(
             } else {
                 "Available"
             };
-            let _ = writeln!(
-                text,
-                "MCP server [{}] {}: {status}",
-                id,
-                server.name.as_deref().unwrap_or(id)
-            );
+            let _ = writeln!(text, "MCP server [{}] {}: {status}", id, server.name);
         }
     }
     if matches!(listing, RegistryListing::Presets) {

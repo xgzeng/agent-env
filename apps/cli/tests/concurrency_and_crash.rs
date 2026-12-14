@@ -516,6 +516,8 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
             &registry,
             r#"
 version = 1
+[servers.example]
+name = "example"
 [servers.example.connection]
 transport = "stdio"
 command = "fixture-command"
@@ -635,9 +637,13 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
         &registry,
         r#"
 version = 1
+[servers.first]
+name = "first"
 [servers.first.connection]
 transport = "stdio"
 command = "first-command"
+[servers.second]
+name = "second"
 [servers.second.connection]
 transport = "stdio"
 command = "second-command"
@@ -765,7 +771,7 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
     let registry = ws.home.join("registry.toml");
     std::fs::write(
         &registry,
-        "version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
+        "version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
     )
     .unwrap();
     let catalog = agent_env::skills_manager::Catalog {
@@ -821,7 +827,7 @@ fn mcp_retries_approved_removal_without_persisting_native_credentials() {
 
     let ws = common::TestWorkspace::new();
     let registry = ws.home.join("registry.toml");
-    std::fs::write(&registry, "version = 1\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://example.test/mcp'\n").unwrap();
+    std::fs::write(&registry, "version = 1\n[servers.remote]\nname = 'remote'\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://example.test/mcp'\n").unwrap();
     let catalog = agent_env::skills_manager::Catalog {
         installed_agents: ["codex".into()].into_iter().collect(),
         ..Default::default()
@@ -897,7 +903,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
     let ws = common::TestWorkspace::new();
     let registry = ws.home.join("registry.toml");
     let set_definition = |command| {
-        fs::write(&registry, format!("version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = '{command}'\n")).unwrap();
+        fs::write(&registry, format!("version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'stdio'\ncommand = '{command}'\n")).unwrap();
     };
     let catalog = Catalog {
         installed_agents: ["codex".into()].into_iter().collect(),
@@ -1031,7 +1037,7 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     fs::write(
         &registry,
-        "version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
+        "version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
     )
     .unwrap();
     let catalog = Catalog {
@@ -1094,7 +1100,7 @@ fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() 
     let registry = ws.home.join("registry.toml");
     fs::write(
         &registry,
-        "version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
+        "version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
     )
     .unwrap();
     let catalog = Catalog {
@@ -1161,7 +1167,7 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
     let registry = ws.home.join("registry.toml");
     fs::write(
         &registry,
-        "version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
+        "version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
     )
     .unwrap();
     let catalog = Catalog {
@@ -1247,7 +1253,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     fs::write(
         &registry,
-        "version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
+        "version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
     )
     .unwrap();
     let catalog = Catalog {
@@ -1455,9 +1461,13 @@ fn scoped_mcp_sync_preserves_other_native_entries_and_unrelated_drift() {
         &registry,
         r#"
 version = 1
+[servers.first]
+name = "first"
 [servers.first.connection]
 transport = "stdio"
 command = "fixture-first"
+[servers.second]
+name = "second"
 [servers.second.connection]
 transport = "stdio"
 command = "fixture-second"

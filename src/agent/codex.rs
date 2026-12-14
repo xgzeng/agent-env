@@ -213,7 +213,7 @@ approval = "keep"
 "#;
         let mut doc = NativeConfig::parse(&SPEC, Some(input)).unwrap();
         let server = Server {
-            name: None,
+            name: "tools".into(),
             description: None,
             connection: Connection::Http {
                 url: "https://example.test/mcp".into(),

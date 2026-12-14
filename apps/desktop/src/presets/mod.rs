@@ -59,12 +59,10 @@ impl Filter {
                 .any(|skill| skill.to_lowercase().contains(&query))
             || preset.mcps.iter().any(|server_id| {
                 server_id.to_lowercase().contains(&query)
-                    || registry.servers.get(server_id).is_some_and(|server| {
-                        server
-                            .display_name("Unnamed server")
-                            .to_lowercase()
-                            .contains(&query)
-                    })
+                    || registry
+                        .servers
+                        .get(server_id)
+                        .is_some_and(|server| server.name.to_lowercase().contains(&query))
             })
     }
 }
@@ -82,7 +80,7 @@ mod tests {
         reg.servers.insert(
             "srv-1".into(),
             Server {
-                name: Some("Local search".into()),
+                name: "local-search".into(),
                 description: None,
                 connection: Connection::Stdio {
                     command: "search".into(),
@@ -135,7 +133,7 @@ mod tests {
         };
         assert!(by_query("toolchain").matches(&combined, &reg));
         assert!(by_query("rust-best").matches(&combined, &reg));
-        assert!(by_query("local search").matches(&combined, &reg));
+        assert!(by_query("local-search").matches(&combined, &reg));
         assert!(by_query("srv-1").matches(&mcps_only, &reg));
         assert!(!by_query("local search").matches(&skills_only, &reg));
     }

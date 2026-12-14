@@ -364,12 +364,25 @@ pub(crate) fn project_skill_page(
         (ui::MUTED_TILE_SURFACE, ui::MUTED_TILE_FOREGROUND)
     };
 
-    let mut trailing = view()
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .flex_shrink_0()
-        .child(ui::pill_badge(status_text.clone(), badge_bg, badge_fg));
+    let can_repair = row.repair && row.can_sync();
+    let mut trailing = view().flex_row().items_center().gap_3().flex_shrink_0();
+    if can_repair {
+        let detail = p
+            .repair_detail(Kind::Skill, id, rows)
+            .unwrap_or_else(|| status_text.clone());
+        let repair_ui = ui.clone();
+        let repair_id = id.to_owned();
+        trailing = trailing.child(ui::repair_button(
+            &format!("project-skill-detail/{id}/repair"),
+            ui::repair_button_label(&status_text),
+            format!("Repair {label}"),
+            detail,
+            false,
+            move || repair_ui.repair_item(Kind::Skill, repair_id.clone()),
+        ));
+    } else {
+        trailing = trailing.child(ui::pill_badge(status_text.clone(), badge_bg, badge_fg));
+    }
     if row.editable {
         let toggle_ui = ui.clone();
         let toggle_id = id.to_owned();

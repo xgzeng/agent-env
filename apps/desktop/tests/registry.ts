@@ -48,10 +48,10 @@ export async function checkRegistry(repo: string) {
   await app.waitFor("text:Unsaved changes");
   await app.press("text:Discard");
   expect(app.texts()).not.toContain("Discarded name");
-  await app.press("label:Actions for New server");
+  await app.press("label:Actions for new-server");
   await app.press("role:menuitem[Delete]");
   await app.press("text:Delete");
-  expect(app.texts()).not.toContain("New server");
+  expect(app.texts()).not.toContain("new-server");
 
   await app.press("text:New preset");
   await app.type("label:Description", "Fixture preset");

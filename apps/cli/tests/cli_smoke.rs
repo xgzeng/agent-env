@@ -331,6 +331,8 @@ version = 1
 [presets.tools]
 name = "tools"
 mcps = ["example"]
+[servers.example]
+name = "example"
 [servers.example.connection]
 transport = "stdio"
 command = "fixture-command"
@@ -499,9 +501,13 @@ version = 1
 name = "Core"
 skills = ["alpha"]
 mcps = ["alpha"]
+[servers.alpha]
+name = "alpha"
 [servers.alpha.connection]
 transport = "stdio"
 command = "fixture-alpha"
+[servers.extra]
+name = "extra"
 [servers.extra.connection]
 transport = "stdio"
 command = "fixture-extra"
@@ -589,11 +595,13 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
     }
     let definitions = r#"
 [servers.search]
-name = "Original display name"
+name = "original-name"
 [servers.search.connection]
 transport = "http"
 url = "https://example.test/one"
 bearer_token_env_var = "SHARED_TOKEN"
+[servers.local]
+name = "local"
 [servers.local.connection]
 transport = "stdio"
 command = "local-tool"
@@ -637,10 +645,10 @@ command = "local-tool"
     assert!(two_manifest.presets.is_empty());
     assert_eq!(
         two_manifest.mcps.enabled_keys().collect::<Vec<_>>(),
-        ["Original display name"]
+        ["original-name"]
     );
     let one_preview = run(&one, &["sync", "--dry-run"]);
-    assert!(one_preview.contains("'local'") && one_preview.contains("'search'"));
+    assert!(one_preview.contains("'local'") && one_preview.contains("'original-name'"));
     run(&one, &["sync"]);
     run(&two, &["sync"]);
     let one_native = one.join(".codex/config.toml");
@@ -652,7 +660,7 @@ command = "local-tool"
 
     let changed_definition = definitions
         .replace("example.test/one", "example.test/two")
-        .replace("Original display name", "Updated display name");
+        .replace("original-name", "updated-name");
     fs::write(
         &registry,
         format!(
@@ -661,9 +669,10 @@ command = "local-tool"
     )
     .unwrap();
     let preview = run(&one, &["sync", "--dry-run"]);
-    assert!(preview.contains("Update MCP server 'search'"));
+    assert!(preview.contains("Create MCP server 'updated-name'"));
     assert!(preview.contains("missing preset 'uncertain'"));
     assert!(!preview.contains("Remove MCP server 'local'"));
+    assert!(!preview.contains("Remove MCP server 'original-name'"));
     assert!(
         fs::read_to_string(&one_native)
             .unwrap()
@@ -672,10 +681,13 @@ command = "local-tool"
     run(&one, &["preset", "disable", "uncertain"]);
     let preview = run(&one, &["sync", "--dry-run"]);
     assert!(preview.contains("Remove MCP server 'local'"));
+    assert!(preview.contains("Remove MCP server 'original-name'"));
+    assert!(preview.contains("Create MCP server 'updated-name'"));
     run(&one, &["sync"]);
     let changed_native = fs::read_to_string(&one_native).unwrap();
     assert!(changed_native.contains("example.test/two"));
-    assert!(changed_native.contains("[mcp_servers.search]"));
+    assert!(changed_native.contains("[mcp_servers.updated-name]"));
+    assert!(!changed_native.contains("[mcp_servers.original-name]"));
     assert!(!changed_native.contains("local-tool"));
     assert_eq!(fs::read(&two_native).unwrap(), second_bytes);
 
@@ -704,7 +716,7 @@ command = "local-tool"
 
     let first_project = fs::read(&one_native).unwrap();
     let registry_bytes = fs::read(&registry).unwrap();
-    run(&two, &["disable", "search"]);
+    run(&two, &["disable", "original-name"]);
     run(&two, &["sync"]);
     assert!(
         !fs::read_to_string(&two_native)
@@ -733,9 +745,13 @@ version = 1
 [presets.pair]
 name = "pair"
 mcps = ["normal", "renamed"]
+[servers.normal]
+name = "normal"
 [servers.normal.connection]
 transport = "http"
 url = "https://example.test/mcp"
+[servers.renamed]
+name = "renamed"
 [servers.renamed.connection]
 transport = "stdio"
 command = "fixture-command"
@@ -805,7 +821,7 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
     let registry = settings.join("agent-env/registry.toml");
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     let http = |url: &str| {
-        fs::write(&registry, format!("version = 1\n[servers.search.connection]\ntransport = 'http'\nurl = '{url}'\nbearer_token_env_var = 'SEARCH_TOKEN'\n")).unwrap();
+        fs::write(&registry, format!("version = 1\n[servers.search]\nname = 'search'\n[servers.search.connection]\ntransport = 'http'\nurl = '{url}'\nbearer_token_env_var = 'SEARCH_TOKEN'\n")).unwrap();
     };
     let literal = "fixture-secret-in-manually-added-header";
     for (directory, first_action) in [("new", "Create"), ("adopt", "Adopt")] {
@@ -868,7 +884,7 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
         let with_header =
             format!("{updated}\n[mcp_servers.search.http_headers]\nAuthorization = '{literal}'\n");
         fs::write(&native, &with_header).unwrap();
-        fs::write(&registry, "version = 1\n[servers.search.connection]\ntransport = 'stdio'\ncommand = 'new-stdio-tool'\n").unwrap();
+        fs::write(&registry, "version = 1\n[servers.search]\nname = 'search'\n[servers.search.connection]\ntransport = 'stdio'\ncommand = 'new-stdio-tool'\n").unwrap();
         assert!(run(&["sync", "--dry-run"], false).contains("confirm MCP Update"));
         run(&["sync"], false);
         assert_eq!(fs::read_to_string(&native).unwrap(), with_header);
@@ -989,8 +1005,7 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
     let registry = settings.join("agent-env/registry.toml");
     fs::create_dir_all(project.join(".agents")).unwrap();
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
-    let definition =
-        "version = 1\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n";
+    let definition = "version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n";
     fs::write(&registry, definition).unwrap();
 
     let antigravity_native = project.join(".agents/mcp_config.json");
@@ -1065,7 +1080,7 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
     assert!(run(&["agents", "list"], true).contains("Antigravity"));
     for (unsupported, reason) in [
         (format!("{definition}env = {{ TOKEN = 'TOKEN' }}\n"), "stdio environment references"),
-        ("version = 1\n[servers.example.connection]\ntransport = 'http'\nurl = 'https://example.test/mcp'\nbearer_token_env_var = 'TOKEN'\n".into(), "HTTP credential references"),
+        ("version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'http'\nurl = 'https://example.test/mcp'\nbearer_token_env_var = 'TOKEN'\n".into(), "HTTP credential references"),
     ] {
         fs::write(&registry, unsupported).unwrap();
         let blocked = run(&["--force", "sync"], false);
@@ -1160,13 +1175,13 @@ fn cli_check_probes_mcp_servers() {
         r#"version = 1
 
 [servers.good]
-name = "Good Server"
+name = "good-server"
 [servers.good.connection]
 transport = "stdio"
 command = "{}"
 
 [servers.broken]
-name = "Broken Server"
+name = "broken-server"
 [servers.broken.connection]
 transport = "stdio"
 command = "true"
@@ -1202,7 +1217,7 @@ API_KEY = "AGENT_ENV_CLI_CHECK_MISSING_ENV_999"
         String::from_utf8_lossy(&ok.stderr)
     );
     let ok_out = String::from_utf8_lossy(&ok.stdout);
-    assert!(ok_out.contains("OK   [good] Good Server"), "{ok_out}");
+    assert!(ok_out.contains("OK   [good] good-server"), "{ok_out}");
     assert!(ok_out.contains("cli-mock 2.0.0"), "{ok_out}");
     assert!(ok_out.contains("1 tool"), "{ok_out}");
 
@@ -1214,8 +1229,8 @@ API_KEY = "AGENT_ENV_CLI_CHECK_MISSING_ENV_999"
     let all = run(&["check", "--all"]);
     assert!(!all.status.success());
     let all_out = String::from_utf8_lossy(&all.stdout);
-    assert!(all_out.contains("OK   [good] Good Server"), "{all_out}");
-    assert!(all_out.contains("FAIL [broken] Broken Server"), "{all_out}");
+    assert!(all_out.contains("OK   [good] good-server"), "{all_out}");
+    assert!(all_out.contains("FAIL [broken] broken-server"), "{all_out}");
     assert!(
         all_out.contains("AGENT_ENV_CLI_CHECK_MISSING_ENV_999"),
         "{all_out}"

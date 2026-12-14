@@ -480,7 +480,7 @@ fn check_mcp(
             let label = reg
                 .servers
                 .get(id)
-                .and_then(|s| s.name.as_deref())
+                .map(|s| s.name.as_str())
                 .filter(|n| !n.is_empty() && *n != id)
                 .map(|n| format!("[{id}] {n}"))
                 .unwrap_or_else(|| format!("[{id}]"));

@@ -396,7 +396,11 @@ impl<'a> RowBuilder<'a> {
         let links_changed = old_skill.map_or(&self.empty_links, |s| &s.desired_links)
             != skill.map_or(&self.empty_links, |s| &s.desired_links);
         let targets = if spec.kind == Kind::McpServer {
-            target_statuses(self.saved_mcp, spec.id, old.enabled && spec.defined)
+            target_statuses(
+                self.saved_mcp,
+                self.registry.server_key(spec.id),
+                old.enabled && spec.defined,
+            )
         } else {
             BTreeMap::new()
         };
@@ -474,7 +478,7 @@ impl<'a> RowBuilder<'a> {
             self.insert(RowSpec {
                 kind: Kind::McpServer,
                 id,
-                display: server.and_then(|s| s.name.as_deref()),
+                display: server.map(|s| s.name.as_str()),
                 description: server.and_then(|s| s.description.as_deref()),
                 defined: server.is_some(),
                 repair: !self.registry_unavailable && server.is_none(),
@@ -528,36 +532,6 @@ impl<'a> RowBuilder<'a> {
             });
         }
     }
-
-    fn propagate_preset_repair(&mut self) {
-        let drifted_skills: BTreeSet<_> = self
-            .rows
-            .get(&Kind::Skill)
-            .into_iter()
-            .flatten()
-            .filter(|(_, row)| row.repair)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let drifted_mcps: BTreeSet<_> = self
-            .rows
-            .get(&Kind::McpServer)
-            .into_iter()
-            .flatten()
-            .filter(|(_, row)| row.repair)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for row in self
-            .rows
-            .get_mut(&Kind::Preset)
-            .into_iter()
-            .flat_map(BTreeMap::values_mut)
-        {
-            if let Some(preset) = &row.preset {
-                row.repair |= !preset.skills.is_disjoint(&drifted_skills)
-                    || !preset.mcps.is_disjoint(&drifted_mcps);
-            }
-        }
-    }
 }
 
 /// Build from existing snapshots. Only the saved MCP plan contributes deployment drift.
@@ -585,7 +559,6 @@ pub fn rows(
     builder.add_skills();
     builder.add_mcp_servers();
     builder.add_presets();
-    builder.propagate_preset_repair();
     builder.rows
 }
 
@@ -609,7 +582,7 @@ mod tests {
         servers.insert(
             "docs".into(),
             Server {
-                name: Some("Docs".into()),
+                name: "Docs".into(),
                 description: None,
                 connection: Connection::Http {
                     url: "https://example.org/mcp".into(),
@@ -681,9 +654,9 @@ mod tests {
         let data = preset_row.preset.as_ref().unwrap();
         assert_eq!(data.registry_id.as_deref(), Some("rust_kit"));
         assert_eq!(data.member_counts(&built), (2, 3));
-        // rust-best is MissingCanonicalDir so repair propagates up to the preset.
-        assert!(preset_row.repair);
-        assert_eq!(preset_row.status(Kind::Preset, &built), "Needs repair");
+        // Member skill drift does not mark the preset itself as needing repair.
+        assert!(!preset_row.repair);
+        assert_eq!(preset_row.status(Kind::Preset, &built), "2/3");
 
         // Absent registry reports Missing, whereas Failed reports Registry unavailable.
         let state_no_reg = evaluate_project(&proj, &catalog, None, &manifest, &ledger).unwrap();

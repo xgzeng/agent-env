@@ -130,13 +130,14 @@ fn project_mcp_status_card(
         ));
     } else {
         let mut targets_col = view().gap_2();
+        let entry_key = p.registry().map_or(id, |reg| reg.server_key(id));
         for (agent_key, status) in &row.targets {
             let file = p
                 .saved_mcp()
                 .and_then(|plan| plan.files.iter().find(|f| f.agent == *agent_key));
             let display_name = agent_env::agent::display_name(agent_key);
             let reason = file
-                .and_then(|f| f.statuses.get(id))
+                .and_then(|f| f.statuses.get(entry_key))
                 .map(|s| s.label())
                 .unwrap_or_else(|| status.label());
             let mut target_row = view()
@@ -151,7 +152,7 @@ fn project_mcp_status_card(
                         .text_color(|| theme().muted_foreground),
                 );
             if let Some(file) = file {
-                for action in file.actions.iter().filter(|a| a.server == id) {
+                for action in file.actions.iter().filter(|a| a.server == entry_key) {
                     target_row = target_row.child(ui::pill_badge(
                         action.kind.to_string(),
                         ui::PENDING_SURFACE,
@@ -388,12 +389,25 @@ fn project_mcp_page(
         .unwrap_or("No description")
         .to_owned();
 
-    let mut trailing = view()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .flex_shrink_0()
-        .child(ui::pill_badge(status_text.clone(), badge_bg, badge_fg));
+    let can_repair = row.repair && row.can_sync();
+    let mut trailing = view().flex_row().items_center().gap_2().flex_shrink_0();
+    if can_repair {
+        let detail = p
+            .repair_detail(Kind::McpServer, id, rows)
+            .unwrap_or_else(|| status_text.clone());
+        let repair_ui = ui.clone();
+        let repair_id = id.to_owned();
+        trailing = trailing.child(ui::repair_button(
+            &format!("project-mcp-detail/{id}/repair"),
+            ui::repair_button_label(&status_text),
+            format!("Repair {label}"),
+            detail,
+            false,
+            move || repair_ui.repair_item(Kind::McpServer, repair_id.clone()),
+        ));
+    } else {
+        trailing = trailing.child(ui::pill_badge(status_text.clone(), badge_bg, badge_fg));
+    }
 
     if let Some(srv) = server {
         let inspect_ui = ui.clone();

@@ -425,10 +425,10 @@ fn mcps_card(
             );
         }
         let mut servers: Vec<_> = registry.servers.iter().collect();
-        servers.sort_by_key(|(_, server)| server.name.as_deref());
+        servers.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name));
         let len = servers.len();
         for (idx, (server_id, server)) in servers.into_iter().enumerate() {
-            let name = server.display_name("Unnamed server");
+            let name = server.name.as_str();
             let enabled = selected_mcps.contains(server_id);
             let transport = server.connection.transport();
             let event_ui = ui.clone();

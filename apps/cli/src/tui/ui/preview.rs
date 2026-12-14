@@ -196,8 +196,9 @@ fn append_mcp_server_preview(app: &AppState, id: &str, lines: &mut Vec<Line<'_>>
     }
     lines.push(Line::from(""));
     let mut any_target = false;
+    let entry_key = app.mcp_registry.server_key(id);
     for file in app.mcp_plan.iter().flat_map(|plan| &plan.files) {
-        if let Some(status) = file.statuses.get(id) {
+        if let Some(status) = file.statuses.get(entry_key) {
             any_target = true;
             lines.push(Line::from(format!(
                 "  - {}: {}",
@@ -205,7 +206,11 @@ fn append_mcp_server_preview(app: &AppState, id: &str, lines: &mut Vec<Line<'_>>
                 status.label()
             )));
         }
-        for action in file.actions.iter().filter(|action| action.server == id) {
+        for action in file
+            .actions
+            .iter()
+            .filter(|action| action.server == entry_key)
+        {
             any_target = true;
             lines.push(Line::from(format!("  - {}: {}", file.agent, action.kind)));
         }

@@ -64,7 +64,7 @@ fn server_card(
     health: Option<&HealthEntry>,
     stale: bool,
 ) -> impl IntoElement + use<> {
-    let name = server.display_name("Unnamed server").to_owned();
+    let name = server.name.clone();
     let description = server
         .description
         .as_deref()
@@ -380,7 +380,7 @@ pub(super) fn library_body(
             (id.clone(), server.clone(), presets, entry)
         })
         .collect();
-    servers.sort_by(|a, b| a.1.name.as_deref().cmp(&b.1.name.as_deref()));
+    servers.sort_by(|a, b| a.1.name.cmp(&b.1.name));
 
     let stale = editor.stale;
     let card_ui = ui.clone();
@@ -408,10 +408,7 @@ pub(super) fn library_body(
                         .transport
                         .is_none_or(|t| server.connection.transport() == t)
                         && (query.is_empty()
-                            || server
-                                .display_name("Unnamed server")
-                                .to_lowercase()
-                                .contains(&query)
+                            || server.name.to_lowercase().contains(&query)
                             || server
                                 .description
                                 .as_deref()

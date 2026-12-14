@@ -869,7 +869,7 @@ mod tests {
             r#"read notif"#,
         );
         let server = Server {
-            name: Some("Mock".into()),
+            name: "Mock".into(),
             description: None,
             connection: Connection::Stdio {
                 command: "sh".into(),
@@ -899,7 +899,7 @@ mod tests {
             r#"read done"#,
         );
         let server = Server {
-            name: Some("ToolsMock".into()),
+            name: "ToolsMock".into(),
             description: None,
             connection: Connection::Stdio {
                 command: "sh".into(),
@@ -916,7 +916,7 @@ mod tests {
     #[test]
     fn stdio_probe_reports_missing_env_var() {
         let server = Server {
-            name: Some("NeedsEnv".into()),
+            name: "NeedsEnv".into(),
             description: None,
             connection: Connection::Stdio {
                 command: "true".into(),
@@ -937,7 +937,7 @@ mod tests {
     fn stdio_probe_times_out_promptly_on_hanging_process() {
         let started = Instant::now();
         let server = Server {
-            name: Some("Hangs".into()),
+            name: "Hangs".into(),
             description: None,
             connection: Connection::Stdio {
                 command: "sh".into(),
@@ -958,7 +958,7 @@ mod tests {
     #[test]
     fn http_probe_rejects_non_http_scheme() {
         let server = Server {
-            name: Some("BadScheme".into()),
+            name: "BadScheme".into(),
             description: None,
             connection: Connection::Http {
                 url: "ftp://example.com/mcp".into(),
@@ -1000,7 +1000,7 @@ while IFS= read -r line; do
 done
 "#;
         let server = Server {
-            name: Some("FullMock".into()),
+            name: "FullMock".into(),
             description: None,
             connection: Connection::Stdio {
                 command: "sh".into(),
@@ -1085,7 +1085,7 @@ while IFS= read -r line; do
 done
 "#;
         let server = Server {
-            name: Some("ResMock".into()),
+            name: "ResMock".into(),
             description: None,
             connection: Connection::Stdio {
                 command: "sh".into(),

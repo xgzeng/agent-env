@@ -370,32 +370,32 @@ fn candidate(original: &Registry, edit: Edit<'_>) -> CandidateOutcome {
                     "The server transport cannot be changed.".into(),
                 );
             }
-            let name = match unique_name(
-                server.name.as_deref().unwrap_or_default(),
+            let name = match unique_server_name(
+                &server.name,
                 registry
                     .servers
                     .iter()
                     .filter(|(key, _)| *key != &id)
-                    .filter_map(|(_, s)| s.name.as_deref()),
+                    .map(|(_, s)| s.name.trim()),
             ) {
                 Ok(name) => name,
                 Err(msg) => return CandidateOutcome::Rejected(msg.into()),
             };
-            server.name = Some(name);
+            server.name = name;
             registry.servers.insert(id, server);
         }
         Edit::AddServer(transport) => {
             let Some(id) = existing_or_new(&registry.servers, None, &mut created) else {
                 return CandidateOutcome::Stale;
             };
-            let name = next_name(
-                "New server",
-                registry.servers.values().filter_map(|s| s.name.as_deref()),
+            let name = next_slug(
+                "new-server",
+                registry.servers.values().map(|s| s.name.as_str()),
             );
             registry.servers.insert(
                 id,
                 Server {
-                    name: Some(name),
+                    name,
                     description: None,
                     connection: match transport {
                         Transport::Stdio => Connection::Stdio {
@@ -584,6 +584,17 @@ fn existing_or_new<T>(
     }
 }
 
+fn next_slug<'a>(base: &str, names: impl Iterator<Item = &'a str>) -> String {
+    let names: std::collections::BTreeSet<_> = names.collect();
+    let mut name = base.to_owned();
+    let mut suffix = 2;
+    while names.contains(name.as_str()) {
+        name = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    name
+}
+
 fn next_name<'a>(base: &str, names: impl Iterator<Item = &'a str>) -> String {
     let names: std::collections::BTreeSet<_> = names.collect();
     let mut name = base.to_owned();
@@ -593,6 +604,17 @@ fn next_name<'a>(base: &str, names: impl Iterator<Item = &'a str>) -> String {
         suffix += 1;
     }
     name
+}
+
+fn unique_server_name<'a>(
+    name: &str,
+    others: impl Iterator<Item = &'a str>,
+) -> std::result::Result<String, &'static str> {
+    let name = unique_name(name, others)?;
+    if !super::valid_id(&name) {
+        return Err("Server name may only contain letters, numbers, hyphens, and underscores.");
+    }
+    Ok(name)
 }
 
 fn unique_name<'a>(
@@ -616,7 +638,7 @@ mod tests {
 
     fn stdio(name: &str) -> Server {
         Server {
-            name: Some(name.into()),
+            name: name.into(),
             description: None,
             connection: Connection::Stdio {
                 command: "test-server".into(),
@@ -692,6 +714,10 @@ mod tests {
             five.save(Edit::Server(None, stdio("Server"))).unwrap(),
             SaveOutcome::Rejected(_)
         ));
+        assert!(matches!(
+            five.save(Edit::Server(None, stdio("Has Space"))).unwrap(),
+            SaveOutcome::Rejected(msg) if msg.contains("letters, numbers, hyphens, and underscores")
+        ));
         let before = fs::metadata(&path).unwrap().ino();
         save_ok(&five, Edit::Server(Some(&server), stdio("Server")));
         assert_eq!(fs::metadata(&path).unwrap().ino(), before);
@@ -732,7 +758,7 @@ mod tests {
         let path = alias.join("agent-env/registry.toml");
         let snapshot = Snapshot::read(&path).unwrap();
         let server = Server {
-            name: Some("Docs".into()),
+            name: "Docs".into(),
             description: None,
             connection: Connection::Http {
                 url: "https://example.invalid/mcp".into(),
