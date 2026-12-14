@@ -2,14 +2,13 @@
 
 mod editor;
 mod library_view;
-mod preset_view;
 mod probe;
 mod server_form;
 
-use agent_env::skills_manager::Catalog;
 use nsh_core::prelude::*;
 
-pub(crate) use editor::{Delete, Editor, Filter, Page};
+pub(crate) use editor::{Delete, Editor, Filter, Page, PresetForm};
+pub(crate) use library_view::server_summary;
 
 use crate::{Destination, Ui, action, ui};
 
@@ -18,11 +17,7 @@ pub(super) fn navigate(ui: &Ui, page: Page) -> impl Fn() + 'static {
     move || ui.edit(|w| w.request(Destination::Registry(page.clone())))
 }
 
-pub(crate) fn page(
-    ui: &Ui,
-    editor: &Editor,
-    catalog: Option<&Catalog>,
-) -> impl IntoElement + use<> {
+pub(crate) fn page(ui: &Ui, editor: &Editor) -> impl IntoElement + use<> {
     if let (Page::Server(_), Some(form)) = (&editor.page, &editor.draft) {
         return server_form::server_page(ui, editor, form).into_element();
     }
@@ -38,9 +33,7 @@ pub(crate) fn page(
                 .child(action("Reload", move || ui.edit(|w| w.registry.reload()))),
         );
     }
-    if let (Page::Preset(id), Some(form)) = (&editor.page, &editor.preset_draft) {
-        body = body.child(preset_view::preset_page(ui, editor, id, form, catalog));
-    } else if let Some(registry) = editor.registry() {
+    if let Some(registry) = editor.registry() {
         body = body.child(library_view::library_body(ui, editor, registry));
     } else {
         body = body.child(ui::breadcrumb(ui, "Library", "MCP")).child(

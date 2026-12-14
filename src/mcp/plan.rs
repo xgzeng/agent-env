@@ -254,11 +254,11 @@ impl Snapshot {
         self.plan_scoped(path, manifest, catalog, None)
     }
 
-    pub(crate) fn cleanup_scope(&self, manifest: &Manifest, catalog: &Catalog) -> BTreeSet<String> {
+    pub(crate) fn cleanup_scope(&self, manifest: &Manifest) -> BTreeSet<String> {
         let Some(registry) = self.registry.registry() else {
             return BTreeSet::new();
         };
-        let selection = registry.selection(manifest, catalog);
+        let selection = registry.selection(manifest);
         self.state
             .0
             .owned
@@ -371,12 +371,12 @@ fn plan_scoped_from(
         }
     };
     let server_ids: BTreeSet<String> = registry.servers.keys().cloned().collect();
-    let selection = registry.selection(manifest, catalog);
+    let selection = registry.selection(manifest);
     plan.warnings.extend(
         selection
             .missing_presets
             .iter()
-            .map(|id| format!("missing MCP preset '{id}'")),
+            .map(|id| format!("missing preset '{id}'")),
     );
     plan.warnings.extend(
         selection
@@ -399,7 +399,7 @@ fn plan_scoped_from(
             owned.retain(|id, _| scope.contains(id));
             if pending.is_some_and(|p| p.entries.keys().any(|id| !scope.contains(id))) {
                 plan.blockers.push(format!(
-                    "Pending MCP work for another server in {}. Run agent-env sync --mcp to recover it.",
+                    "Pending MCP work for another server in {}. Run agent-env sync to recover it.",
                     adapter.display_name()
                 ));
                 continue;
@@ -701,7 +701,7 @@ mod capability_tests {
     #[test]
     fn one_target_can_render_stdio_and_block_unverified_bearer() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("mcp.toml");
+        let path = tmp.path().join("registry.toml");
         std::fs::write(
             &path,
             r#"

@@ -78,20 +78,6 @@ impl Project {
         MutationIntent::library_item(kind, id, Some(enabled), Some(&self.registry_path))
     }
 
-    pub fn preset_pair_intent(
-        &self,
-        skill_name: String,
-        mcp_id: String,
-        enabled: bool,
-    ) -> MutationIntent {
-        MutationIntent::ReconcilePresetPair {
-            skill_name,
-            mcp_id,
-            enabled: Some(enabled),
-            registry_path: self.registry_path.clone(),
-        }
-    }
-
     pub fn dirty(&self) -> bool {
         !self.edits.is_empty()
     }
@@ -127,12 +113,10 @@ impl Project {
         let intent = match (kind, enable) {
             (Skill, true) => MutationIntent::EnableSkills(vec![id]),
             (Skill, false) => MutationIntent::DisableSkills(vec![id]),
-            (SkillPreset, true) => MutationIntent::EnablePresets(vec![id]),
-            (SkillPreset, false) => MutationIntent::DisablePresets(vec![id]),
+            (Preset, true) => MutationIntent::EnablePresets(vec![id]),
+            (Preset, false) => MutationIntent::DisablePresets(vec![id]),
             (McpServer, true) => self.mcp_edit(EnableServer(id)),
             (McpServer, false) => self.mcp_edit(DisableServer(id)),
-            (McpPreset, true) => self.mcp_edit(EnablePreset(id)),
-            (McpPreset, false) => self.mcp_edit(DisablePreset(id)),
         };
         self.stage(intent)
     }
@@ -172,7 +156,7 @@ impl Project {
 
     pub fn missing_enabled(&self, kind: library::Kind) -> BTreeSet<String> {
         self.registry().map_or_else(Default::default, |registry| {
-            registry.missing_enabled(&self.saved_plan.initial_manifest, &self.catalog, kind)
+            registry.missing_enabled(&self.saved_plan.initial_manifest, kind)
         })
     }
 
@@ -194,16 +178,21 @@ impl Project {
         }
     }
 
-    pub fn mcp_label(&self, kind: library::Kind, id: &str) -> &str {
+    pub fn mcp_label<'a>(&'a self, kind: library::Kind, id: &'a str) -> &'a str {
         let registry = self.registry();
         match kind {
-            library::Kind::McpPreset => registry
-                .and_then(|r| r.presets.get(id))
-                .map_or("Missing preset", |p| p.display_name("Unnamed preset")),
+            library::Kind::Preset => registry.and_then(|r| r.find_preset(id)).map_or(
+                if registry::Registry::is_uuid_like(id) {
+                    "Missing preset"
+                } else {
+                    id
+                },
+                |(_, p)| p.name.trim(),
+            ),
             library::Kind::McpServer => registry
                 .and_then(|r| r.servers.get(id))
                 .map_or("Missing server", |s| s.display_name("Unnamed server")),
-            _ => "",
+            library::Kind::Skill => "",
         }
     }
 
@@ -220,8 +209,7 @@ impl Project {
 
     pub fn library(&self) -> Rows {
         library::rows(
-            &self.catalog,
-            self.registry(),
+            self.snapshot.registry(),
             Snapshot {
                 manifest: &self.saved_plan.initial_manifest,
                 state: &self.saved_plan.initial_state,
@@ -306,9 +294,7 @@ impl Project {
             }) => {
                 if matches!(
                     plan.intent,
-                    MutationIntent::ReconcileItem { .. }
-                        | MutationIntent::ReconcilePresetPair { .. }
-                        | MutationIntent::DisableMissingMcp { .. }
+                    MutationIntent::ReconcileItem { .. } | MutationIntent::DisableMissingMcp { .. }
                 ) {
                     self.edits.clear();
                 } else {

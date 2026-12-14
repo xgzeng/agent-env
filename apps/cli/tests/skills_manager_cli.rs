@@ -62,11 +62,10 @@ fn acceptance_1_preflight_uninitialized_home_and_sequential_refresh_safety() {
     // Part B: Sequential refresh against initialized skills-manager-cli fixture (and real >= 1.44.0
     // binary if installed in user's $HOME/.skills-manager/bin/skills-manager-cli).
     let ws = common::TestWorkspace::new();
-    let s1 = ws.add_central_skill("rust-best", "# Rust Best\n", &["Rust"]);
+    let s1 = ws.add_central_skill("rust-best", "# Rust Best\n");
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![s1],
-        presets: vec![common::preset("Rust", 1)],
     };
     ws.write_catalog_cli(&catalog);
 
@@ -80,7 +79,6 @@ fn acceptance_1_preflight_uninitialized_home_and_sequential_refresh_safety() {
     let loaded1 = load_catalog_with_home(&ws.home, Some(&ws.cli_script)).unwrap();
     let loaded2 = load_catalog_with_home(&ws.home, Some(&ws.cli_script)).unwrap();
     assert_eq!(loaded1.skills, catalog.skills);
-    assert_eq!(loaded1.presets, catalog.presets);
     assert_eq!(loaded1, loaded2);
 
     let after_lib = snapshot_tree(&ws.central_lib);

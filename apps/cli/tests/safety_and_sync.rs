@@ -11,6 +11,7 @@ use agent_env::config::Manifest;
 use agent_env::engine::{MutationIntent, SkillStatus, evaluate_project};
 use agent_env::fs_ops::relative_symlink_target;
 use agent_env::ledger::StateLedger;
+use agent_env::mcp::registry;
 use agent_env::skills_manager::Catalog;
 use agent_env_cli::tui::app::{AppState, ModalState};
 
@@ -19,8 +20,7 @@ fn sync_dry_run_previews_changes_without_writing() {
     let ws = common::TestWorkspace::new();
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![ws.add_central_skill("review", "# Central\n", &[])],
-        presets: vec![],
+        skills: vec![ws.add_central_skill("review", "# Central\n")],
     };
     ws.write_catalog_cli(&catalog);
 
@@ -90,8 +90,7 @@ fn sync_dry_run_reports_hard_blockers_even_with_force() {
     let ws = common::TestWorkspace::new();
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![ws.add_central_skill("review", "# Central\n", &[])],
-        presets: vec![],
+        skills: vec![ws.add_central_skill("review", "# Central\n")],
     };
     ws.write_catalog_cli(&catalog);
     let external = TempDir::new().unwrap();
@@ -113,16 +112,25 @@ fn acceptance_2_missing_preset_safeguards() {
     let ws = common::TestWorkspace::new();
     common::init_git_repo(&ws.project);
 
-    let mut s_best = ws.add_central_skill("rust-best-practices", "# Best\n", &["Rust"]);
-    let s_review = ws.add_central_skill("rust-review", "# Review\n", &["Rust"]);
-    let s_jeffrey = ws.add_central_skill("jeff-skill", "# Jeff\n", &["Jeffrey"]);
+    let s_best = ws.add_central_skill("rust-best-practices", "# Best\n");
+    let s_review = ws.add_central_skill("rust-review", "# Review\n");
+    let s_jeffrey = ws.add_central_skill("jeff-skill", "# Jeff\n");
 
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![s_best.clone(), s_review.clone(), s_jeffrey.clone()],
-        presets: vec![common::preset("Rust", 2), common::preset("Jeffrey", 1)],
     };
     ws.write_catalog_cli(&catalog);
+    ws.write_registry(
+        r#"version = 1
+[presets.rust]
+name = "Rust"
+skills = ["rust-best-practices", "rust-review"]
+[presets.jeffrey]
+name = "Jeffrey"
+skills = ["jeff-skill"]
+"#,
+    );
 
     // Enable gitignore = true, Rust, Jeffrey, and disable rust-review; plus an Unmanaged local skill.
     let m = Manifest {
@@ -142,13 +150,19 @@ fn acceptance_2_missing_preset_safeguards() {
     fs::create_dir_all(&local_skill).unwrap();
     fs::write(local_skill.join("SKILL.md"), "# Local\n").unwrap();
 
-    // Remove Rust from local catalog
+    // Remove Rust from local registry
     let catalog_missing_rust = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![s_jeffrey],
-        presets: vec![common::preset("Jeffrey", 1)],
     };
     ws.write_catalog_cli(&catalog_missing_rust);
+    ws.write_registry(
+        r#"version = 1
+[presets.jeffrey]
+name = "Jeffrey"
+skills = ["jeff-skill"]
+"#,
+    );
 
     // Run sync + preset disable Jeffrey
     let sync_out = ws.run_cli(&["sync"]);
@@ -213,20 +227,27 @@ fn acceptance_2_missing_preset_safeguards() {
             .is_disabled("rust-best-practices")
     );
 
-    // Restore Rust WITHOUT rust-review (upstream dropped rust-review) + add a clean dropped member
-    s_best.presets = vec!["Rust".into()];
-    let s_extra = ws.add_central_skill("rust-extra", "# Extra\n", &["Rust"]);
+    // Restore Rust with rust-extra added
+    let s_extra = ws.add_central_skill("rust-extra", "# Extra\n");
     let restored = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![s_best, s_review, s_extra],
-        presets: vec![common::preset("Rust", 3)],
     };
     ws.write_catalog_cli(&restored);
+    let reg_path = ws.write_registry(
+        r#"version = 1
+[presets.rust]
+name = "Rust"
+skills = ["rust-best-practices", "rust-review", "rust-extra"]
+"#,
+    );
     assert!(ws.run_cli(&["sync"]).status.success());
 
+    let loaded_reg = registry::load(&reg_path).unwrap();
     let state = evaluate_project(
         &ws.project,
         &restored,
+        loaded_reg.as_ref(),
         &Manifest::load(&ws.project).unwrap(),
         &StateLedger::load(&ws.project).unwrap(),
     )
@@ -249,13 +270,19 @@ fn acceptance_2_missing_preset_safeguards() {
     );
     assert!(!ws.project.join(".agents/skills/jeff-skill").exists());
 
-    // Upstream drops rust-extra -> clean member cleaned up on sync
+    // Preset drops rust-extra -> clean member cleaned up on sync
     let dropped = Catalog {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![ws.add_central_skill("rust-best-practices", "# Best\n", &["Rust"])],
-        presets: vec![common::preset("Rust", 1)],
+        skills: vec![ws.add_central_skill("rust-best-practices", "# Best\n")],
     };
     ws.write_catalog_cli(&dropped);
+    ws.write_registry(
+        r#"version = 1
+[presets.rust]
+name = "Rust"
+skills = ["rust-best-practices"]
+"#,
+    );
     assert!(ws.run_cli(&["sync"]).status.success());
     assert!(!ws.project.join(".agents/skills/rust-extra").exists());
 }
@@ -263,11 +290,10 @@ fn acceptance_2_missing_preset_safeguards() {
 #[test]
 fn acceptance_3_embedded_git_protection() {
     let ws = common::TestWorkspace::new();
-    let s = ws.add_central_skill("git-skill", "# V1\n", &[]);
+    let s = ws.add_central_skill("git-skill", "# V1\n");
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![s],
-        presets: vec![],
     };
     ws.write_catalog_cli(&catalog);
 
@@ -311,11 +337,10 @@ fn acceptance_3_embedded_git_protection() {
 #[test]
 fn acceptance_7_unmanaged_collision_vs_fresh_clone_adoption() {
     let ws = common::TestWorkspace::new();
-    let review = ws.add_central_skill("review", "# Central\n", &[]);
+    let review = ws.add_central_skill("review", "# Central\n");
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![review],
-        presets: vec![],
     };
     ws.write_catalog_cli(&catalog);
 
@@ -353,11 +378,10 @@ fn acceptance_7_unmanaged_collision_vs_fresh_clone_adoption() {
 #[test]
 fn acceptance_8_resolved_path_containment_even_with_force() {
     let ws = common::TestWorkspace::new();
-    let foo = ws.add_central_skill("foo", "# Foo\n", &[]);
+    let foo = ws.add_central_skill("foo", "# Foo\n");
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![foo],
-        presets: vec![],
     };
     ws.write_catalog_cli(&catalog);
 
@@ -383,11 +407,10 @@ fn acceptance_8_resolved_path_containment_even_with_force() {
 #[test]
 fn acceptance_9_unconditional_missing_source_blocker() {
     let ws = common::TestWorkspace::new();
-    let a = ws.add_central_skill("skill-a", "# A\n", &[]);
+    let a = ws.add_central_skill("skill-a", "# A\n");
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![a],
-        presets: vec![],
     };
     ws.write_catalog_cli(&catalog);
 
@@ -414,13 +437,13 @@ fn acceptance_9_unconditional_missing_source_blocker() {
 #[test]
 fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() {
     let ws = common::TestWorkspace::new();
-    let s = ws.add_central_skill("s", "# S\n", &["P"]);
+    let s = ws.add_central_skill("s", "# S\n");
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![s],
-        presets: vec![common::preset("P", 1)],
     };
     ws.write_catalog_cli(&catalog);
+    ws.write_registry("version = 1\n[presets.p]\nname = \"P\"\nskills = [\"s\"]\n");
 
     // (a) Enable P, then `enable s` leaves manifest without s in [skills] enabled
     assert!(ws.run_cli(&["preset", "enable", "P"]).status.success());
@@ -431,17 +454,12 @@ fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() 
     assert!(ws.run_cli(&["preset", "disable", "P"]).status.success());
     assert!(!ws.project.join(".agents/skills/s").exists());
 
-    // (b) User disabled s under P, then upstream removes s from P -> stale override
+    // (b) User disabled s under P, then preset removes s from P -> stale override
     assert!(ws.run_cli(&["preset", "enable", "P"]).status.success());
     assert!(ws.run_cli(&["disable", "s"]).status.success());
     assert!(Manifest::load(&ws.project).unwrap().skills.is_disabled("s"));
 
-    let catalog_without_p_member = Catalog {
-        installed_agents: ws.default_installed_agents(),
-        skills: vec![ws.add_central_skill("s", "# S\n", &[])],
-        presets: vec![common::preset("P", 0)],
-    };
-    ws.write_catalog_cli(&catalog_without_p_member);
+    ws.write_registry("version = 1\n[presets.p]\nname = \"P\"\n");
 
     assert!(ws.run_cli(&["enable", "s"]).status.success());
     let m2 = Manifest::load(&ws.project).unwrap();
@@ -453,14 +471,15 @@ fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() 
 #[test]
 fn acceptance_11_all_or_nothing_preflight_and_tui_cancel() {
     let ws = common::TestWorkspace::new();
-    let s1 = ws.add_central_skill("s1", "# S1\n", &["P"]);
-    let s2 = ws.add_central_skill("s2", "# S2\n", &["P"]);
+    let s1 = ws.add_central_skill("s1", "# S1\n");
+    let s2 = ws.add_central_skill("s2", "# S2\n");
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![s1, s2],
-        presets: vec![common::preset("P", 2)],
     };
     ws.write_catalog_cli(&catalog);
+    let reg_path =
+        ws.write_registry("version = 1\n[presets.p]\nname = \"P\"\nskills = [\"s1\", \"s2\"]\n");
 
     // Conflict on 2nd skill s2
     let conflict = ws.project.join(".agents/skills/s2");
@@ -479,6 +498,7 @@ fn acceptance_11_all_or_nothing_preflight_and_tui_cancel() {
 
     // TUI dialog cancel leaves zero writes
     let mut app = AppState::new_with_protected(&ws.project, catalog, None, vec![]).unwrap();
+    app.set_mcp_registry_path(reg_path);
     app.apply_change(MutationIntent::EnablePresets(vec!["P".into()]));
     assert!(matches!(app.modal, ModalState::Confirm { .. }));
     app.cancel_modal();
@@ -500,11 +520,10 @@ fn acceptance_12_obsolete_links_unmanaged_preservation_and_final_skill_gitignore
     let ws = common::TestWorkspace::new();
     common::init_git_repo(&ws.project);
 
-    let s = ws.add_central_skill("alpha", "# Alpha\n", &[]);
+    let s = ws.add_central_skill("alpha", "# Alpha\n");
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![s],
-        presets: vec![],
     };
     ws.write_catalog_cli(&catalog);
 
@@ -559,12 +578,11 @@ fn acceptance_12_obsolete_links_unmanaged_preservation_and_final_skill_gitignore
 #[test]
 fn gitignore_stays_synced_with_subsequent_changes_until_removed() {
     let ws = common::TestWorkspace::new();
-    let s1 = ws.add_central_skill("alpha", "alpha-v1", &[]);
-    let s2 = ws.add_central_skill("beta", "beta-v1", &[]);
+    let s1 = ws.add_central_skill("alpha", "alpha-v1");
+    let s2 = ws.add_central_skill("beta", "beta-v1");
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![s1, s2],
-        presets: vec![],
     };
     ws.write_catalog_cli(&catalog);
 

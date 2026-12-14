@@ -1,6 +1,6 @@
 //! TUI application state, filtering, nucleo-matcher search, and immediate-apply workflow.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
@@ -28,7 +28,6 @@ pub enum ListItem {
     Preset {
         name: String,
         missing: bool,
-        mcp_id: Option<String>,
     },
     VirtualGroup {
         name: String,
@@ -37,18 +36,10 @@ pub enum ListItem {
         name: String,
         preset: Option<String>,
     },
-    McpPreset {
-        id: String,
-    },
     McpServer {
         id: String,
         preset: Option<String>,
     },
-}
-
-pub(super) enum SelectedTarget {
-    PairedPreset { skill_name: String, mcp_id: String },
-    Item { kind: Kind, id: String },
 }
 
 impl ListItem {
@@ -58,32 +49,11 @@ impl ListItem {
         !matches!(self, Self::VirtualGroup { .. })
     }
 
-    pub(super) fn target(&self) -> Option<SelectedTarget> {
+    pub(super) fn target(&self) -> Option<(Kind, String)> {
         match self {
-            Self::Preset {
-                name,
-                mcp_id: Some(mcp_id),
-                ..
-            } => Some(SelectedTarget::PairedPreset {
-                skill_name: name.clone(),
-                mcp_id: mcp_id.clone(),
-            }),
-            Self::Preset { name, .. } => Some(SelectedTarget::Item {
-                kind: Kind::SkillPreset,
-                id: name.clone(),
-            }),
-            Self::Skill { name, .. } => Some(SelectedTarget::Item {
-                kind: Kind::Skill,
-                id: name.clone(),
-            }),
-            Self::McpPreset { id } => Some(SelectedTarget::Item {
-                kind: Kind::McpPreset,
-                id: id.clone(),
-            }),
-            Self::McpServer { id, .. } => Some(SelectedTarget::Item {
-                kind: Kind::McpServer,
-                id: id.clone(),
-            }),
+            Self::Preset { name, .. } => Some((Kind::Preset, name.clone())),
+            Self::Skill { name, .. } => Some((Kind::Skill, name.clone())),
+            Self::McpServer { id, .. } => Some((Kind::McpServer, id.clone())),
             Self::VirtualGroup { .. } => None,
         }
     }
@@ -131,8 +101,7 @@ pub struct AppState {
     pub status_filter: StatusFilter,
     pub filtered_items: Vec<ListItem>,
     pub selected_idx: usize,
-    folded_skill_presets: HashSet<String>,
-    folded_mcp_presets: HashSet<String>,
+    folded_presets: HashSet<String>,
     pub preview_scroll: u16,
     pub cached_skill_doc: Option<(String, SkillDoc)>,
     pub modal: ModalState,
@@ -142,7 +111,6 @@ pub struct AppState {
     reload_required: bool,
     uses_skills_manager: bool,
     pub library: Rows,
-    registry_readable: bool,
     pub(super) registry_path: Option<PathBuf>,
     pub(super) mcp_registry: Registry,
     pub(super) mcp_plan: Option<agent_env::mcp::plan::Plan>,
@@ -239,7 +207,6 @@ impl AppState {
         let registry = snapshot
             .registry()
             .and_then(agent_env::mcp::registry::RegistryLoad::registry);
-        let registry_readable = snapshot.registry().is_none() || registry.is_some();
         let mcp_registry = registry.cloned().unwrap_or_default();
 
         let mut app = Self {
@@ -247,7 +214,6 @@ impl AppState {
             cli_override,
             protected_paths,
             catalog,
-            registry_readable,
             library: Rows::new(),
             manifest: plan.initial_manifest,
             state: plan.initial_state,
@@ -257,8 +223,7 @@ impl AppState {
             status_filter: StatusFilter::All,
             filtered_items: Vec::new(),
             selected_idx: 0,
-            folded_skill_presets: HashSet::new(),
-            folded_mcp_presets: HashSet::new(),
+            folded_presets: HashSet::new(),
             preview_scroll: 0,
             cached_skill_doc: None,
             modal: ModalState::None,
@@ -311,7 +276,6 @@ impl AppState {
             .and_then(agent_env::mcp::registry::RegistryLoad::registry)
             .cloned()
             .unwrap_or_default();
-        self.registry_readable = snapshot.registry().is_none_or(|r| r.registry().is_some());
         self.catalog = catalog;
         self.protected_paths = protected;
         self.registry_path = path;
@@ -331,6 +295,7 @@ impl AppState {
     }
 
     pub fn set_mcp_registry_path(&mut self, path: PathBuf) {
+        self.selected_idx = 0;
         if let Err(error) = self.reload(
             self.catalog.clone(),
             self.protected_paths.clone(),
@@ -341,7 +306,7 @@ impl AppState {
     }
 
     pub(super) fn mcp_selection(&self) -> agent_env::mcp::McpSelection {
-        self.mcp_registry.selection(&self.manifest, &self.catalog)
+        self.mcp_registry.selection(&self.manifest)
     }
 
     /// Refreshes catalog sequentially from `skills-manager-cli` and re-evaluates local state.
@@ -355,14 +320,25 @@ impl AppState {
         self.library.get(&kind)?.get(id)
     }
 
+    pub(super) fn skill_preset_names(&self, skill_name: &str) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .mcp_registry
+            .presets
+            .values()
+            .filter(|preset| preset.skills.contains(skill_name))
+            .map(|preset| preset.name.trim().to_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
     fn rebuild_library(&mut self) {
         let snapshot = Snapshot {
             manifest: &self.manifest,
             state: &self.state,
         };
         self.library = library::rows(
-            &self.catalog,
-            self.registry_readable.then_some(&self.mcp_registry),
+            self.snapshot.registry(),
             snapshot,
             snapshot,
             self.mcp_plan.as_ref(),
@@ -380,6 +356,7 @@ impl AppState {
         let matching_skills = Self::matching_skills(
             &self.library,
             &self.catalog,
+            &self.mcp_registry,
             self.status_filter,
             &mut filter,
         );
@@ -389,35 +366,17 @@ impl AppState {
             self.status_filter,
             &mut filter,
         );
-        let pairs = Self::collect_preset_pairs(&self.library, &self.mcp_registry);
-        let paired_mcp_ids: BTreeSet<&String> = pairs.values().collect();
 
-        Self::append_skill_presets(
+        Self::append_presets(
             &self.library,
-            &self.catalog,
-            &self.state,
-            &self.mcp_registry,
             self.status_filter,
-            &self.folded_skill_presets,
-            &pairs,
+            &self.folded_presets,
             &matching_skills,
             &matching_servers,
             &mut filter,
             &mut items,
         );
-        Self::append_standalone_mcp_presets(
-            &self.library,
-            &self.mcp_registry,
-            self.status_filter,
-            &self.folded_mcp_presets,
-            &paired_mcp_ids,
-            &matching_servers,
-            &mut filter,
-            &mut items,
-        );
         Self::append_other_group(
-            &self.catalog,
-            &self.state,
             &self.mcp_registry,
             matching_skills,
             &matching_servers,
@@ -431,6 +390,7 @@ impl AppState {
     fn matching_skills(
         library: &Rows,
         catalog: &Catalog,
+        mcp_registry: &Registry,
         status_filter: StatusFilter,
         filter: &mut FuzzyFilter<'_>,
     ) -> BTreeSet<String> {
@@ -440,14 +400,20 @@ impl AppState {
                 continue;
             }
             if filter.pattern.is_some() {
+                let preset_names: Vec<&str> = mcp_registry
+                    .presets
+                    .values()
+                    .filter(|preset| preset.skills.contains(name))
+                    .map(|preset| preset.name.trim())
+                    .collect();
                 let hay = catalog.find_skill(name).map_or_else(
-                    || name.clone(),
+                    || format!("{name} {}", preset_names.join(" ")),
                     |entry| {
                         format!(
                             "{name} {} {} {}",
                             entry.description.as_deref().unwrap_or(""),
                             entry.tags.join(" "),
-                            entry.presets.join(" ")
+                            preset_names.join(" ")
                         )
                     },
                 );
@@ -476,9 +442,9 @@ impl AppState {
                 }
                 let preset_names = mcp_registry
                     .presets
-                    .iter()
-                    .filter(|(_, preset)| preset.members.contains(*id))
-                    .map(|(preset_id, preset)| preset.display_name(preset_id))
+                    .values()
+                    .filter(|preset| preset.mcps.contains(*id))
+                    .map(|preset| preset.name.trim())
                     .collect::<Vec<_>>()
                     .join(" ");
                 filter.matches_mcp(id, &row.label, row.description.as_deref(), &preset_names)
@@ -487,103 +453,60 @@ impl AppState {
             .collect()
     }
 
-    /// Pairs defined skill presets with defined MCP presets sharing the exact same display name.
-    fn collect_preset_pairs(library: &Rows, mcp_registry: &Registry) -> BTreeMap<String, String> {
-        mcp_registry
-            .presets
-            .iter()
-            .filter_map(|(id, preset)| {
-                let name = preset.display_name(id);
-                library
-                    .get(&Kind::SkillPreset)?
-                    .get(name)?
-                    .defined
-                    .then(|| (name.to_owned(), id.clone()))
-            })
-            .collect()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn append_skill_presets(
+    fn append_presets(
         library: &Rows,
-        catalog: &Catalog,
-        state: &ProjectState,
-        mcp_registry: &Registry,
         status_filter: StatusFilter,
         folded: &HashSet<String>,
-        pairs: &BTreeMap<String, String>,
         matching_skills: &BTreeSet<String>,
         matching_servers: &BTreeSet<String>,
         filter: &mut FuzzyFilter<'_>,
         items: &mut Vec<ListItem>,
     ) {
-        let mut preset_names: Vec<(String, bool)> = catalog
-            .presets
-            .iter()
-            .map(|p| (p.name.clone(), false))
-            .collect();
-        preset_names.extend(
-            library
-                .get(&Kind::SkillPreset)
-                .into_iter()
-                .flatten()
-                .filter(|(_, row)| !row.defined)
-                .map(|(id, _)| (id.clone(), true)),
-        );
-
-        for (name, missing) in preset_names {
-            let mcp_pair_id = (!missing).then(|| pairs.get(&name)).flatten().cloned();
-            let member_skills: Vec<String> = state
-                .preset_members
-                .get(&name)
-                .map(|members| {
-                    members
-                        .iter()
-                        .filter(|s| matching_skills.contains(*s))
+        for (name, row) in library.get(&Kind::Preset).into_iter().flatten() {
+            let missing = !row.defined;
+            let member_skills: Vec<String> = row
+                .preset
+                .as_ref()
+                .map(|preset| {
+                    preset
+                        .skills
+                        .intersection(matching_skills)
                         .cloned()
                         .collect()
                 })
                 .unwrap_or_default();
-            let member_servers: Vec<String> = mcp_pair_id
+            let member_servers: Vec<String> = row
+                .preset
                 .as_ref()
-                .and_then(|id| mcp_registry.presets.get(id))
                 .map(|preset| {
                     preset
-                        .members
+                        .mcps
                         .intersection(matching_servers)
                         .cloned()
                         .collect()
                 })
                 .unwrap_or_default();
 
-            let preset_matches_directly = library[&Kind::SkillPreset][&name].matches(status_filter)
-                && (filter.pattern.is_none() || {
-                    let desc = catalog
-                        .find_preset(&name)
-                        .and_then(|p| p.description.as_deref())
-                        .unwrap_or("");
-                    filter.matches(&format!("{name} {desc}"))
-                });
-            let mcp_pair_matches_directly = mcp_pair_id.as_ref().is_some_and(|id| {
-                let row = &library[&Kind::McpPreset][id];
-                row.matches(status_filter)
-                    && filter.matches_mcp(id, &row.label, row.description.as_deref(), "")
-            });
+            let preset_matches_directly = row.matches(status_filter)
+                && filter.matches_mcp(
+                    row.preset
+                        .as_ref()
+                        .and_then(|preset| preset.registry_id.as_deref())
+                        .unwrap_or(name),
+                    &row.label,
+                    row.description.as_deref(),
+                    "",
+                );
 
-            if !preset_matches_directly
-                && !mcp_pair_matches_directly
-                && member_skills.is_empty()
-                && member_servers.is_empty()
-            {
+            if !preset_matches_directly && member_skills.is_empty() && member_servers.is_empty() {
                 continue;
             }
 
             items.push(ListItem::Preset {
                 name: name.clone(),
                 missing,
-                mcp_id: mcp_pair_id,
             });
-            if !folded.contains(&name) {
+            if !folded.contains(name) {
                 items.extend(member_skills.into_iter().map(|skill_name| ListItem::Skill {
                     name: skill_name,
                     preset: Some(name.clone()),
@@ -600,69 +523,21 @@ impl AppState {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn append_standalone_mcp_presets(
-        library: &Rows,
-        mcp_registry: &Registry,
-        status_filter: StatusFilter,
-        folded: &HashSet<String>,
-        paired_mcp_ids: &BTreeSet<&String>,
-        matching_servers: &BTreeSet<String>,
-        filter: &mut FuzzyFilter<'_>,
-        items: &mut Vec<ListItem>,
-    ) {
-        for (id, preset) in &mcp_registry.presets {
-            if paired_mcp_ids.contains(id) {
-                continue;
-            }
-            let matching: Vec<_> = preset.members.intersection(matching_servers).collect();
-            let row = &library[&Kind::McpPreset][id];
-            if !matching.is_empty()
-                || (row.matches(status_filter)
-                    && filter.matches_mcp(
-                        id,
-                        preset.display_name(id),
-                        row.description.as_deref(),
-                        "",
-                    ))
-            {
-                items.push(ListItem::McpPreset { id: id.clone() });
-                if !folded.contains(id) {
-                    items.extend(matching.into_iter().map(|id_member| ListItem::McpServer {
-                        id: id_member.clone(),
-                        preset: Some(id.clone()),
-                    }));
-                }
-            }
-        }
-        for (id, row) in library.get(&Kind::McpPreset).into_iter().flatten() {
-            if !row.defined && row.matches(status_filter) && filter.matches_mcp(id, id, None, "") {
-                items.push(ListItem::McpPreset { id: id.clone() });
-            }
-        }
-    }
-
     fn append_other_group(
-        catalog: &Catalog,
-        state: &ProjectState,
         mcp_registry: &Registry,
         matching_skills: BTreeSet<String>,
         matching_servers: &BTreeSet<String>,
         items: &mut Vec<ListItem>,
     ) {
-        let mut covered_by_presets: HashSet<&String> = HashSet::new();
-        for p in &catalog.presets {
-            if let Some(members) = state.preset_members.get(&p.name) {
-                covered_by_presets.extend(members);
-            }
-        }
+        let mut covered_skills: HashSet<&String> = HashSet::new();
         let mut grouped_servers = BTreeSet::new();
         for preset in mcp_registry.presets.values() {
-            grouped_servers.extend(preset.members.iter().cloned());
+            covered_skills.extend(&preset.skills);
+            grouped_servers.extend(preset.mcps.iter().cloned());
         }
         let uncovered_skills: Vec<String> = matching_skills
             .into_iter()
-            .filter(|name| !covered_by_presets.contains(name))
+            .filter(|name| !covered_skills.contains(name))
             .collect();
         let uncovered_servers: Vec<String> = matching_servers
             .difference(&grouped_servers)
@@ -745,29 +620,12 @@ impl AppState {
             ListItem::Preset {
                 name,
                 missing: false,
-                mcp_id,
             } if self
-                .state
-                .preset_members
-                .get(name)
-                .is_some_and(|members| !members.is_empty())
-                || mcp_id.as_ref().is_some_and(|id| {
-                    self.mcp_registry
-                        .presets
-                        .get(id)
-                        .is_some_and(|preset| !preset.members.is_empty())
-                }) =>
+                .library_row(Kind::Preset, name)
+                .and_then(|row| row.preset.as_ref())
+                .is_some_and(|preset| !preset.is_empty()) =>
             {
-                Some(self.folded_skill_presets.contains(name))
-            }
-            ListItem::McpPreset { id }
-                if self
-                    .mcp_registry
-                    .presets
-                    .get(id)
-                    .is_some_and(|preset| !preset.members.is_empty()) =>
-            {
-                Some(self.folded_mcp_presets.contains(id))
+                Some(self.folded_presets.contains(name))
             }
             _ => None,
         }
@@ -789,15 +647,13 @@ impl AppState {
             return;
         }
 
-        let (presets, id) = match item {
-            ListItem::Preset { name, .. } => (&mut self.folded_skill_presets, name),
-            ListItem::McpPreset { id } => (&mut self.folded_mcp_presets, id),
-            _ => return,
+        let ListItem::Preset { name, .. } = item else {
+            return;
         };
         if collapse {
-            presets.insert(id.clone());
+            self.folded_presets.insert(name.clone());
         } else {
-            presets.remove(id);
+            self.folded_presets.remove(name);
         }
         self.rebuild_filtered_items();
     }
@@ -940,116 +796,43 @@ impl AppState {
         ));
     }
 
-    pub(super) fn apply_preset_pair(
-        &mut self,
-        skill_name: String,
-        mcp_id: String,
-        enabled: Option<bool>,
-    ) {
-        let Some(registry_path) = self.registry_path.clone() else {
-            self.toast = Some("MCP registry is unavailable.".into());
-            return;
-        };
-        self.apply_change(MutationIntent::ReconcilePresetPair {
-            skill_name,
-            mcp_id,
-            enabled,
-            registry_path,
-        });
-    }
-
     pub(super) fn display_message(&self, message: &str) -> String {
         self.mcp_registry.replace_uuid_labels(message)
     }
 
-    fn resolve_mcp_label<'a>(
-        &'a self,
-        registry_name: Option<&'a str>,
-        kind: Kind,
-        id: &str,
-        unnamed: &'static str,
-        unavailable: &'static str,
-    ) -> &'a str {
-        registry_name.unwrap_or_else(|| {
-            self.library_row(kind, id).map_or(unnamed, |row| {
-                if Registry::is_uuid_like(&row.label) {
-                    unavailable
-                } else {
-                    row.label.as_str()
-                }
-            })
-        })
-    }
-
     pub(super) fn mcp_server_name(&self, id: &str) -> &str {
-        self.resolve_mcp_label(
-            self.mcp_registry
-                .servers
-                .get(id)
-                .and_then(|s| s.name.as_deref()),
-            Kind::McpServer,
-            id,
-            "Unnamed server",
-            "Unavailable MCP server",
-        )
-    }
-
-    pub(super) fn mcp_preset_name(&self, id: &str) -> &str {
-        self.resolve_mcp_label(
-            self.mcp_registry
-                .presets
-                .get(id)
-                .and_then(|p| p.name.as_deref()),
-            Kind::McpPreset,
-            id,
-            "Unnamed preset",
-            "Unavailable MCP preset",
-        )
+        self.mcp_registry
+            .servers
+            .get(id)
+            .and_then(|s| s.name.as_deref())
+            .unwrap_or_else(|| {
+                self.library_row(Kind::McpServer, id)
+                    .map_or("Unnamed server", |row| {
+                        if Registry::is_uuid_like(&row.label) {
+                            "Unavailable MCP server"
+                        } else {
+                            row.label.as_str()
+                        }
+                    })
+            })
     }
 
     pub(super) fn toggle_selected(&mut self) {
-        let Some(target) = self.selected_item().and_then(ListItem::target) else {
+        let Some((kind, id)) = self.selected_item().and_then(ListItem::target) else {
             return;
         };
-        match target {
-            SelectedTarget::PairedPreset { skill_name, mcp_id } => {
-                if let (Some(s), Some(m)) = (
-                    self.library_row(Kind::SkillPreset, &skill_name),
-                    self.library_row(Kind::McpPreset, &mcp_id),
-                ) && s.editable
-                    && m.editable
-                {
-                    let both_enabled = s.draft.enabled && m.draft.enabled;
-                    self.apply_preset_pair(skill_name, mcp_id, Some(!both_enabled));
-                }
-            }
-            SelectedTarget::Item { kind, id } => {
-                if let Some(row) = self.library_row(kind, &id)
-                    && row.editable
-                {
-                    self.apply_item(kind, id, Some(!row.draft.enabled));
-                }
-            }
+        if let Some(row) = self.library_row(kind, &id)
+            && row.editable
+        {
+            self.apply_item(kind, id, Some(!row.draft.enabled));
         }
     }
 
     pub(super) fn sync_selected(&mut self) {
-        let Some(target) = self.selected_item().and_then(ListItem::target) else {
+        let Some((kind, id)) = self.selected_item().and_then(ListItem::target) else {
             return;
         };
-        let can_sync = match &target {
-            SelectedTarget::PairedPreset { skill_name, mcp_id } => {
-                self.library_row(Kind::SkillPreset, skill_name)
-                    .is_some_and(Row::can_sync)
-                    || self
-                        .library_row(Kind::McpPreset, mcp_id)
-                        .is_some_and(Row::can_sync)
-            }
-            SelectedTarget::Item { kind, id } => {
-                self.library_row(*kind, id).is_some_and(Row::can_sync)
-            }
-        };
-        if !can_sync {
+        if !self.library_row(kind, &id).is_some_and(Row::can_sync) {
             self.toast = Some("The selected item has no deployment to repair.".into());
             return;
         }
@@ -1057,12 +840,7 @@ impl AppState {
             self.toast = Some(format!("Could not refresh the item: {error}"));
             return;
         }
-        match target {
-            SelectedTarget::PairedPreset { skill_name, mcp_id } => {
-                self.apply_preset_pair(skill_name, mcp_id, None);
-            }
-            SelectedTarget::Item { kind, id } => self.apply_item(kind, id, None),
-        }
+        self.apply_item(kind, id, None);
     }
 
     /// Closes the terminal interface.

@@ -5,7 +5,7 @@ use nsh_core::prelude::*;
 
 use crate::project::Confirmation;
 use crate::ui::{PRESSABLE, SAVE_FOREGROUND, SAVE_SURFACE};
-use crate::{RegistryPrompt, Ui, Workspace, action, missing_kind};
+use crate::{Destination, RegistryPrompt, Ui, Workspace, action, missing_kind, registry};
 
 fn modal_dialog(
     title: &'static str,
@@ -74,7 +74,14 @@ pub(crate) fn registry_prompt(ui: &Ui, prompt: &RegistryPrompt) -> impl IntoElem
             "Save your changes before leaving, or discard them?".to_owned(),
             "Discard",
         ),
-        RegistryPrompt::Delete(_, message) => ("Delete MCP definition?", message.clone(), "Delete"),
+        RegistryPrompt::Delete(item, message) => (
+            match item {
+                registry::Delete::Preset(_) => "Delete preset?",
+                registry::Delete::Server(_) => "Delete MCP server?",
+            },
+            message.clone(),
+            "Delete",
+        ),
         RegistryPrompt::Missing(kind, ids) => (
             "Disable missing selections?",
             format!(
@@ -102,10 +109,16 @@ pub(crate) fn registry_prompt(ui: &Ui, prompt: &RegistryPrompt) -> impl IntoElem
             confirm.edit(|w| match w.registry_prompt.take() {
                 Some(RegistryPrompt::Discard(destination)) => w.navigate(destination),
                 Some(RegistryPrompt::Delete(item, _)) => {
+                    let is_preset = matches!(item, registry::Delete::Preset(_));
                     if w.registry.delete(item) {
+                        if is_preset {
+                            w.navigate(Destination::Presets);
+                        } else {
+                            w.navigate(Destination::Registry(registry::Page::Library));
+                        }
                         add_preset.focus();
                     }
-                    if !w.is_registry() {
+                    if !w.is_registry() && !w.is_presets() && !w.is_preset() {
                         w.message = w.registry.error().unwrap_or_default().to_owned();
                     }
                 }
@@ -132,9 +145,16 @@ pub(crate) fn registry_prompt(ui: &Ui, prompt: &RegistryPrompt) -> impl IntoElem
                 .on_press(move || {
                     save_confirm.edit(|w| {
                         if let Some(RegistryPrompt::Discard(destination)) = w.registry_prompt.take()
-                            && w.registry.save_server()
                         {
-                            w.navigate(destination);
+                            let saved = if w.is_preset() {
+                                w.registry.commit_preset_fields();
+                                !w.registry.preset_dirty()
+                            } else {
+                                w.registry.save_server()
+                            };
+                            if saved {
+                                w.navigate(destination);
+                            }
                         }
                     })
                 })

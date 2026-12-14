@@ -18,8 +18,8 @@ export async function checkProject(repo: string, phase: number, other?: string) 
   };
   const skill = "Skill/kit/lookup";
   const keep = "Skill/kit/keep";
-  const preset = "SkillPreset//kit";
-  const servers = "McpPreset//servers";
+  const preset = "Preset//kit";
+  const servers = "Preset//servers";
   const server = "McpServer/servers/lookup";
   const others = "id:others/expand";
   const looseSkill = "id:Skill//loose-skill/enabled";
@@ -31,7 +31,7 @@ export async function checkProject(repo: string, phase: number, other?: string) 
     expect(app.texts()).not.toContain("Status");
     expect(app.texts()).not.toContain("Item");
     expect(app.texts()).not.toContain("Enabled");
-    for (const type of ["Skill", "Skill preset", "MCP server", "MCP preset"]) {
+    for (const type of ["Skill", "Preset", "MCP server"]) {
       expect(app.texts()).not.toContain(type);
     }
     expect(app.texts()).toContain("Skill description for keep");

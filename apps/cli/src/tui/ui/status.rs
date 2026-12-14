@@ -16,58 +16,66 @@ pub(super) struct PresetCounts {
     pub(super) active: usize,
     pub(super) overridden: usize,
     pub(super) drifted: usize,
+    pub(super) skill_total: usize,
+    pub(super) skill_active: usize,
+    pub(super) mcp_total: usize,
+    pub(super) mcp_active: usize,
 }
 
-pub(super) fn skill_preset_counts(app: &AppState, name: &str) -> PresetCounts {
-    let Some(members) = app.state.preset_members.get(name) else {
+pub(super) fn preset_counts(app: &AppState, name: &str, selection: &McpSelection) -> PresetCounts {
+    let Some(preset) = app
+        .library_row(Kind::Preset, name)
+        .and_then(|row| row.preset.as_ref())
+    else {
         return PresetCounts::default();
     };
-    PresetCounts {
-        total: members.len(),
-        active: members
-            .iter()
-            .filter(|s| app.state.effective_enabled.contains(*s))
-            .count(),
-        overridden: members
-            .iter()
-            .filter(|s| {
-                app.state
-                    .skills
-                    .get(*s)
-                    .is_some_and(|sk| matches!(sk.status, SkillStatus::DisabledOverride))
-            })
-            .count(),
-        drifted: members.iter().filter(|s| app.skill_is_drifted(s)).count(),
-    }
-}
+    let skill_total = preset.skills.len();
+    let skill_active = preset
+        .skills
+        .iter()
+        .filter(|s| app.state.effective_enabled.contains(*s))
+        .count();
+    let skill_overridden = preset
+        .skills
+        .iter()
+        .filter(|s| {
+            app.state
+                .skills
+                .get(*s)
+                .is_some_and(|sk| matches!(sk.status, SkillStatus::DisabledOverride))
+        })
+        .count();
+    let skill_drifted = preset
+        .skills
+        .iter()
+        .filter(|s| app.skill_is_drifted(s))
+        .count();
 
-pub(super) fn mcp_preset_counts(
-    app: &AppState,
-    id: &str,
-    selection: &McpSelection,
-) -> PresetCounts {
-    let Some(preset) = app.mcp_registry.presets.get(id) else {
-        return PresetCounts::default();
-    };
+    let mcp_total = preset.mcps.len();
+    let mcp_active = preset.mcps.intersection(&selection.enabled_servers).count();
+    let mcp_overridden = preset
+        .mcps
+        .iter()
+        .filter(|member| selection.disabled_servers.contains(*member))
+        .count();
+    let mcp_drifted = preset
+        .mcps
+        .iter()
+        .filter(|member| {
+            app.library_row(Kind::McpServer, member)
+                .is_some_and(|server| server.repair)
+        })
+        .count();
+
     PresetCounts {
-        total: preset.members.len(),
-        active: preset
-            .members
-            .intersection(&selection.enabled_servers)
-            .count(),
-        overridden: preset
-            .members
-            .iter()
-            .filter(|member| selection.disabled_servers.contains(*member))
-            .count(),
-        drifted: preset
-            .members
-            .iter()
-            .filter(|member| {
-                app.library_row(Kind::McpServer, member)
-                    .is_some_and(|server| server.repair)
-            })
-            .count(),
+        total: skill_total + mcp_total,
+        active: skill_active + mcp_active,
+        overridden: skill_overridden + mcp_overridden,
+        drifted: skill_drifted + mcp_drifted,
+        skill_total,
+        skill_active,
+        mcp_total,
+        mcp_active,
     }
 }
 
@@ -197,26 +205,31 @@ impl McpServerStatus {
 }
 
 pub(super) fn mcp_server_preset_names(app: &AppState, server_id: &str) -> Vec<String> {
-    app.mcp_registry
+    let mut names: Vec<String> = app
+        .mcp_registry
         .presets
-        .iter()
-        .filter(|(_, preset)| preset.members.contains(server_id))
-        .map(|(preset_id, _)| app.mcp_preset_name(preset_id).to_owned())
-        .collect()
+        .values()
+        .filter(|preset| preset.mcps.contains(server_id))
+        .map(|preset| preset.name.trim().to_owned())
+        .collect();
+    names.sort();
+    names
 }
 
 fn mcp_server_active_preset_names(app: &AppState, server_id: &str) -> Vec<String> {
-    app.mcp_registry
+    let mut names: Vec<String> = app
+        .mcp_registry
         .presets
         .iter()
         .filter(|(preset_id, preset)| {
-            app.manifest
-                .presets
-                .is_enabled(app.mcp_registry.preset_key(preset_id))
-                && preset.members.contains(server_id)
+            (app.manifest.presets.is_enabled(preset.name.trim())
+                || app.manifest.presets.is_enabled(preset_id))
+                && preset.mcps.contains(server_id)
         })
-        .map(|(preset_id, _)| app.mcp_preset_name(preset_id).to_owned())
-        .collect()
+        .map(|(_, preset)| preset.name.trim().to_owned())
+        .collect();
+    names.sort();
+    names
 }
 
 struct SelectedStatusLine {
@@ -253,35 +266,8 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
     };
 
     match item {
-        ListItem::McpPreset { id } => describe_mcp_preset_status(app, id),
         ListItem::McpServer { id, .. } => describe_mcp_server_status(app, id),
-        ListItem::Preset {
-            name,
-            missing,
-            mcp_id,
-        } => {
-            if let Some(mcp_id) = mcp_id {
-                return describe_paired_preset_status(app, name, mcp_id);
-            }
-            let subject = format!("Preset {name}");
-            if *missing {
-                return SelectedStatusLine {
-                    subject,
-                    status_label: "Missing Preset",
-                    status_color: Color::Red,
-                    detail: "enabled in .agent-env.toml, not found in local Skills Manager (stale cleanup paused)"
-                        .to_string(),
-                };
-            }
-            describe_single_preset_status(
-                subject,
-                app.manifest.presets.is_enabled(name),
-                skill_preset_counts(app, name),
-                "skills",
-                "skill(s)",
-                "Skills Manager",
-            )
-        }
+        ListItem::Preset { name, .. } => describe_preset_status(app, name),
         ListItem::VirtualGroup { .. } => no_selection_status(),
         ListItem::Skill { name, .. } => {
             describe_skill_status(&app.state.skills[name], app.state.any_missing_preset)
@@ -298,41 +284,58 @@ fn no_selection_status() -> SelectedStatusLine {
     }
 }
 
-fn describe_single_preset_status(
-    subject: String,
-    enabled: bool,
-    counts: PresetCounts,
-    plural_noun: &str,
-    member_noun: &str,
-    source_name: &str,
-) -> SelectedStatusLine {
-    let PresetCounts {
-        total,
-        active,
-        overridden,
-        drifted,
-    } = counts;
-    if enabled {
-        if total == 0 {
+fn describe_preset_status(app: &AppState, name: &str) -> SelectedStatusLine {
+    let row = &app.library[&Kind::Preset][name];
+    let subject = format!("Preset {}", row.label);
+    if row.registry_unavailable {
+        return SelectedStatusLine {
+            subject,
+            status_label: "Registry unavailable",
+            status_color: Color::Red,
+            detail: "registry could not be read (R to refresh)".into(),
+        };
+    }
+    if !row.defined {
+        return SelectedStatusLine {
+            subject,
+            status_label: "Missing Preset",
+            status_color: Color::Red,
+            detail:
+                "enabled in .agent-env.toml, not found in local registry (stale cleanup paused)"
+                    .into(),
+        };
+    }
+
+    let counts = preset_counts(app, name, &app.mcp_selection());
+    let summary = match (counts.skill_total > 0, counts.mcp_total > 0) {
+        (true, true) => format!(
+            "{}/{} skill(s), {}/{} MCP server(s)",
+            counts.skill_active, counts.skill_total, counts.mcp_active, counts.mcp_total
+        ),
+        (true, false) => format!("{}/{} skills", counts.skill_active, counts.skill_total),
+        (false, true) => format!("{}/{} server(s)", counts.mcp_active, counts.mcp_total),
+        (false, false) => "0 members".to_string(),
+    };
+
+    if row.draft.enabled {
+        if counts.total == 0 {
             SelectedStatusLine {
                 subject,
                 status_label: "Enabled",
                 status_color: Color::Green,
-                detail: format!("0 member {plural_noun} in {source_name}"),
+                detail: "0 members configured".into(),
             }
-        } else if active == total {
-            let (status_color, detail) = if drifted > 0 {
+        } else if counts.active == counts.total {
+            let (status_color, detail) = if counts.drifted > 0 {
                 (
                     Color::Yellow,
                     format!(
-                        "{active}/{total} {plural_noun} active, {drifted} drifted/need repair (r to repair)"
+                        "{summary} active, {} drifted/need repair (r to repair)",
+                        counts.drifted
                     ),
                 )
             } else {
-                (
-                    Color::Green,
-                    format!("{active}/{total} {plural_noun} active and in sync"),
-                )
+                (Color::Green, format!("{summary} active and in sync"))
             };
             SelectedStatusLine {
                 subject,
@@ -341,12 +344,12 @@ fn describe_single_preset_status(
                 detail,
             }
         } else {
-            let mut notes = vec![format!("{active}/{total} {plural_noun} active")];
-            if overridden > 0 {
-                notes.push(format!("{overridden} overridden off"));
+            let mut notes = vec![format!("{summary} active")];
+            if counts.overridden > 0 {
+                notes.push(format!("{} overridden off", counts.overridden));
             }
-            if drifted > 0 {
-                notes.push(format!("{drifted} drifted/need repair"));
+            if counts.drifted > 0 {
+                notes.push(format!("{} drifted/need repair", counts.drifted));
             }
             SelectedStatusLine {
                 subject,
@@ -355,118 +358,30 @@ fn describe_single_preset_status(
                 detail: notes.join(", "),
             }
         }
-    } else if active > 0 {
+    } else if counts.active > 0 {
         SelectedStatusLine {
             subject,
             status_label: "Disabled (Partial)",
             status_color: Color::Yellow,
-            detail: format!(
-                "{active}/{total} member {plural_noun} enabled independently (Space to enable preset)"
-            ),
+            detail: format!("{summary} enabled independently (Space to enable preset)"),
         }
     } else {
+        let avail = match (counts.skill_total > 0, counts.mcp_total > 0) {
+            (true, true) => format!(
+                "{} skill(s) and {} MCP server(s)",
+                counts.skill_total, counts.mcp_total
+            ),
+            (true, false) => format!("{} member skill(s)", counts.skill_total),
+            (false, true) => format!("{} member server(s)", counts.mcp_total),
+            (false, false) => "0 members".to_string(),
+        };
         SelectedStatusLine {
             subject,
             status_label: "Disabled",
             status_color: Color::DarkGray,
-            detail: format!("{total} member {member_noun} available (Space to enable)"),
+            detail: format!("{avail} available (Space to enable)"),
         }
     }
-}
-
-fn describe_paired_preset_status(app: &AppState, name: &str, mcp_id: &str) -> SelectedStatusLine {
-    let subject = format!("Preset {name}");
-    let skill_enabled = app.manifest.presets.is_enabled(name);
-    let mcp_enabled = app.library[&Kind::McpPreset][mcp_id].draft.enabled;
-
-    let sc = skill_preset_counts(app, name);
-    let mc = mcp_preset_counts(app, mcp_id, &app.mcp_selection());
-    let drifted = sc.drifted + mc.drifted;
-    let summary = format!(
-        "{}/{} skill(s), {}/{} MCP server(s)",
-        sc.active, sc.total, mc.active, mc.total
-    );
-
-    match (skill_enabled, mcp_enabled) {
-        (true, true) if drifted > 0 => SelectedStatusLine {
-            subject,
-            status_label: "Enabled",
-            status_color: Color::Yellow,
-            detail: format!("{summary} active, {drifted} drifted/need repair (r to repair)"),
-        },
-        (true, true) if sc.active == sc.total && mc.active == mc.total => SelectedStatusLine {
-            subject,
-            status_label: "Enabled",
-            status_color: Color::Green,
-            detail: format!("{summary} active and in sync"),
-        },
-        (true, true) => SelectedStatusLine {
-            subject,
-            status_label: "Partial",
-            status_color: Color::Yellow,
-            detail: format!("{summary} active"),
-        },
-        (false, false) if sc.active > 0 || mc.active > 0 => SelectedStatusLine {
-            subject,
-            status_label: "Disabled (Partial)",
-            status_color: Color::Yellow,
-            detail: format!("{summary} enabled independently (Space to enable both)"),
-        },
-        (false, false) => SelectedStatusLine {
-            subject,
-            status_label: "Disabled",
-            status_color: Color::DarkGray,
-            detail: format!(
-                "{} skill(s) and {} MCP server(s) available (Space to enable)",
-                sc.total, mc.total
-            ),
-        },
-        (true, false) => SelectedStatusLine {
-            subject,
-            status_label: "Partially enabled",
-            status_color: Color::Yellow,
-            detail: format!(
-                "skill preset enabled, MCP preset disabled · {summary} (Space to enable both)"
-            ),
-        },
-        (false, true) => SelectedStatusLine {
-            subject,
-            status_label: "Partially enabled",
-            status_color: Color::Yellow,
-            detail: format!(
-                "MCP preset enabled, skill preset disabled · {summary} (Space to enable both)"
-            ),
-        },
-    }
-}
-
-fn describe_mcp_preset_status(app: &AppState, id: &str) -> SelectedStatusLine {
-    let row = &app.library[&Kind::McpPreset][id];
-    let subject = format!("Preset {}", app.mcp_preset_name(id));
-    if row.registry_unavailable {
-        return SelectedStatusLine {
-            subject,
-            status_label: "Registry unavailable",
-            status_color: Color::Red,
-            detail: "MCP registry could not be read (R to refresh)".into(),
-        };
-    }
-    if !app.mcp_registry.presets.contains_key(id) {
-        return SelectedStatusLine {
-            subject,
-            status_label: "Missing Preset",
-            status_color: Color::Red,
-            detail: "enabled in .agent-env.toml, not found in local MCP registry".into(),
-        };
-    }
-    describe_single_preset_status(
-        subject,
-        row.draft.enabled,
-        mcp_preset_counts(app, id, &app.mcp_selection()),
-        "server(s)",
-        "server(s)",
-        "MCP registry",
-    )
 }
 
 fn describe_mcp_server_status(app: &AppState, id: &str) -> SelectedStatusLine {

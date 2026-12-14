@@ -55,15 +55,10 @@ fn looks_like_uuid(word: &str) -> bool {
 }
 
 impl Registry {
-    /// Human-readable manifest key for a preset (`name` when non-empty, else registry `id`).
+    /// Human-readable manifest key for a preset (its required trimmed `name`, or `id` if unknown).
     #[must_use]
     pub fn preset_key<'a>(&'a self, id: &'a str) -> &'a str {
-        display_key(
-            id,
-            self.presets
-                .get(id)
-                .and_then(|preset| preset.name.as_deref()),
-        )
+        self.presets.get(id).map_or(id, |preset| preset.name.trim())
     }
 
     /// Human-readable manifest key for a server (`name` when non-empty, else registry `id`).
@@ -81,15 +76,22 @@ impl Registry {
     #[must_use]
     pub fn preset_keys(&self) -> BTreeSet<String> {
         self.presets
-            .iter()
-            .map(|(id, preset)| display_key(id, preset.name.as_deref()).to_owned())
+            .values()
+            .map(|preset| preset.name.trim().to_owned())
             .collect()
     }
 
-    /// Resolves a preset reference (either its human-readable name or registry ID) to its registry ID.
+    /// Resolves a preset reference (either its unique display name or registry ID) to its registry ID.
     #[must_use]
     pub fn resolve_preset_id<'a>(&'a self, key: &str) -> Option<&'a str> {
-        resolve_id(&self.presets, key, |preset| preset.name.as_deref())
+        resolve_id(&self.presets, key, |preset| Some(preset.name.as_str()))
+    }
+
+    /// Resolves a preset reference (name or registry ID) to `(id, &Preset)`.
+    #[must_use]
+    pub fn find_preset<'a>(&'a self, key: &str) -> Option<(&'a str, &'a Preset)> {
+        let id = self.resolve_preset_id(key)?;
+        self.presets.get(id).map(|preset| (id, preset))
     }
 
     /// Resolves a server reference (either its human-readable name or registry ID) to its registry ID.
@@ -112,14 +114,10 @@ impl Registry {
                     .servers
                     .get(word)
                     .and_then(|server| server.name.as_deref())
-                    .or_else(|| {
-                        self.presets
-                            .get(word)
-                            .and_then(|preset| preset.name.as_deref())
-                    })
+                    .or_else(|| self.presets.get(word).map(|preset| preset.name.as_str()))
                     .map(str::trim)
                     .filter(|name| !name.is_empty())
-                    .unwrap_or("unavailable MCP item");
+                    .unwrap_or("unavailable registry item");
                 result.push_str(label);
                 result.push_str(&token[word.len()..]);
             } else {
@@ -135,20 +133,17 @@ impl Registry {
         looks_like_uuid(word)
     }
 
-    /// Resolves project server selections against the definitions currently available.
+    /// Resolves project MCP server selections against the definitions currently available.
     #[must_use]
-    pub fn selection(
-        &self,
-        manifest: &crate::config::Manifest,
-        catalog: &crate::skills_manager::Catalog,
-    ) -> super::McpSelection {
+    pub fn selection(&self, manifest: &crate::config::Manifest) -> super::McpSelection {
         let mut presets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (id, preset) in &self.presets {
-            let key = self.preset_key(id).to_owned();
+            let key = preset.name.trim().to_owned();
+            presets.insert(key, preset.mcps.clone());
+            // Also recognize legacy manifest keys written with the internal registry ID.
             presets
-                .entry(key)
-                .or_default()
-                .extend(preset.members.iter().cloned());
+                .entry(id.clone())
+                .or_insert_with(|| preset.mcps.clone());
         }
         let servers: BTreeSet<String> = self.servers.keys().cloned().collect();
         let mut server_key_to_id = BTreeMap::new();
@@ -156,14 +151,12 @@ impl Registry {
             server_key_to_id.insert(id.clone(), id.clone());
             server_key_to_id.insert(self.server_key(id).to_owned(), id.clone());
         }
-        let skill_presets = catalog.presets.iter().map(|p| p.name.clone()).collect();
         super::resolve_selection(
             &manifest.presets,
             &manifest.mcps,
             &presets,
             &servers,
             &server_key_to_id,
-            &skill_presets,
         )
     }
 
@@ -171,18 +164,17 @@ impl Registry {
     pub fn missing_enabled(
         &self,
         manifest: &crate::config::Manifest,
-        catalog: &crate::skills_manager::Catalog,
         kind: crate::library::Kind,
     ) -> BTreeSet<String> {
-        let selection = self.selection(manifest, catalog);
+        let selection = self.selection(manifest);
         match kind {
             crate::library::Kind::McpServer => selection
                 .missing_servers
                 .intersection(&selection.enabled_servers)
                 .cloned()
                 .collect(),
-            crate::library::Kind::McpPreset => selection.missing_presets,
-            _ => BTreeSet::new(),
+            crate::library::Kind::Preset => selection.missing_presets,
+            crate::library::Kind::Skill => BTreeSet::new(),
         }
     }
 }
@@ -197,24 +189,21 @@ impl Default for Registry {
     }
 }
 
-/// A named registry preset and its stable server references.
+/// A named unified preset holding both central skill names and MCP server references.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Preset {
-    /// Optional display name. The ID is the default label.
-    pub name: Option<String>,
+    /// Required unique display name.
+    pub name: String,
     /// Optional summary for display in the Library.
+    #[serde(default)]
     pub description: Option<String>,
-    /// Server IDs selected by the preset.
-    pub members: BTreeSet<String>,
-}
-
-impl Preset {
-    /// Returns the trimmed display name when present and non-empty, or `fallback`.
-    #[must_use]
-    pub fn display_name<'a>(&'a self, fallback: &'a str) -> &'a str {
-        display_key(fallback, self.name.as_deref())
-    }
+    /// Central skill names (from Skills Manager) included in this preset.
+    #[serde(default)]
+    pub skills: BTreeSet<String>,
+    /// MCP server IDs (from `[servers]`) included in this preset.
+    #[serde(default)]
+    pub mcps: BTreeSet<String>,
 }
 
 /// A centrally defined MCP server.
@@ -343,13 +332,13 @@ impl RegistryLoad {
     }
 }
 
-/// Locates the private registry for the current home and absolute XDG config directory.
+/// Locates the per-user registry (`registry.toml`) for the current home and absolute XDG config directory.
 #[must_use]
 pub fn registry_path(home: &Path, xdg_config_home: Option<&Path>) -> PathBuf {
     let settings = xdg_config_home
         .filter(|path| path.is_absolute())
         .map_or_else(|| home.join(".config"), Path::to_path_buf);
-    settings.join("agent-env/mcp.toml")
+    settings.join("agent-env/registry.toml")
 }
 
 /// Loads the registry, preserving absence separately from unreadable or malformed input.
@@ -404,10 +393,25 @@ pub(super) fn parse_bytes(bytes: &[u8]) -> std::result::Result<Registry, &'stati
     }
     if registry.servers.keys().any(|id| !valid_id(id))
         || registry.presets.iter().any(|(id, preset)| {
-            !valid_id(id) || preset.members.iter().any(|member| !valid_id(member))
+            !valid_id(id)
+                || preset.mcps.iter().any(|member| !valid_id(member))
+                || preset
+                    .skills
+                    .iter()
+                    .any(|skill| crate::fs_ops::validate_skill_name(skill).is_err())
         })
     {
-        return Err("invalid server or preset ID");
+        return Err("invalid server, skill, or preset ID");
+    }
+    let mut seen_preset_names = BTreeSet::new();
+    for preset in registry.presets.values() {
+        let trimmed = preset.name.trim();
+        if trimmed.is_empty() {
+            return Err("preset name cannot be empty");
+        }
+        if !seen_preset_names.insert(trimmed) {
+            return Err("duplicate preset name");
+        }
     }
     for server in registry.servers.values() {
         if let Some(reason) = invalid_connection(&server.connection) {
@@ -515,7 +519,9 @@ mod tests {
             r#"
 version = 1
 [presets.work]
-members = ["local", "retired"]
+name = "Work"
+skills = ["rust-review"]
+mcps = ["local", "retired"]
 [servers.local.connection]
 transport = "stdio"
 command = "example-server"
@@ -528,7 +534,9 @@ bearer_token_env_var = "REMOTE_TOKEN"
         )
         .unwrap();
         let registry = load(&path).unwrap().unwrap();
-        assert!(registry.presets["work"].members.contains("retired"));
+        assert_eq!(registry.presets["work"].name, "Work");
+        assert!(registry.presets["work"].skills.contains("rust-review"));
+        assert!(registry.presets["work"].mcps.contains("retired"));
         assert!(matches!(
             registry.servers["remote"].connection,
             Connection::Http { .. }
@@ -539,15 +547,31 @@ bearer_token_env_var = "REMOTE_TOKEN"
     #[test]
     fn rejects_duplicate_definitions_and_credential_values_without_echoing_them() {
         let home = TempDir::new().unwrap();
-        let path = home.path().join("mcp.toml");
+        let path = home.path().join("registry.toml");
         for (input, expected) in [
             (
-                "version = 1\n[presets.dup]\nmembers = []\n[presets.dup]\nmembers = []",
+                "version = 1\n[presets.dup]\nname = 'A'\n[presets.dup]\nname = 'B'",
                 "malformed TOML",
             ),
             (
-                "version = 1\n[presets.work]\nmembers = ['../outside']",
-                "invalid server or preset ID",
+                "version = 1\n[presets.unnamed]\nmcps = []",
+                "malformed TOML",
+            ),
+            (
+                "version = 1\n[presets.blank]\nname = '   '",
+                "preset name cannot be empty",
+            ),
+            (
+                "version = 1\n[presets.p1]\nname = 'Same'\n[presets.p2]\nname = ' Same '",
+                "duplicate preset name",
+            ),
+            (
+                "version = 1\n[presets.work]\nname = 'Work'\nmcps = ['../outside']",
+                "invalid server, skill, or preset ID",
+            ),
+            (
+                "version = 1\n[presets.work]\nname = 'Work'\nskills = ['../outside']",
+                "invalid server, skill, or preset ID",
             ),
             (
                 "version = 1\n[servers.remote.connection]\ntransport = 'stdio'\ncommand = 'program'\nurl = 'https://example.org/mcp'",
@@ -582,7 +606,7 @@ bearer_token_env_var = "REMOTE_TOKEN"
     #[test]
     fn distinguishes_absent_and_unreadable_registry() {
         let home = TempDir::new().unwrap();
-        let path = home.path().join("mcp.toml");
+        let path = home.path().join("registry.toml");
         assert!(load(&path).unwrap().is_none());
         symlink("missing", &path).unwrap();
         let msg = format!("{:#}", load(&path).unwrap_err());

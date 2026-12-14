@@ -1,6 +1,6 @@
 //! Read-only Skills Manager pre-flight checks and sequential `skills-manager-cli --json` loader.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,24 +9,22 @@ use std::{env, fs};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
-/// Complete catalog loaded from `skills-manager-cli --json` (`skills` + `presets`)
+/// Complete catalog loaded from `skills-manager-cli --json skills list`
 /// paired with host-detected built-in agent keys.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Catalog {
     #[serde(default)]
     pub installed_agents: BTreeSet<String>,
     pub skills: Vec<SkillInfo>,
-    pub presets: Vec<PresetInfo>,
 }
 
 impl Catalog {
-    /// Creates a catalog containing only host-detected installed agents (for MCP-only workflows).
+    /// Creates a catalog containing only host-detected installed agents (for workflows that skip skills).
     #[must_use]
     pub fn detect_agents_only() -> Self {
         Self {
             installed_agents: crate::agent::detect_installed(),
             skills: Vec::new(),
-            presets: Vec::new(),
         }
     }
 
@@ -58,11 +56,6 @@ impl Catalog {
     pub fn find_skill(&self, name: &str) -> Option<&SkillInfo> {
         self.skills.iter().find(|s| s.name == name)
     }
-
-    /// Finds a preset in the catalog by exact name.
-    pub fn find_preset(&self, name: &str) -> Option<&PresetInfo> {
-        self.presets.iter().find(|p| p.name == name)
-    }
 }
 
 /// Central skill entry from `skills-manager-cli --json skills list`.
@@ -83,29 +76,33 @@ pub struct SkillInfo {
     #[serde(default)]
     pub source_ref: Option<String>,
     #[serde(default)]
-    pub preset_ids: Vec<String>,
-    #[serde(default)]
-    pub presets: Vec<String>,
-    #[serde(default)]
     pub deployed_to: Vec<String>,
 }
 
-/// Preset entry from `skills-manager-cli --json presets list`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PresetInfo {
-    #[serde(default)]
-    pub id: String,
+/// Preset definition read on-demand from Skills Manager for import into `registry.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedPreset {
     pub name: String,
-    #[serde(default)]
     pub description: Option<String>,
+    pub skills: BTreeSet<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSkillsManagerPreset {
     #[serde(default)]
-    pub icon: Option<String>,
+    id: String,
+    name: String,
     #[serde(default)]
-    pub sort_order: i64,
+    description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSkillsManagerSkillRef {
+    name: String,
     #[serde(default)]
-    pub skill_count: usize,
+    preset_ids: Vec<String>,
     #[serde(default)]
-    pub active: bool,
+    presets: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -207,27 +204,93 @@ fn catalog_home() -> Result<PathBuf> {
         })
 }
 
-/// Runs pure read-only pre-flight checks and sequentially executes
-/// `skills list` and `presets list` with `--json` (never `--skills-root`).
+/// Runs pure read-only pre-flight checks and executes `skills list --json` (never `--skills-root`).
 pub fn load_catalog_with_home(home: &Path, cli_override: Option<&Path>) -> Result<Catalog> {
     let cli_path = resolve_cli_path(cli_override, home);
     load_catalog_with_paths(home, &cli_path)
 }
 
-/// Runs pre-flight and sequential CLI queries against an explicit `home` and `cli_path`.
+/// Runs pre-flight and queries `skills list --json` against an explicit `home` and `cli_path`.
 pub fn load_catalog_with_paths(home: &Path, cli_path: &Path) -> Result<Catalog> {
     preflight_skills_manager(home, cli_path)?;
 
-    // Sequential execution is mandatory because skills-manager-cli acquires
-    // $HOME/.skills-manager/.skills-manager.lock on every invocation.
     let skills: Vec<SkillInfo> = run_cli_json(home, cli_path, &["--json", "skills", "list"])?;
-    let presets: Vec<PresetInfo> = run_cli_json(home, cli_path, &["--json", "presets", "list"])?;
 
     Ok(Catalog {
         installed_agents: crate::agent::detect_installed(),
         skills,
-        presets,
     })
+}
+
+/// On-demand reader that queries Skills Manager presets and joins their member skills
+/// for explicit import into `agent-env`'s `registry.toml`.
+pub fn load_skills_manager_presets(cli_override: Option<&Path>) -> Result<Vec<ImportedPreset>> {
+    load_skills_manager_presets_with_home(&catalog_home()?, cli_override)
+}
+
+/// Runs pure read-only pre-flight checks and sequentially queries `skills list` and
+/// `presets list` with `--json` using an explicit `home`.
+pub fn load_skills_manager_presets_with_home(
+    home: &Path,
+    cli_override: Option<&Path>,
+) -> Result<Vec<ImportedPreset>> {
+    let cli_path = resolve_cli_path(cli_override, home);
+    load_skills_manager_presets_with_paths(home, &cli_path)
+}
+
+/// Runs pre-flight and sequential CLI queries (`skills list`, then `presets list`)
+/// against an explicit `home` and `cli_path`.
+pub fn load_skills_manager_presets_with_paths(
+    home: &Path,
+    cli_path: &Path,
+) -> Result<Vec<ImportedPreset>> {
+    preflight_skills_manager(home, cli_path)?;
+
+    // Sequential execution is mandatory because skills-manager-cli acquires
+    // $HOME/.skills-manager/.skills-manager.lock on every invocation.
+    let skills: Vec<RawSkillsManagerSkillRef> =
+        run_cli_json(home, cli_path, &["--json", "skills", "list"])?;
+    let presets: Vec<RawSkillsManagerPreset> =
+        run_cli_json(home, cli_path, &["--json", "presets", "list"])?;
+
+    let mut merged: BTreeMap<String, ImportedPreset> = BTreeMap::new();
+    for raw in presets {
+        let name = raw.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let description = raw
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned);
+        let member_skills: BTreeSet<String> = skills
+            .iter()
+            .filter(|skill| {
+                crate::fs_ops::validate_skill_name(&skill.name).is_ok()
+                    && ((!raw.id.is_empty() && skill.preset_ids.iter().any(|id| id == &raw.id))
+                        || skill.presets.iter().any(|p| p.trim() == name))
+            })
+            .map(|skill| skill.name.clone())
+            .collect();
+
+        merged
+            .entry(name.to_owned())
+            .and_modify(|existing| {
+                if existing.description.is_none() {
+                    existing.description.clone_from(&description);
+                }
+                existing.skills.extend(member_skills.iter().cloned());
+            })
+            .or_insert_with(|| ImportedPreset {
+                name: name.to_owned(),
+                description,
+                skills: member_skills,
+            });
+    }
+
+    Ok(merged.into_values().collect())
 }
 
 fn run_cli_json<T: for<'de> Deserialize<'de>>(
@@ -265,7 +328,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        Catalog, load_catalog_with_paths, preflight_skills_manager, resolve_cli_path_with_env,
+        Catalog, ImportedPreset, load_catalog_with_paths, load_skills_manager_presets_with_paths,
+        preflight_skills_manager, resolve_cli_path_with_env,
     };
 
     #[test]
@@ -327,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn load_catalog_sequentially_parses_skills_and_presets() {
+    fn load_catalog_parses_skills_only_ignoring_skills_manager_presets() {
         let tmp = TempDir::new().unwrap();
         let home = tmp.path().join("home");
         let sm_dir = home.join(".skills-manager");
@@ -345,11 +409,6 @@ case "$*" in
 [{{"id":"sk-1","name":"rust-review","description":"Review Rust","path":"/tmp/lib/rust-review","enabled":true,"tags":["rust"],"source_type":"local","source_ref":null,"preset_ids":["p-1"],"presets":["Rust"],"deployed_to":["codex"]}}]
 EOF
     ;;
-  "--json presets list")
-    cat <<'EOF'
-[{{"id":"p-1","name":"Rust","description":"Rust preset","icon":null,"sort_order":1,"skill_count":1,"active":true}},{{"id":"p-empty","name":"Empty","description":null,"icon":null,"sort_order":2,"skill_count":0,"active":false}}]
-EOF
-    ;;
   *)
     exit 1
     ;;
@@ -363,12 +422,80 @@ esac
         let catalog: Catalog = load_catalog_with_paths(&home, &cli_path).unwrap();
         assert_eq!(catalog.skills.len(), 1);
         assert_eq!(catalog.skills[0].name, "rust-review");
-        assert_eq!(catalog.skills[0].presets, vec!["Rust"]);
         assert_eq!(catalog.skills[0].deployed_to, vec!["codex"]);
 
-        assert_eq!(catalog.presets.len(), 2);
-        assert_eq!(catalog.presets[1].name, "Empty");
-        assert_eq!(catalog.presets[1].skill_count, 0);
+        let log = fs::read_to_string(&log_file).unwrap();
+        let lines: Vec<_> = log.lines().collect();
+        assert_eq!(
+            lines,
+            vec![format!("{}|--json skills list", home.display())]
+        );
+        assert!(!log.contains("--skills-root"));
+    }
+
+    #[test]
+    fn load_skills_manager_presets_joins_skills_sequentially_and_deduplicates() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let sm_dir = home.join(".skills-manager");
+        fs::create_dir_all(sm_dir.join("bin")).unwrap();
+        fs::write(sm_dir.join("skills-manager.db"), b"sqlite-fixture").unwrap();
+
+        let log_file = tmp.path().join("invocations.log");
+        let cli_path = sm_dir.join("bin/skills-manager-cli");
+        let script = format!(
+            r#"#!/bin/sh
+echo "$HOME|$*" >> "{}"
+case "$*" in
+  "--json skills list")
+    cat <<'EOF'
+[
+  {{"id":"sk-1","name":"rust-best","preset_ids":["p-1"],"presets":[]}},
+  {{"id":"sk-2","name":"rust-review","preset_ids":[],"presets":["Rust"]}},
+  {{"id":"sk-3","name":"../escape","preset_ids":["p-1"],"presets":["Rust"]}},
+  {{"id":"sk-4","name":"extra-rust","preset_ids":["p-dup"],"presets":[]}}
+]
+EOF
+    ;;
+  "--json presets list")
+    cat <<'EOF'
+[
+  {{"id":"p-1","name":" Rust ","description":" Core Rust "}},
+  {{"id":"p-dup","name":"Rust","description":"Ignored duplicate desc"}},
+  {{"id":"p-empty","name":"Empty","description":"   "}},
+  {{"id":"p-blank","name":"   ","description":"Skip me"}}
+]
+EOF
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+"#,
+            log_file.display()
+        );
+        fs::write(&cli_path, script).unwrap();
+        fs::set_permissions(&cli_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let imported = load_skills_manager_presets_with_paths(&home, &cli_path).unwrap();
+        assert_eq!(
+            imported,
+            vec![
+                ImportedPreset {
+                    name: "Empty".into(),
+                    description: None,
+                    skills: Default::default(),
+                },
+                ImportedPreset {
+                    name: "Rust".into(),
+                    description: Some("Core Rust".into()),
+                    skills: ["extra-rust", "rust-best", "rust-review"]
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect(),
+                },
+            ]
+        );
 
         let log = fs::read_to_string(&log_file).unwrap();
         let lines: Vec<_> = log.lines().collect();

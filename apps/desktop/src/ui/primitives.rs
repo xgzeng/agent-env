@@ -391,14 +391,10 @@ pub(crate) fn library_item_title(name: String, is_preset: bool, enabled: bool) -
 
 pub(crate) fn library_kind_badge(kind: Kind, enabled: bool) -> impl IntoElement {
     let (short, full, bg, fg) = match (kind, enabled) {
-        (Kind::SkillPreset | Kind::McpPreset, true) => {
-            ("P", "Preset", PRESET_BADGE_SURFACE, PRESET_BADGE_FOREGROUND)
-        }
+        (Kind::Preset, true) => ("P", "Preset", PRESET_BADGE_SURFACE, PRESET_BADGE_FOREGROUND),
         (Kind::Skill, true) => ("S", "Skill", SUCCESS_SURFACE, SUCCESS_FOREGROUND),
         (Kind::McpServer, true) => ("M", "MCP server", STDIO_SURFACE, MCP_SERVER_ENABLED),
-        (Kind::SkillPreset | Kind::McpPreset, false) => {
-            ("P", "Preset", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND)
-        }
+        (Kind::Preset, false) => ("P", "Preset", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
         (Kind::Skill, false) => ("S", "Skill", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
         (Kind::McpServer, false) => ("M", "MCP server", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
     };
@@ -714,6 +710,43 @@ pub(crate) fn server_actions(
         .child(action_menu_item("Delete", true, delete))
 }
 
+pub(crate) fn preset_actions(
+    name: &str,
+    disabled: bool,
+    edit: impl Fn() + 'static,
+    delete: impl Fn() + 'static,
+) -> impl IntoElement {
+    let label = format!("Actions for {name}");
+    nsh_base::menu()
+        .align(nsh_core::overlay::Align::End)
+        .margin(px(8.0))
+        .offset(px(4.0))
+        .popup_style(|style| {
+            style
+                .p_1()
+                .rounded_md()
+                .border_1()
+                .border_color(WORKSPACE_BORDER)
+                .bg(|| theme().popover)
+                .shadow_md()
+        })
+        .trigger(
+            button()
+                .app_class(PRESSABLE)
+                .accessibility_label(label)
+                .disabled(disabled)
+                .w_7()
+                .h_7()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .text_color(|| theme().muted_foreground)
+                .child(svg(ImageSrc::svg_markup(SERVER_ACTIONS_ICON)).w_4().h_4()),
+        )
+        .child(action_menu_item("Edit", false, edit))
+        .child(action_menu_item("Delete", true, delete))
+}
+
 pub(crate) fn add_mapping(ready: Signal<bool>, add: impl Fn() + 'static) -> impl IntoElement {
     button()
         .app_class(PRESSABLE)
@@ -769,7 +802,7 @@ pub(crate) fn remove_mapping(index: usize, remove: impl Fn() + 'static) -> impl 
         )
 }
 
-fn breadcrumb_bar(ui: &crate::Ui, section: &str) -> View {
+fn breadcrumb_prefix(ui: &crate::Ui) -> View {
     let mut bar = view().flex_row().items_center().gap(px(6.0));
     if !ui.sidebar_visible.get() {
         let show_ui = ui.clone();
@@ -779,17 +812,72 @@ fn breadcrumb_bar(ui: &crate::Ui, section: &str) -> View {
             }))
             .child(view().w(px(2.0)));
     }
-    bar.child(
+    bar
+}
+
+fn breadcrumb_bar(ui: &crate::Ui, section: &str) -> View {
+    breadcrumb_prefix(ui)
+        .child(
+            text(section.to_uppercase())
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            text("/")
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
+        )
+}
+
+pub(crate) fn breadcrumb_root(ui: &crate::Ui, section: &str) -> impl IntoElement {
+    breadcrumb_prefix(ui).child(
         text(section.to_uppercase())
             .text_size(px(11.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(|| theme().muted_foreground),
     )
-    .child(
-        text("/")
-            .text_size(px(12.5))
-            .text_color(|| theme().muted_foreground),
-    )
+}
+
+pub(crate) fn breadcrumb_back(
+    ui: &crate::Ui,
+    parent: &str,
+    parent_accessibility_label: &'static str,
+    on_back: impl Fn() + 'static,
+    current: impl Into<String>,
+) -> impl IntoElement {
+    breadcrumb_prefix(ui)
+        .child(
+            button()
+                .app_class(PRESSABLE)
+                .accessibility_label(parent_accessibility_label)
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_1()
+                .py(px(2.0))
+                .rounded_sm()
+                .text_color(STDIO_FOREGROUND)
+                .on_press(on_back)
+                .child(back_chevron())
+                .child(
+                    text(parent.to_owned())
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate(),
+                ),
+        )
+        .child(
+            text("/")
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            text(current.into())
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .truncate(),
+        )
 }
 
 pub(crate) fn breadcrumb(

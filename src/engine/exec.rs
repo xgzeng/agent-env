@@ -12,7 +12,7 @@ use crate::blocker::{ConfirmableBlocker, HardBlocker};
 use crate::config::{self, Manifest};
 use crate::engine::plan::{
     GitignorePlan, MutationIntent, PlannedMutation, PlannedSkillOp, SkillOpKind,
-    plan_mutation_with_protected,
+    plan_mutation_with_registry_and_protected,
 };
 use crate::fs_ops::{
     CleanupOp, LockOutcome, PendingCleanup, ProjectLock, canonicalize_project_root,
@@ -21,6 +21,7 @@ use crate::fs_ops::{
 };
 use crate::git::{compute_managed_ignore_entries, remove_gitignore_block, sync_gitignore};
 use crate::ledger::{DeployedSkill, StateLedger, now_utc_rfc3339};
+use crate::library::Kind;
 use crate::skills_manager::Catalog;
 
 /// Summary of applied changes returned by a successful transaction commit.
@@ -182,7 +183,13 @@ pub fn commit_mutation_with_hook(
         && matches!(hook, FaultHook::None)
         && !crate::project_state::recovery_pending(project_root)
     {
-        let current = plan_mutation_with_protected(project_root, catalog, &plan.intent, protected)?;
+        let current = plan_mutation_with_registry_and_protected(
+            project_root,
+            catalog,
+            &plan.intent,
+            plan.registry_path.as_deref(),
+            protected,
+        )?;
         if !current.has_changes()
             && current.hard_blockers.is_empty()
             && current.confirmable_blockers.is_empty()
@@ -292,15 +299,21 @@ fn revalidate_under_lock(
         ])));
     }
 
-    let refreshed_plan =
-        plan_mutation_with_protected(project_root, catalog, &plan.intent, protected)?;
+    let refreshed_plan = plan_mutation_with_registry_and_protected(
+        project_root,
+        catalog,
+        &plan.intent,
+        plan.registry_path.as_deref(),
+        protected,
+    )?;
     if !refreshed_plan.hard_blockers.is_empty() {
         return Ok(Err(CommitOutcome::HardBlocked(
             refreshed_plan.hard_blockers,
         )));
     }
-    if let MutationIntent::Select { registry_path, .. } = &plan.intent
-        && plan.target_manifest != refreshed_plan.target_manifest
+    if let Some(registry_path) = stale_registry_path(&plan.intent)
+        && (plan.target_manifest != refreshed_plan.target_manifest
+            || plan.skill_ops != refreshed_plan.skill_ops)
     {
         return Ok(Err(CommitOutcome::HardBlocked(vec![
             HardBlocker::stale_snapshot(registry_path.display()),
@@ -326,6 +339,19 @@ fn revalidate_under_lock(
     }
 
     Ok(Ok(refreshed_plan))
+}
+
+fn stale_registry_path(intent: &MutationIntent) -> Option<&Path> {
+    match intent {
+        MutationIntent::Select { registry_path, .. } => Some(registry_path.as_path()),
+        MutationIntent::ReconcileItem {
+            kind: Kind::Preset | Kind::McpServer,
+            registry_path: Some(registry_path),
+            ..
+        } => Some(registry_path.as_path()),
+        MutationIntent::Batch(intents) => intents.iter().find_map(stale_registry_path),
+        _ => None,
+    }
 }
 
 enum ApplyOutcome {
@@ -728,14 +754,11 @@ mod tests {
                 tags: vec![],
                 source_type: None,
                 source_ref: None,
-                preset_ids: vec![],
-                presets: vec![],
                 deployed_to: vec![],
             }
         };
         Catalog {
             installed_agents: ["codex".into(), "claude_code".into()].into(),
-            presets: vec![],
             skills: vec![make("skill-a", "# A v1\n"), make("skill-b", "# B v1\n")],
         }
     }
@@ -839,6 +862,7 @@ mod tests {
         let st_mid = evaluate_project(
             &proj,
             &catalog,
+            None,
             &Manifest::load(&proj).unwrap(),
             &StateLedger::load(&proj).unwrap(),
         )
@@ -904,6 +928,7 @@ mod tests {
         let st_after_swap = evaluate_project(
             &proj,
             &catalog,
+            None,
             &Manifest::load(&proj).unwrap(),
             &StateLedger::load(&proj).unwrap(),
         )

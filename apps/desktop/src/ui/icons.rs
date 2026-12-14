@@ -76,6 +76,11 @@ const SIDEBAR_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
     <rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>
 </svg>"#;
 
+const IMPORT_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>
+</svg>"#;
+
 macro_rules! vendor_logo {
     ($name:literal) => {{
         static URI: LazyLock<String> = LazyLock::new(|| {
@@ -289,17 +294,44 @@ pub(crate) fn transport_badge(transport: Transport, active: bool) -> impl IntoEl
     super::primitives::pill_badge(label, bg, fg)
 }
 
-pub(crate) fn preset_header_tile() -> impl IntoElement {
+pub(crate) fn plus_icon(size_px: f32) -> impl IntoElement {
+    svg(ImageSrc::svg_markup(PLUS_ICON))
+        .w(px(size_px))
+        .h(px(size_px))
+}
+
+pub(crate) fn import_icon(size_px: f32) -> impl IntoElement {
+    svg(ImageSrc::svg_markup(IMPORT_ICON))
+        .w(px(size_px))
+        .h(px(size_px))
+}
+
+pub(crate) fn preset_tile(box_px: f32, icon_px: f32, active: bool) -> impl IntoElement {
+    let (bg, fg) = if active {
+        (PRESET_BADGE_SURFACE, PRESET_BADGE_FOREGROUND)
+    } else {
+        (MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND)
+    };
     view()
-        .w_10()
-        .h_10()
+        .w(px(box_px))
+        .h(px(box_px))
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .rounded_lg()
-        .bg(PRESET_BADGE_SURFACE)
-        .text_color(PRESET_BADGE_FOREGROUND)
-        .child(svg(ImageSrc::svg_markup(LAYERS_ICON)).w_5().h_5())
+        .bg(bg)
+        .text_color(fg)
+        .role(AccessibilityRole::Image)
+        .label("Preset")
+        .child(
+            svg(ImageSrc::svg_markup(LAYERS_ICON))
+                .w(px(icon_px))
+                .h(px(icon_px)),
+        )
+}
+
+pub(crate) fn preset_header_tile() -> impl IntoElement {
+    preset_tile(40.0, 20.0, true)
 }
 
 pub(super) fn back_chevron() -> impl IntoElement {

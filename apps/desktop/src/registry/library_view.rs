@@ -9,7 +9,7 @@ use super::navigate;
 use super::probe::{probe_banner, start_probe};
 use crate::{Ui, mcp_inspector, ui};
 
-pub(super) fn server_summary(server: &Server) -> String {
+pub(crate) fn server_summary(server: &Server) -> String {
     match &server.connection {
         Connection::Stdio { .. } => format!(
             "$ {}",
@@ -49,8 +49,8 @@ fn preset_names_for<'a>(registry: &'a Registry, server_id: &str) -> Vec<&'a str>
     let mut names: Vec<_> = registry
         .presets
         .values()
-        .filter(|preset| preset.members.contains(server_id))
-        .map(|preset| preset.display_name("Unnamed preset"))
+        .filter(|preset| preset.mcps.contains(server_id))
+        .map(|preset| preset.name.trim())
         .collect();
     names.sort_unstable();
     names

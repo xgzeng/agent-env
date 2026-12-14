@@ -9,7 +9,7 @@ use agent_env::engine::{
     SkillStatus,
 };
 use agent_env::git::GitAwareness;
-use agent_env::skills_manager::Catalog;
+use agent_env::mcp::registry::Registry;
 
 /// Filter criteria for [`format_skill_list`].
 #[derive(Debug, Default, Clone, Copy)]
@@ -32,7 +32,11 @@ impl SkillListFilter<'_> {
 }
 
 /// Formats `agent-env status` output.
-pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
+pub fn format_status(
+    state: &ProjectState,
+    registry: Option<&Registry>,
+    manifest: &Manifest,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "Project: {}", state.project_root.display());
     let _ = writeln!(
@@ -69,12 +73,14 @@ pub fn format_status(state: &ProjectState, manifest: &Manifest) -> String {
     if enabled_presets.is_empty() {
         out.push_str("  (none enabled)\n");
     } else {
+        let mcp_selection = registry.map(|reg| reg.selection(manifest));
         for p in enabled_presets {
             if state.missing_presets.contains(p) {
                 let _ = writeln!(out, "  [!] {p} (Missing Preset)");
-            } else if state.resolved_presets.contains(p) {
-                let (active, members) = preset_active_counts(state, p);
-                let _ = writeln!(out, "  [x] {p} ({active}/{members} active)");
+            } else if let Some((_, preset)) = registry.and_then(|reg| reg.find_preset(p)) {
+                let name = preset.name.trim();
+                let (active, total) = preset_active_counts(state, preset, mcp_selection.as_ref());
+                let _ = writeln!(out, "  [x] {name} ({active}/{total} active)");
             }
         }
     }
@@ -136,10 +142,10 @@ pub fn format_skill_list(state: &ProjectState, filter: SkillListFilter<'_>) -> S
                 && (!filter.global_only || skill.is_global)
                 && (!filter.drifted_only || skill.status.is_drifted_or_repair())
                 && filter.preset.is_none_or(|p| {
-                    skill
-                        .catalog_entry
-                        .as_ref()
-                        .is_some_and(|c| c.presets.iter().any(|x| x == p))
+                    state
+                        .preset_members
+                        .get(p)
+                        .is_some_and(|members| members.contains(&skill.name))
                 })
                 && filter.tag.is_none_or(|t| {
                     skill
@@ -174,30 +180,49 @@ pub fn format_skill_list(state: &ProjectState, filter: SkillListFilter<'_>) -> S
 }
 
 /// Formats `agent-env preset list` output.
-pub fn format_preset_list(state: &ProjectState, catalog: &Catalog, manifest: &Manifest) -> String {
+pub fn format_preset_list(
+    state: &ProjectState,
+    registry: Option<&Registry>,
+    manifest: &Manifest,
+) -> String {
     let mut out = String::new();
-    for preset in &catalog.presets {
-        let mark = if manifest.presets.is_enabled(&preset.name) {
-            "[x]"
-        } else {
-            "[ ]"
-        };
-        let (active, total) = preset_active_counts(state, &preset.name);
-        let overridden = state
-            .preset_members
-            .get(&preset.name)
-            .map(|m| m.iter().filter(|s| manifest.skills.is_disabled(s)).count())
-            .unwrap_or(0);
-        let override_note = if overridden > 0 {
-            format!(" · {overridden} overridden")
-        } else {
-            String::new()
-        };
-        let _ = writeln!(
-            out,
-            "{mark} {} ({active}/{total} active{override_note})",
-            preset.name
-        );
+    if let Some(reg) = registry {
+        let mcp_selection = reg.selection(manifest);
+        let mut presets: Vec<(&str, &agent_env::mcp::registry::Preset)> = reg
+            .presets
+            .iter()
+            .map(|(id, preset)| (id.as_str(), preset))
+            .collect();
+        presets.sort_by(|(_, a), (_, b)| a.name.trim().cmp(b.name.trim()));
+        for (reg_id, preset) in presets {
+            let name = preset.name.trim();
+            let mark = if manifest.presets.is_enabled(name) || manifest.presets.is_enabled(reg_id) {
+                "[x]"
+            } else {
+                "[ ]"
+            };
+            let (active, total) = preset_active_counts(state, preset, Some(&mcp_selection));
+            let skill_overridden = preset
+                .skills
+                .iter()
+                .filter(|s| manifest.skills.is_disabled(s))
+                .count();
+            let mcp_overridden = preset
+                .mcps
+                .iter()
+                .filter(|m| mcp_selection.disabled_servers.contains(*m))
+                .count();
+            let overridden = skill_overridden + mcp_overridden;
+            let override_note = if overridden > 0 {
+                format!(" · {overridden} overridden")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                out,
+                "{mark} {name} ({active}/{total} active{override_note})"
+            );
+        }
     }
     for missing in &state.missing_presets {
         let _ = writeln!(out, "[!] {missing} (Missing Preset)");
@@ -421,15 +446,23 @@ pub fn render_outcome(
     }
 }
 
-fn preset_active_counts(state: &ProjectState, preset_name: &str) -> (usize, usize) {
-    let Some(members) = state.preset_members.get(preset_name) else {
-        return (0, 0);
-    };
-    let active = members
+fn preset_active_counts(
+    state: &ProjectState,
+    preset: &agent_env::mcp::registry::Preset,
+    mcp_selection: Option<&agent_env::mcp::McpSelection>,
+) -> (usize, usize) {
+    let active_skills = preset
+        .skills
         .iter()
         .filter(|s| state.effective_enabled.contains(*s))
         .count();
-    (active, members.len())
+    let active_mcps = mcp_selection.map_or(0, |sel| {
+        preset.mcps.intersection(&sel.enabled_servers).count()
+    });
+    (
+        active_skills + active_mcps,
+        preset.skills.len() + preset.mcps.len(),
+    )
 }
 
 fn agent_shared_note(agent: &agent_env::engine::AgentState) -> String {

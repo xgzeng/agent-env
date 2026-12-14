@@ -4,6 +4,7 @@ mod dialogs;
 mod inspector;
 mod library;
 mod mcp_inspector;
+mod presets;
 mod project;
 mod registry;
 mod sidebar;
@@ -42,6 +43,8 @@ fn native(registry: &mut Registry) {
 pub(crate) enum Destination {
     Project(PathBuf),
     Registry(registry::Page),
+    Presets,
+    Preset(String),
     Skills(skills::Page),
     AddPreset,
     Quit,
@@ -62,6 +65,8 @@ enum ActiveRoute {
         detail: Option<Detail>,
     },
     Registry,
+    Presets,
+    Preset(String),
     Skills,
 }
 
@@ -77,6 +82,9 @@ pub(crate) struct Workspace {
     skills: skills::Viewer,
     registry_prompt: Option<RegistryPrompt>,
     registry_text_revision: u64,
+    preset_import: Option<presets::ImportSession>,
+    preset_import_seq: u64,
+    preset_import_notice: Option<String>,
 }
 
 impl Workspace {
@@ -98,6 +106,21 @@ impl Workspace {
         matches!(self.route, ActiveRoute::Registry)
     }
 
+    pub(crate) fn is_presets(&self) -> bool {
+        matches!(self.route, ActiveRoute::Presets)
+    }
+
+    pub(crate) fn is_preset(&self) -> bool {
+        matches!(self.route, ActiveRoute::Preset(_))
+    }
+
+    pub(crate) fn active_preset_id(&self) -> Option<&str> {
+        match &self.route {
+            ActiveRoute::Preset(id) => Some(id.as_str()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_skills(&self) -> bool {
         matches!(self.route, ActiveRoute::Skills)
     }
@@ -109,13 +132,13 @@ impl Workspace {
     }
 
     pub(crate) fn request(&mut self, destination: Destination) {
-        if self.prompt.is_some() || self.registry_prompt.is_some() {
+        if self.prompt.is_some() || self.registry_prompt.is_some() || self.preset_import.is_some() {
             return;
         }
-        if self.is_registry() {
+        if self.is_preset() {
             self.registry.commit_preset_fields();
         }
-        if self.is_registry() && self.registry.dirty() {
+        if (self.is_registry() || self.is_preset()) && self.registry.dirty() {
             self.registry_prompt = Some(RegistryPrompt::Discard(destination));
         } else {
             self.navigate(destination);
@@ -124,6 +147,7 @@ impl Workspace {
 
     pub(crate) fn navigate(&mut self, destination: Destination) {
         self.mcp_inspector = None;
+        self.preset_import_notice = None;
         match destination {
             Destination::Project(path) => self.open(path),
             Destination::Registry(page) => {
@@ -134,6 +158,27 @@ impl Workspace {
                 self.message.clear();
                 self.registry.open(page);
             }
+            Destination::Presets => {
+                if !self.is_presets() && !self.is_preset() && !self.is_registry() {
+                    self.registry.reload();
+                }
+                if self.skills.catalog().is_none() {
+                    self.skills.reload();
+                }
+                self.route = ActiveRoute::Presets;
+                self.message.clear();
+            }
+            Destination::Preset(id) => {
+                if !self.is_preset() && !self.is_presets() && !self.is_registry() {
+                    self.registry.reload();
+                }
+                if self.skills.catalog().is_none() {
+                    self.skills.reload();
+                }
+                self.registry.open_preset(&id);
+                self.route = ActiveRoute::Preset(id);
+                self.message.clear();
+            }
             Destination::Skills(page) => {
                 if !self.is_skills() || self.skills.catalog().is_none() {
                     self.skills.reload();
@@ -143,8 +188,11 @@ impl Workspace {
                 self.skills.open(page);
             }
             Destination::AddPreset => {
-                if self.registry.add_preset() {
-                    self.route = ActiveRoute::Registry;
+                if let Some(id) = self.registry.add_preset() {
+                    if self.skills.catalog().is_none() {
+                        self.skills.reload();
+                    }
+                    self.route = ActiveRoute::Preset(id);
                     self.message.clear();
                 } else if self.project().is_none() {
                     self.route = ActiveRoute::Registry;
@@ -259,6 +307,7 @@ pub(crate) struct Ui {
     pub sidebar_visible: Signal<bool>,
     pub browse: Signal<library::Browse>,
     pub registry_filter: Signal<registry::Filter>,
+    pub presets_filter: Signal<presets::Filter>,
     pub skills_filter: Signal<skills::Filter>,
     pub inspector_tab: Signal<mcp_inspector::Tab>,
     pub inspector_query: Signal<String>,
@@ -360,8 +409,8 @@ impl Ui {
 }
 
 pub(crate) fn missing_kind(kind: agent_env::library::Kind) -> &'static str {
-    if kind == agent_env::library::Kind::McpPreset {
-        "MCP presets"
+    if kind == agent_env::library::Kind::Preset {
+        "presets"
     } else {
         "MCP servers"
     }
@@ -549,7 +598,23 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
     } else {
         match &state.route {
             ActiveRoute::Registry => {
-                right = right.child(registry::page(ui, &state.registry, state.skills.catalog()));
+                right = right.child(registry::page(ui, &state.registry));
+            }
+            ActiveRoute::Presets => {
+                right = right.child(presets::overview_page(
+                    ui,
+                    &state.registry,
+                    state.skills.catalog(),
+                    state.preset_import_notice.as_deref(),
+                ));
+            }
+            ActiveRoute::Preset(id) => {
+                right = right.child(presets::detail_page(
+                    ui,
+                    &state.registry,
+                    state.skills.catalog(),
+                    id,
+                ));
             }
             ActiveRoute::Skills => {
                 right = right.child(skills::page(ui, &state.skills, state.registry.registry()));
@@ -598,6 +663,9 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
     if let Some(prompt) = &state.registry_prompt {
         right = right.child(dialogs::registry_prompt(ui, prompt));
     }
+    if let Some(session) = &state.preset_import {
+        right = right.child(presets::import_dialog(ui, &state, session));
+    }
 
     let key_ui = ui.clone();
     let mut root = view()
@@ -638,6 +706,7 @@ pub fn App() -> impl IntoElement + use<> {
         ),
         browse: signal(library::Browse::default()),
         registry_filter: signal(registry::Filter::default()),
+        presets_filter: signal(presets::Filter::default()),
         skills_filter: signal(skills::Filter::default()),
         inspector_tab: signal(mcp_inspector::Tab::default()),
         inspector_query: signal(String::new()),

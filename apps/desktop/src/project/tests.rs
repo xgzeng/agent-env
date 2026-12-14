@@ -31,14 +31,14 @@ fn save_registry(
 }
 
 #[test]
-fn same_name_presets_toggle_together_and_preflight_both() {
+fn unified_preset_toggles_skills_and_mcps_together_and_preflights_both() {
     use agent_env::library::Kind;
     use std::fs;
 
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
     let source = temp.path().join("fixture-skill");
-    let registry = temp.path().join("mcp.toml");
+    let registry = temp.path().join("registry.toml");
     fs::create_dir_all(root.join(".codex")).unwrap();
     fs::create_dir(&source).unwrap();
     fs::write(source.join("SKILL.md"), "Fixture").unwrap();
@@ -46,23 +46,21 @@ fn same_name_presets_toggle_together_and_preflight_both() {
 [servers.lookup.connection]
 transport = "stdio"
 command = "lookup"
-[presets.mcp-research]
+[presets.research]
 name = "Research"
-members = ["lookup"]
+skills = ["fixture-skill"]
+mcps = ["lookup"]
 "#;
     fs::write(&registry, definition).unwrap();
     let catalog: Catalog = serde_json::from_value(serde_json::json!({
         "installed_agents": ["codex"],
-        "skills": [{"name":"fixture-skill","path":source,"presets":["Research"]}],
-        "presets": [{"name":"Research"}],
+        "skills": [{"name":"fixture-skill","path":source}],
     }))
     .unwrap();
     let native = root.join(".codex/config.toml");
     fs::write(&native, "[mcp_servers.lookup]\ncommand = 'unmanaged'\n").unwrap();
     let mut project = Project::with_catalog(&root, catalog, registry.clone()).unwrap();
-    let intent = |p: &Project, enabled| {
-        p.preset_pair_intent("Research".into(), "mcp-research".into(), enabled)
-    };
+    let intent = |p: &Project, enabled| p.item_intent(Kind::Preset, "Research".into(), enabled);
     project.stage(intent(&project, true)).unwrap();
     assert!(project.save_with_reload(reload_fixture).is_err());
     assert!(!Manifest::path_in(&root).exists());
@@ -71,13 +69,6 @@ members = ["lookup"]
 
     fs::remove_file(&native).unwrap();
     reload_fixture(&mut project).unwrap();
-    project
-        .stage(project.item_intent(Kind::SkillPreset, "Research".into(), true))
-        .unwrap();
-    assert!(matches!(
-        project.save_with_reload(reload_fixture).unwrap(),
-        SaveOutcome::Saved
-    ));
     project.stage(intent(&project, true)).unwrap();
     assert!(matches!(
         project.save_with_reload(reload_fixture).unwrap(),
@@ -131,7 +122,7 @@ fn refresh_preserves_edits_through_registry_and_agent_changes() {
     fs::write(source.join("SKILL.md"), "initial").unwrap();
     let catalog: Catalog = serde_json::from_value(serde_json::json!({
         "installed_agents":["claude_code"],
-        "skills":[{"name":"sample","path":source}],"presets":[]
+        "skills":[{"name":"sample","path":source}]
     }))
     .unwrap();
     let registry = temp.path().join("registry.toml");
@@ -260,7 +251,7 @@ fn retry_keeps_partial_updates_and_replans_after_stale_or_failed_save() {
             {"name": "first", "path": source.join("first")},
             {"name": "last", "path": source.join("last")}
         ],
-        "presets": [], "installed_agents": []
+        "installed_agents": []
     }))
     .unwrap();
     let mut p = Project::with_catalog(&root, catalog, dir.path().join("registry")).unwrap();
@@ -365,7 +356,7 @@ fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
     fs::write(source.join("SKILL.md"), "fixture").unwrap();
     let catalog: Catalog = serde_json::from_value(serde_json::json!({
         "installed_agents": ["claude_code", "codex"],
-        "skills":[{"name":"sample","path":source},{"name":"new","path":source}], "presets":[]
+        "skills":[{"name":"sample","path":source},{"name":"new","path":source}]
     }))
     .unwrap();
     let registry = tmp.path().join("registry.toml");
@@ -444,7 +435,7 @@ fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_save() {
     let root = tmp.path().join("project");
     let native = root.join(".codex/config.toml");
     fs::create_dir_all(native.parent().unwrap()).unwrap();
-    let registry = tmp.path().join("mcp.toml");
+    let registry = tmp.path().join("registry.toml");
     fs::write(
         &registry,
         "version=1\n[servers.tool.connection]\ntransport='stdio'\ncommand='fixture'\n",
@@ -452,7 +443,7 @@ fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_save() {
     .unwrap();
     let catalog: Catalog = serde_json::from_value(serde_json::json!({
         "installed_agents": ["codex"],
-        "skills": [], "presets": [],
+        "skills": [],
     }))
     .unwrap();
     let write_native = |command: &str| {
@@ -517,7 +508,8 @@ version = 1
 transport = "stdio"
 command = "lookup"
 [presets.research]
-members = ["lookup"]
+name = "research"
+mcps = ["lookup"]
 "#,
     )
     .unwrap();
@@ -584,9 +576,10 @@ fn desktop_and_terminal_share_library_contract() {
     fs::create_dir_all(&local).unwrap();
     fs::write(local.join("SKILL.md"), "personal").unwrap();
     let catalog: Catalog = serde_json::from_value(serde_json::json!({
-            "installed_agents": [], "presets": [{"name":"first"},{"name":"second"}],
-            "skills":[{"name":"lookup","path":source,"presets":["first","second"],"deployed_to":["global"]}]
-        })).unwrap();
+        "installed_agents": [],
+        "skills":[{"name":"lookup","path":source,"deployed_to":["global"]}]
+    }))
+    .unwrap();
     let registry = temp.path().join("registry.toml");
     fs::write(
         &registry,
@@ -600,8 +593,15 @@ command = "lookup"
 [servers.inherited.connection]
 transport = "stdio"
 command = "inherited"
+[presets.first]
+name = "first"
+skills = ["lookup"]
+[presets.second]
+name = "second"
+skills = ["lookup"]
 [presets.work]
-members = ["lookup-service", "inherited"]
+name = "work"
+mcps = ["lookup-service", "inherited"]
 "#,
     )
     .unwrap();
@@ -620,11 +620,11 @@ members = ["lookup-service", "inherited"]
     for (kind, id, enabled, available, repair, global) in [
         (Skill, "lookup", false, true, false, true),
         (Skill, "local", false, false, false, false),
-        (SkillPreset, "first", false, true, false, false),
+        (Preset, "first", false, true, false, false),
         (McpServer, "missing", false, false, true, false),
         (McpServer, "lookup-service", false, false, false, false),
-        (SkillPreset, "retired", true, false, true, false),
-        (McpPreset, "work", true, false, false, false),
+        (Preset, "retired", true, false, true, false),
+        (Preset, "work", true, false, false, false),
     ] {
         let row = &rows[&kind][id];
         assert!(!row.pending);
@@ -641,7 +641,14 @@ members = ["lookup-service", "inherited"]
     assert!(!rows[&Skill]["local"].editable);
     assert_eq!(rows[&McpServer]["lookup-service"].label, "lookup");
     for id in ["first", "second"] {
-        assert!(rows[&SkillPreset][id].members.contains("lookup"));
+        assert!(
+            rows[&Preset][id]
+                .preset
+                .as_ref()
+                .unwrap()
+                .skills
+                .contains("lookup")
+        );
     }
     terminal.status_filter = DriftedOrNeedRepair;
     terminal.rebuild_filtered_items();
@@ -678,7 +685,7 @@ members = ["lookup-service", "inherited"]
     let remove = desktop.mcp_edit(commands::SelectionChange::DisablePreset("retired".into()));
     desktop.stage(remove).unwrap();
     let rows = desktop.library();
-    let retired = &rows[&SkillPreset]["retired"];
+    let retired = &rows[&Preset]["retired"];
     assert!(retired.pending && retired.repair && !retired.draft.enabled);
 }
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -687,19 +694,19 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
     use agent_env::library::Kind;
     use agent_env::mcp::registry::{
         Connection, Server,
-        editor::{Edit, Snapshot},
+        editor::{Edit, PresetMember, Snapshot},
     };
     use std::fs;
 
     let home = tempfile::tempdir().unwrap();
     let project_dir = tempfile::tempdir().unwrap();
-    let path = home.path().join("mcp.toml");
+    let path = home.path().join("registry.toml");
     let source = home.path().join("skill-source");
     fs::create_dir(&source).unwrap();
     fs::write(source.join("SKILL.md"), "fixture").unwrap();
     let catalog: Catalog = serde_json::from_value(serde_json::json!({
         "installed_agents": ["codex"],
-        "skills": [{"name":"pending","path":source}], "presets": [],
+        "skills": [{"name":"pending","path":source}],
     }))
     .unwrap();
     let server_def = |name: &str| Server {
@@ -722,16 +729,16 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
     let preset = preset.unwrap();
     let (registry, _) = save_registry(
         &registry,
-        Edit::Member {
+        Edit::PresetMember {
             preset: &preset,
-            server: &server,
+            member: PresetMember::Mcp(&server),
             enabled: true,
         },
     );
     let original = fs::read(&path).unwrap();
     let mut project = Project::with_catalog(project_dir.path(), catalog, path.clone()).unwrap();
     project
-        .stage(project.item_intent(Kind::McpPreset, preset.clone(), true))
+        .stage(project.item_intent(Kind::Preset, preset.clone(), true))
         .unwrap();
     assert!(matches!(
         project.save_with_reload(reload_fixture).unwrap(),
@@ -750,10 +757,10 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
     registry.save(Edit::DeletePreset(&preset)).unwrap();
     let removed = fs::read(&path).unwrap();
     reload_fixture(&mut project).unwrap();
-    let ids = project.missing_enabled(Kind::McpPreset);
+    let ids = project.missing_enabled(Kind::Preset);
     assert_eq!(ids, ["New preset".to_owned()].into());
     project
-        .stage(project.disable_missing(Kind::McpPreset, ids.clone()))
+        .stage(project.disable_missing(Kind::Preset, ids.clone()))
         .unwrap();
     fs::write(&path, original).unwrap();
     assert!(project.save_with_reload(reload_fixture).is_err());
@@ -767,7 +774,7 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
     fs::write(&path, removed).unwrap();
     reload_fixture(&mut project).unwrap();
     project
-        .stage(project.disable_missing(Kind::McpPreset, ids))
+        .stage(project.disable_missing(Kind::Preset, ids))
         .unwrap();
     assert!(matches!(
         project.save_with_reload(reload_fixture).unwrap(),

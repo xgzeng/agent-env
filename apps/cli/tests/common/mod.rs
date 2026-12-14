@@ -10,7 +10,7 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-use agent_env::skills_manager::{Catalog, PresetInfo, SkillInfo};
+use agent_env::skills_manager::{Catalog, SkillInfo};
 
 pub fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_agent-env")
@@ -94,7 +94,18 @@ impl TestWorkspace {
         ws
     }
 
-    pub fn add_central_skill(&self, name: &str, skill_md: &str, presets: &[&str]) -> SkillInfo {
+    pub fn registry_path(&self) -> PathBuf {
+        self.home.join(".config/agent-env/registry.toml")
+    }
+
+    pub fn write_registry(&self, toml: &str) -> PathBuf {
+        let path = self.registry_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, toml).unwrap();
+        path
+    }
+
+    pub fn add_central_skill(&self, name: &str, skill_md: &str) -> SkillInfo {
         let dir = self.central_lib.join(name);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("SKILL.md"), skill_md).unwrap();
@@ -107,8 +118,6 @@ impl TestWorkspace {
             tags: vec![],
             source_type: Some("local".to_string()),
             source_ref: None,
-            preset_ids: vec![],
-            presets: presets.iter().map(|s| s.to_string()).collect(),
             deployed_to: vec![],
         }
     }
@@ -140,10 +149,9 @@ impl TestWorkspace {
     pub fn write_catalog_cli(&self, catalog: &Catalog) {
         self.install_agent_stubs(&catalog.installed_agents);
         let skills_json = serde_json::to_string(&catalog.skills).unwrap();
-        let presets_json = serde_json::to_string(&catalog.presets).unwrap();
 
         let script = format!(
-            "#!/bin/sh\ncase \"$*\" in\n  \"--json skills list\")\n    cat <<'EOF'\n{skills_json}\nEOF\n    ;;\n  \"--json presets list\")\n    cat <<'EOF'\n{presets_json}\nEOF\n    ;;\n  *)\n    echo \"unexpected args: $*\" >&2\n    exit 1\n    ;;\nesac\n"
+            "#!/bin/sh\ncase \"$*\" in\n  \"--json skills list\")\n    cat <<'EOF'\n{skills_json}\nEOF\n    ;;\n  *)\n    echo \"unexpected args: $*\" >&2\n    exit 1\n    ;;\nesac\n"
         );
         fs::write(&self.cli_script, script).unwrap();
         fs::set_permissions(&self.cli_script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -152,6 +160,7 @@ impl TestWorkspace {
     pub fn run_cli(&self, args: &[&str]) -> Output {
         Command::new(bin())
             .env("HOME", &self.home)
+            .env_remove("XDG_CONFIG_HOME")
             .env("PATH", &self.bin_dir)
             .env("SHELL", &self.fake_shell)
             .arg("--project")
@@ -166,6 +175,7 @@ impl TestWorkspace {
     pub fn spawn_cli(&self, args: &[&str]) -> std::process::Child {
         Command::new(bin())
             .env("HOME", &self.home)
+            .env_remove("XDG_CONFIG_HOME")
             .env("PATH", &self.bin_dir)
             .env("SHELL", &self.fake_shell)
             .arg("--project")
@@ -177,17 +187,5 @@ impl TestWorkspace {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .expect("spawn agent-env")
-    }
-}
-
-pub fn preset(name: &str, skill_count: usize) -> PresetInfo {
-    PresetInfo {
-        id: format!("preset-{name}"),
-        name: name.to_string(),
-        description: Some(format!("{name} preset")),
-        icon: None,
-        sort_order: 0,
-        skill_count,
-        active: true,
     }
 }

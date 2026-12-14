@@ -16,7 +16,7 @@ use agent_env::mcp::McpSelection;
 use crate::tui::app::{AppState, ListItem, ModalState, StatusFilter};
 
 use super::TableRows;
-use super::status::{McpServerStatus, mcp_preset_counts, skill_preset_counts};
+use super::status::{McpServerStatus, preset_counts};
 
 pub(super) fn render_list_view(
     frame: &mut Frame<'_>,
@@ -99,11 +99,7 @@ fn build_table_row(
     item: &ListItem,
 ) -> (usize, Row<'static>) {
     match item {
-        ListItem::Preset {
-            name,
-            missing,
-            mcp_id,
-        } => preset_row(app, mcp_selection, item, name, *missing, mcp_id.as_deref()),
+        ListItem::Preset { name, .. } => preset_row(app, mcp_selection, item, name),
         ListItem::VirtualGroup { name } => (
             name.chars().count(),
             Row::new(vec![
@@ -114,7 +110,6 @@ fn build_table_row(
                     .style(Style::default().fg(Color::DarkGray)),
             ]),
         ),
-        ListItem::McpPreset { id } => mcp_preset_row(app, mcp_selection, item, id),
         ListItem::McpServer { id, .. } => mcp_server_row(app, mcp_selection, id),
         ListItem::Skill { name, .. } => skill_row(app, name),
     }
@@ -125,84 +120,28 @@ fn preset_row(
     mcp_selection: &McpSelection,
     item: &ListItem,
     name: &str,
-    missing: bool,
-    mcp_id: Option<&str>,
 ) -> (usize, Row<'static>) {
-    let skill_enabled = app.manifest.presets.is_enabled(name);
-    let mcp_row = mcp_id.and_then(|id| app.library_row(Kind::McpPreset, id));
-    let mcp_enabled = mcp_row.is_some_and(|r| r.draft.enabled);
-
-    let (plain, line) = preset_name_cell(app, item, name, missing);
-    let (enabled_char, enabled_color) = if mcp_id.is_some() {
-        match (skill_enabled, mcp_enabled) {
-            (true, true) => ("●", Color::Green),
-            (false, false) => ("○", Color::DarkGray),
-            _ => ("◐", Color::Yellow),
-        }
-    } else if skill_enabled {
-        ("●", Color::Green)
-    } else {
-        ("○", Color::DarkGray)
-    };
-
-    let skill_counts = skill_preset_counts(app, name);
-    let mcp_counts = mcp_id
-        .map(|id| mcp_preset_counts(app, id, mcp_selection))
-        .unwrap_or_default();
-    let active = skill_counts.active + mcp_counts.active;
-    let total = skill_counts.total + mcp_counts.total;
-
-    let (status_text, status_style) = if missing {
-        ("Missing".into(), Style::default().fg(Color::Red))
-    } else {
-        (format!("{active}/{total}"), Style::default())
-    };
-    let desc = app
-        .catalog
-        .find_preset(name)
-        .and_then(|p| p.description.as_deref())
-        .or_else(|| mcp_row.and_then(|r| r.description.as_deref()))
-        .unwrap_or("")
-        .replace('\n', " ");
-    (
-        plain.chars().count(),
-        Row::new(vec![
-            Cell::from(line),
-            Cell::from(enabled_char).style(Style::default().fg(enabled_color)),
-            Cell::from(status_text).style(status_style),
-            Cell::from(desc).style(Style::default().fg(Color::DarkGray)),
-        ]),
-    )
-}
-
-fn mcp_preset_row(
-    app: &AppState,
-    mcp_selection: &McpSelection,
-    item: &ListItem,
-    id: &str,
-) -> (usize, Row<'static>) {
-    let row = &app.library[&Kind::McpPreset][id];
-    let preset = app.mcp_registry.presets.get(id);
-    let display_name = app.mcp_preset_name(id);
-    let (plain, line) = preset_name_cell(app, item, display_name, preset.is_none());
+    let row = &app.library[&Kind::Preset][name];
+    let (plain, line) = preset_name_cell(app, item, &row.label, !row.defined);
     let (enabled_char, enabled_color) = if row.draft.enabled {
         ("●", Color::Green)
     } else {
         ("○", Color::DarkGray)
     };
-    let (status_text, status_style) = if preset.is_some() {
-        let counts = mcp_preset_counts(app, id, mcp_selection);
-        (
-            format!("{}/{}", counts.active, counts.total),
-            Style::default(),
-        )
-    } else if row.registry_unavailable {
+
+    let (status_text, status_style) = if row.registry_unavailable {
         (
             "Registry unavailable".into(),
             Style::default().fg(Color::Red),
         )
-    } else {
+    } else if !row.defined {
         ("Missing".into(), Style::default().fg(Color::Red))
+    } else {
+        let counts = preset_counts(app, name, mcp_selection);
+        (
+            format!("{}/{}", counts.active, counts.total),
+            Style::default(),
+        )
     };
     let desc = row.description.as_deref().unwrap_or("").replace('\n', " ");
     (

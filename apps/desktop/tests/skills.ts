@@ -37,12 +37,11 @@ export async function checkSkillLibrary(repo: string) {
   await app.press("label:Back to Skill Library");
   await app.waitFor("id:skill-library-search");
 
-  // Open a read-only skill preset from the sidebar PRESETS section
+  // Open an editable unified preset from the sidebar PRESETS section
   await app.press("text:kit");
-  await app.waitFor("text:READ-ONLY · SKILLS MANAGER");
-  expect(app.texts()).toContain("Managed in Skills Manager");
+  await app.waitFor("text:MCP Servers");
   await app.press("label:Inspect skill keep");
   await app.waitFor("text:SKILL.MD");
   await app.press("label:Back to preset");
-  await app.waitFor("text:Managed in Skills Manager");
+  await app.waitFor("text:MCP Servers");
 }

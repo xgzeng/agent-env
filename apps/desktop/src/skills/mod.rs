@@ -1,16 +1,29 @@
-//! Browse-only central Skills Manager catalog, skill details, and skill preset views.
+//! Browse-only central Skills Manager catalog and skill detail views.
 
 mod detail;
 mod library;
 
+pub(crate) use detail::project_skill_page;
+
 use agent_env::mcp::registry::Registry;
 use agent_env::skills_manager::{Catalog, SkillInfo, load_catalog};
-use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{Destination, Ui, ui};
 
-pub(crate) use detail::read_only_skills_card;
+pub(super) fn skill_presets(
+    registry: Option<&Registry>,
+    skill_name: &str,
+) -> Vec<(String, String)> {
+    let mut presets: Vec<(String, String)> = registry
+        .into_iter()
+        .flat_map(|reg| &reg.presets)
+        .filter(|(_, preset)| preset.skills.contains(skill_name))
+        .map(|(id, preset)| (id.clone(), preset.name.trim().to_owned()))
+        .collect();
+    presets.sort_by(|(_, a), (_, b)| a.cmp(b));
+    presets
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ScopeFilter {
@@ -30,18 +43,18 @@ pub(crate) struct Filter {
 }
 
 impl Filter {
-    pub(crate) fn matches(&self, skill: &SkillInfo) -> bool {
+    pub(crate) fn matches(&self, skill: &SkillInfo, presets: &[String]) -> bool {
         let scope_ok = match self.scope {
             ScopeFilter::All => true,
             ScopeFilter::Global => !skill.deployed_to.is_empty(),
-            ScopeFilter::InPresets => !skill.presets.is_empty(),
-            ScopeFilter::Standalone => skill.presets.is_empty(),
+            ScopeFilter::InPresets => !presets.is_empty(),
+            ScopeFilter::Standalone => presets.is_empty(),
         };
         if !scope_ok {
             return false;
         }
         if let Some(preset) = &self.preset
-            && !skill.presets.iter().any(|p| p == preset)
+            && !presets.iter().any(|p| p == preset)
         {
             return false;
         }
@@ -60,7 +73,7 @@ impl Filter {
                 .as_deref()
                 .is_some_and(|d| d.to_lowercase().contains(&q))
             || skill.tags.iter().any(|t| t.to_lowercase().contains(&q))
-            || skill.presets.iter().any(|p| p.to_lowercase().contains(&q))
+            || presets.iter().any(|p| p.to_lowercase().contains(&q))
             || skill
                 .source_type
                 .as_deref()
@@ -71,15 +84,13 @@ impl Filter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Origin {
     Library,
-    SkillPreset(String),
-    McpPreset(String),
+    Preset(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
     Library,
     Skill { name: String, origin: Origin },
-    Preset(String),
 }
 
 pub(crate) struct Viewer {
@@ -176,51 +187,16 @@ pub(super) fn non_empty_description(description: Option<&str>) -> String {
         .to_owned()
 }
 
-pub(super) fn readonly_page_header(
-    tile: impl IntoElement,
-    title: String,
-    description: Option<&str>,
-) -> impl IntoElement {
-    view()
-        .flex_row()
-        .items_center()
-        .gap_3()
-        .child(tile)
-        .child(
-            view()
-                .flex_1()
-                .min_w_0()
-                .gap(px(2.0))
-                .child(
-                    text(title)
-                        .text_size(px(22.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate(),
-                )
-                .child(
-                    text(non_empty_description(description))
-                        .text_size(px(13.0))
-                        .text_color(|| theme().muted_foreground),
-                ),
-        )
-        .child(ui::pill_badge(
-            "READ-ONLY · SKILLS MANAGER",
-            ui::MUTED_TILE_SURFACE,
-            ui::MUTED_TILE_FOREGROUND,
-        ))
-}
-
 pub(crate) fn page(
     ui: &Ui,
     viewer: &Viewer,
     registry: Option<&Registry>,
 ) -> impl IntoElement + use<> {
     match &viewer.page {
-        Page::Library => library::library_page(ui, viewer).into_element(),
+        Page::Library => library::library_page(ui, viewer, registry).into_element(),
         Page::Skill { name, origin } => {
             detail::detail_page(ui, viewer, registry, name, origin).into_element()
         }
-        Page::Preset(name) => detail::preset_page(ui, viewer, name).into_element(),
     }
 }
 
@@ -232,7 +208,6 @@ mod tests {
     fn sample_skill(
         name: &str,
         desc: Option<&str>,
-        presets: &[&str],
         tags: &[&str],
         deployed_to: &[&str],
     ) -> SkillInfo {
@@ -245,8 +220,6 @@ mod tests {
             tags: tags.iter().map(|t| (*t).to_owned()).collect(),
             source_type: Some("local".into()),
             source_ref: None,
-            preset_ids: Vec::new(),
-            presets: presets.iter().map(|p| (*p).to_owned()).collect(),
             deployed_to: deployed_to.iter().map(|a| (*a).to_owned()).collect(),
         }
     }
@@ -256,47 +229,42 @@ mod tests {
         let global_in_preset = sample_skill(
             "rust-best-practices",
             Some("Write idiomatic Rust"),
-            &["Rust"],
             &["rust", "lint"],
             &["codex"],
         );
-        let standalone = sample_skill(
-            "de-slopify",
-            Some("Polish public copy"),
-            &[],
-            &["writing"],
-            &[],
-        );
+        let standalone = sample_skill("de-slopify", Some("Polish public copy"), &["writing"], &[]);
+        let rust_presets = vec!["Rust".to_owned()];
+        let no_presets: Vec<String> = Vec::new();
 
         let mut filter = Filter::default();
-        assert!(filter.matches(&global_in_preset));
-        assert!(filter.matches(&standalone));
+        assert!(filter.matches(&global_in_preset, &rust_presets));
+        assert!(filter.matches(&standalone, &no_presets));
 
         filter.scope = ScopeFilter::Global;
-        assert!(filter.matches(&global_in_preset));
-        assert!(!filter.matches(&standalone));
+        assert!(filter.matches(&global_in_preset, &rust_presets));
+        assert!(!filter.matches(&standalone, &no_presets));
 
         filter.scope = ScopeFilter::InPresets;
-        assert!(filter.matches(&global_in_preset));
-        assert!(!filter.matches(&standalone));
+        assert!(filter.matches(&global_in_preset, &rust_presets));
+        assert!(!filter.matches(&standalone, &no_presets));
 
         filter.scope = ScopeFilter::Standalone;
-        assert!(!filter.matches(&global_in_preset));
-        assert!(filter.matches(&standalone));
+        assert!(!filter.matches(&global_in_preset, &rust_presets));
+        assert!(filter.matches(&standalone, &no_presets));
 
         filter.scope = ScopeFilter::All;
         filter.preset = Some("Rust".into());
-        assert!(filter.matches(&global_in_preset));
-        assert!(!filter.matches(&standalone));
+        assert!(filter.matches(&global_in_preset, &rust_presets));
+        assert!(!filter.matches(&standalone, &no_presets));
 
         filter.preset = None;
         filter.tag = Some("writing".into());
-        assert!(!filter.matches(&global_in_preset));
-        assert!(filter.matches(&standalone));
+        assert!(!filter.matches(&global_in_preset, &rust_presets));
+        assert!(filter.matches(&standalone, &no_presets));
 
         filter.tag = None;
         filter.query = "idiomatic".into();
-        assert!(filter.matches(&global_in_preset));
-        assert!(!filter.matches(&standalone));
+        assert!(filter.matches(&global_in_preset, &rust_presets));
+        assert!(!filter.matches(&standalone, &no_presets));
     }
 }

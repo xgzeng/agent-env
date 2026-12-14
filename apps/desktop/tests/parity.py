@@ -27,18 +27,16 @@ def create_fixture(base):
     source = base / "library"
     source.mkdir()
     skills = []
-    for name, presets in [("lookup", ["kit"]), ("keep", ["kit"]),
-                          ("shared", ["kit", "other"]), ("loose-skill", [])]:
+    for name in ["lookup", "keep", "shared", "loose-skill"]:
         path = source / name
         path.mkdir()
         (path / "SKILL.md").write_text(f"# {name}\n")
         skills.append(dict(name=name, description=f"Skill description for {name}",
-                           path=str(path), presets=presets))
+                           path=str(path)))
     catalog = {
         "agents": [dict(key=key, display_name=key.capitalize(), installed=True, enabled=True,
                         project_relative_skills_dir=".cursor/skills") for key in ["cursor", "peer"]],
-        "skills": skills, "presets": [dict(name=p, description=f"Preset description for {p}")
-                                    for p in ["kit", "other"]]
+        "skills": skills,
     }
     for name, entries in catalog.items():
         (source / (name + ".json")).write_text(json.dumps(entries))
@@ -46,10 +44,15 @@ def create_fixture(base):
     cli.write_text('#!/bin/sh\nexec /bin/cat "$LIBRARY_FIXTURE/$2.json"\n')
     cli.chmod(0o755)
     config = base / "config"
-    registry = config / "agent-env/mcp.toml"
+    registry = config / "agent-env/registry.toml"
     registry.parent.mkdir(parents=True)
-    registry.write_text('version = 1\n[presets.servers]\n'
-                        'name = "servers"\ndescription = "Use both MCP servers"\nmembers = ["lookup","extra"]\n' +
+    registry.write_text('version = 1\n'
+                        '[presets.kit]\nname = "kit"\ndescription = "Preset description for kit"\n'
+                        'skills = ["lookup","keep","shared"]\n'
+                        '[presets.other]\nname = "other"\ndescription = "Preset description for other"\n'
+                        'skills = ["shared"]\n'
+                        '[presets.servers]\nname = "servers"\ndescription = "Use both MCP servers"\n'
+                        'mcps = ["lookup","extra"]\n' +
                         ''.join(f'[servers.{id}]\nname = "{id}"\ndescription = "MCP description for {id}"\n'
                                 f'[servers.{id}.connection]\ntransport="stdio"\ncommand="noop"\n'
                                 for id in ["lookup", "extra", "loose-server"]))
@@ -145,9 +148,12 @@ def registry_phase(entry, nsh, profile_flags, binary):
         [preset] = document["presets"].values()
         assert preset["name"] == "New preset"
         assert preset["description"] == "Fixture preset"
-        assert set(preset["members"]) == {id for id, _ in servers.values()}
-        listing = subprocess.check_output([binary, "list", "--mcp"], cwd=gui, env=env, text=True)
-        assert all(name in listing for name in (*servers, "New preset"))
+        assert set(preset["skills"]) == {"keep"}
+        assert set(preset["mcps"]) == {id for id, _ in servers.values()}
+        listing = subprocess.check_output([binary, "list"], cwd=gui, env=env, text=True)
+        assert all(name in listing for name in servers)
+        presets_listing = subprocess.check_output([binary, "preset", "list"], cwd=gui, env=env, text=True)
+        assert "New preset" in presets_listing
 
 
 def run(release):

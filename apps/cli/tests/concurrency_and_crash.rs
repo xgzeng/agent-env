@@ -12,8 +12,22 @@ use agent_env::engine::plan::{MutationIntent, plan_mutation_with_protected};
 use agent_env::engine::{SkillStatus, evaluate_project};
 use agent_env::fs_ops::{CleanupOp, LockOutcome, PendingCleanup, ProjectLock};
 use agent_env::ledger::StateLedger;
+use agent_env::mcp::registry;
 use agent_env::skills_manager::Catalog;
 use agent_env_cli::tui::app::{AppState, ModalState};
+
+fn assert_injected_fault(res: anyhow::Result<CommitOutcome>, name: &str) {
+    match res {
+        Err(err) => assert!(err.is::<InjectedFault>(), "unexpected error: {err:#}"),
+        Ok(CommitOutcome::Partial { error, .. }) => {
+            assert!(
+                error.contains(&format!("injected fault: {name}")),
+                "unexpected partial error: {error}"
+            );
+        }
+        Ok(other) => panic!("expected injected fault '{name}', got {other:?}"),
+    }
+}
 
 fn acquire_lock(root: &std::path::Path) -> ProjectLock {
     match ProjectLock::try_acquire(root, &[]).unwrap() {
@@ -25,14 +39,16 @@ fn acquire_lock(root: &std::path::Path) -> ProjectLock {
 #[test]
 fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     let ws = common::TestWorkspace::new();
-    let s_a = ws.add_central_skill("skill-a", "# A\n", &["P"]);
-    let s_b = ws.add_central_skill("skill-b", "# B\n", &["P"]);
+    let s_a = ws.add_central_skill("skill-a", "# A\n");
+    let s_b = ws.add_central_skill("skill-b", "# B\n");
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![s_a, s_b],
-        presets: vec![common::preset("P", 2)],
     };
     ws.write_catalog_cli(&catalog);
+    ws.write_registry(
+        "version = 1\n[presets.p]\nname = \"P\"\nskills = [\"skill-a\", \"skill-b\"]\n",
+    );
 
     // (a-1) Parallel CLI enable skill-a & enable skill-b: either both survive or one gets clean
     // lock/stale-snapshot Class A error with zero lost updates.
@@ -54,12 +70,11 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
 
     // (a-2) Stale-snapshot TUI commit after CLI modifies manifest
     let ws2 = common::TestWorkspace::new();
-    let sa = ws2.add_central_skill("skill-a", "# A\n", &["P"]);
-    let sb = ws2.add_central_skill("skill-b", "# B\n", &["P"]);
+    let sa = ws2.add_central_skill("skill-a", "# A\n");
+    let sb = ws2.add_central_skill("skill-b", "# B\n");
     let cat2 = Catalog {
         installed_agents: ws2.default_installed_agents(),
         skills: vec![sa, sb],
-        presets: vec![common::preset("P", 2)],
     };
     ws2.write_catalog_cli(&cat2);
 
@@ -99,14 +114,16 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     // modify skill-b on disk while dialog is open -> Phase 3a aborts with zero writes and
     // returns revised confirmation listing BOTH {skill-a, skill-b}.
     let ws3 = common::TestWorkspace::new();
-    let sa3 = ws3.add_central_skill("skill-a", "# A\n", &["P"]);
-    let sb3 = ws3.add_central_skill("skill-b", "# B\n", &["P"]);
+    let sa3 = ws3.add_central_skill("skill-a", "# A\n");
+    let sb3 = ws3.add_central_skill("skill-b", "# B\n");
     let cat3 = Catalog {
         installed_agents: ws3.default_installed_agents(),
         skills: vec![sa3, sb3],
-        presets: vec![common::preset("P", 2)],
     };
     ws3.write_catalog_cli(&cat3);
+    let reg3 = ws3.write_registry(
+        "version = 1\n[presets.p]\nname = \"P\"\nskills = [\"skill-a\", \"skill-b\"]\n",
+    );
     assert!(ws3.run_cli(&["preset", "enable", "P"]).status.success());
     fs::write(
         ws3.project.join(".agents/skills/skill-a/SKILL.md"),
@@ -115,6 +132,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     .unwrap();
 
     let mut app3 = AppState::new_with_protected(&ws3.project, cat3, None, vec![]).unwrap();
+    app3.set_mcp_registry_path(reg3);
     app3.apply_change(MutationIntent::DisablePresets(vec!["P".into()]));
 
     match &app3.modal {
@@ -169,20 +187,25 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
 #[test]
 fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first() {
     let ws = common::TestWorkspace::new();
-    let s1 = ws.add_central_skill("s1", "# S1 v1\n", &["P"]);
-    let s2 = ws.add_central_skill("s2", "# S2 v1\n", &["P"]);
+    let s1 = ws.add_central_skill("s1", "# S1 v1\n");
+    let s2 = ws.add_central_skill("s2", "# S2 v1\n");
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![s1, s2],
-        presets: vec![common::preset("P", 2)],
     };
     ws.write_catalog_cli(&catalog);
+    let reg_path =
+        ws.write_registry("version = 1\n[presets.p]\nname = \"P\"\nskills = [\"s1\", \"s2\"]\n");
+    let loaded_reg = registry::load(&reg_path).unwrap();
 
     // #6(a): FailManifestWrite during preset enable leaves zero copies, symlinks, or ledger
     let p_enable = plan_mutation_with_protected(
         &ws.project,
         &catalog,
-        &MutationIntent::EnablePresets(vec!["P".into()]),
+        &MutationIntent::Combined {
+            skills: Box::new(MutationIntent::EnablePresets(vec!["P".into()])),
+            registry_path: reg_path.clone(),
+        },
         &[],
     )
     .unwrap();
@@ -205,17 +228,18 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     );
 
     // #6(b): FailAfterNthSkill(1) -> manifest written, s1 deployed, s2 missing -> sync converges
-    let err = commit_mutation_with_hook(
-        &ws.project,
-        &catalog,
-        &p_enable,
-        None,
-        false,
-        &[],
-        &mut FaultHook::FailAfterNthSkill(1),
-    )
-    .unwrap_err();
-    assert!(err.is::<InjectedFault>());
+    assert_injected_fault(
+        commit_mutation_with_hook(
+            &ws.project,
+            &catalog,
+            &p_enable,
+            None,
+            false,
+            &[],
+            &mut FaultHook::FailAfterNthSkill(1),
+        ),
+        "FailAfterNthSkill(1)",
+    );
     assert!(Manifest::path_in(&ws.project).is_file());
     assert!(ws.project.join(".agents/skills/s1").is_dir());
     assert!(!ws.project.join(".agents/skills/s2").exists());
@@ -236,21 +260,25 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     let p_upd = plan_mutation_with_protected(
         &ws.project,
         &catalog,
-        &MutationIntent::Sync { update: true },
+        &MutationIntent::Combined {
+            skills: Box::new(MutationIntent::Sync { update: true }),
+            registry_path: reg_path.clone(),
+        },
         &[],
     )
     .unwrap();
-    let err = commit_mutation_with_hook(
-        &ws.project,
-        &catalog,
-        &p_upd,
-        None,
-        false,
-        &[],
-        &mut FaultHook::AbortBetweenSwapRenames("s1".into()),
-    )
-    .unwrap_err();
-    assert!(err.is::<InjectedFault>());
+    assert_injected_fault(
+        commit_mutation_with_hook(
+            &ws.project,
+            &catalog,
+            &p_upd,
+            None,
+            false,
+            &[],
+            &mut FaultHook::AbortBetweenSwapRenames("s1".into()),
+        ),
+        "AbortBetweenSwapRenames(s1)",
+    );
     assert!(!ws.project.join(".agents/skills/s1").exists());
 
     // Also test malformed pending_cleanup aborts recovery with zero deletions
@@ -296,24 +324,29 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     let p_upd_s2 = plan_mutation_with_protected(
         &ws.project,
         &catalog,
-        &MutationIntent::UpdateSkills(vec!["s2".into()]),
+        &MutationIntent::Combined {
+            skills: Box::new(MutationIntent::UpdateSkills(vec!["s2".into()])),
+            registry_path: reg_path.clone(),
+        },
         &[],
     )
     .unwrap();
-    let err = commit_mutation_with_hook(
-        &ws.project,
-        &catalog,
-        &p_upd_s2,
-        None,
-        false,
-        &[],
-        &mut FaultHook::AbortAfterCopySwap("s2".into()),
-    )
-    .unwrap_err();
-    assert!(err.is::<InjectedFault>());
+    assert_injected_fault(
+        commit_mutation_with_hook(
+            &ws.project,
+            &catalog,
+            &p_upd_s2,
+            None,
+            false,
+            &[],
+            &mut FaultHook::AbortAfterCopySwap("s2".into()),
+        ),
+        "AbortAfterCopySwap(s2)",
+    );
     let st = evaluate_project(
         &ws.project,
         &catalog,
+        loaded_reg.as_ref(),
         &Manifest::load(&ws.project).unwrap(),
         &StateLedger::load(&ws.project).unwrap(),
     )
@@ -331,21 +364,25 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     let p_upd3 = plan_mutation_with_protected(
         &ws.project,
         &catalog,
-        &MutationIntent::Sync { update: true },
+        &MutationIntent::Combined {
+            skills: Box::new(MutationIntent::Sync { update: true }),
+            registry_path: reg_path.clone(),
+        },
         &[],
     )
     .unwrap();
-    let err = commit_mutation_with_hook(
-        &ws.project,
-        &catalog,
-        &p_upd3,
-        None,
-        false,
-        &[],
-        &mut FaultHook::FailAfterNthSkill(1),
-    )
-    .unwrap_err();
-    assert!(err.is::<InjectedFault>());
+    assert_injected_fault(
+        commit_mutation_with_hook(
+            &ws.project,
+            &catalog,
+            &p_upd3,
+            None,
+            false,
+            &[],
+            &mut FaultHook::FailAfterNthSkill(1),
+        ),
+        "FailAfterNthSkill(1)",
+    );
 
     let s2_hash_before = StateLedger::load(&ws.project).unwrap().deployed["s2"]
         .content_hash
@@ -361,6 +398,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     let st_mid = evaluate_project(
         &ws.project,
         &catalog,
+        loaded_reg.as_ref(),
         &Manifest::load(&ws.project).unwrap(),
         &StateLedger::load(&ws.project).unwrap(),
     )
@@ -377,21 +415,25 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     let p_dis1 = plan_mutation_with_protected(
         &ws.project,
         &catalog,
-        &MutationIntent::DisableSkills(vec!["s1".into()]),
+        &MutationIntent::Combined {
+            skills: Box::new(MutationIntent::DisableSkills(vec!["s1".into()])),
+            registry_path: reg_path.clone(),
+        },
         &[],
     )
     .unwrap();
-    let err = commit_mutation_with_hook(
-        &ws.project,
-        &catalog,
-        &p_dis1,
-        None,
-        false,
-        &[],
-        &mut FaultHook::AbortBeforeDirDelete("s1".into()),
-    )
-    .unwrap_err();
-    assert!(err.is::<InjectedFault>());
+    assert_injected_fault(
+        commit_mutation_with_hook(
+            &ws.project,
+            &catalog,
+            &p_dis1,
+            None,
+            false,
+            &[],
+            &mut FaultHook::AbortBeforeDirDelete("s1".into()),
+        ),
+        "AbortBeforeDirDelete(s1)",
+    );
     assert!(ws.project.join(".agents/skills/s1").is_dir());
     assert!(ws.run_cli(&["disable", "s1"]).status.success());
     assert!(!ws.project.join(".agents/skills/s1").exists());
@@ -406,21 +448,25 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     let p_dis2 = plan_mutation_with_protected(
         &ws.project,
         &catalog,
-        &MutationIntent::DisableSkills(vec!["s2".into()]),
+        &MutationIntent::Combined {
+            skills: Box::new(MutationIntent::DisableSkills(vec!["s2".into()])),
+            registry_path: reg_path,
+        },
         &[],
     )
     .unwrap();
-    let err = commit_mutation_with_hook(
-        &ws.project,
-        &catalog,
-        &p_dis2,
-        None,
-        false,
-        &[],
-        &mut FaultHook::AbortAfterDirDelete("s2".into()),
-    )
-    .unwrap_err();
-    assert!(err.is::<InjectedFault>());
+    assert_injected_fault(
+        commit_mutation_with_hook(
+            &ws.project,
+            &catalog,
+            &p_dis2,
+            None,
+            false,
+            &[],
+            &mut FaultHook::AbortAfterDirDelete("s2".into()),
+        ),
+        "AbortAfterDirDelete(s2)",
+    );
     assert!(!ws.project.join(".agents/skills/s2").exists());
     assert!(
         StateLedger::load(&ws.project)
@@ -464,7 +510,7 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
     ] {
         let ws = common::TestWorkspace::new();
         let config_home = ws.home.join(".config");
-        let registry = config_home.join("agent-env/mcp.toml");
+        let registry = config_home.join("agent-env/registry.toml");
         fs::create_dir_all(registry.parent().unwrap()).unwrap();
         std::fs::write(
             &registry,
@@ -535,11 +581,7 @@ command = "fixture-command"
         );
         if landed {
             let native_before_preview = fs::read(&native).unwrap();
-            for args in [
-                &["status"][..],
-                &["list", "--mcp"],
-                &["sync", "--mcp", "--dry-run"],
-            ] {
+            for args in [&["status"][..], &["list"], &["sync", "--dry-run"]] {
                 let output = std::process::Command::new(common::bin())
                     .env("HOME", &ws.home)
                     .env("PATH", &ws.bin_dir)
@@ -587,7 +629,7 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
 
     let ws = common::TestWorkspace::new();
     let config_home = ws.home.join(".config");
-    let registry = config_home.join("agent-env/mcp.toml");
+    let registry = config_home.join("agent-env/registry.toml");
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     std::fs::write(
         &registry,
@@ -685,14 +727,18 @@ command = "second-command"
         "{}",
         String::from_utf8_lossy(&relinquished.stderr)
     );
-    let reviewed = run(&["sync", "--mcp", "--dry-run"]);
+    let reviewed = run(&["sync", "--dry-run"]);
     assert!(!reviewed.status.success());
-    let output = String::from_utf8_lossy(&reviewed.stdout);
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&reviewed.stdout),
+        String::from_utf8_lossy(&reviewed.stderr)
+    );
     assert!(
         output.contains("unmanaged") && output.contains("second"),
         "{output}"
     );
-    for args in [&["disable", "--mcp", "second"][..], &["sync", "--mcp"]] {
+    for args in [&["disable", "second"][..], &["sync"]] {
         let result = run(args);
         assert!(
             result.status.success(),
@@ -981,7 +1027,7 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
 
     let ws = common::TestWorkspace::new();
     let config_home = ws.home.join(".config");
-    let registry = config_home.join("agent-env/mcp.toml");
+    let registry = config_home.join("agent-env/registry.toml");
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     fs::write(
         &registry,
@@ -990,8 +1036,7 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
     .unwrap();
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![ws.add_central_skill("skill-a", "# Skill", &[])],
-        ..Catalog::default()
+        skills: vec![ws.add_central_skill("skill-a", "# Skill")],
     };
     ws.write_catalog_cli(&catalog);
     let mut manifest = Manifest::default();
@@ -1007,7 +1052,7 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
     let bin_dir = ws.bin_dir.clone();
     let fake_shell = ws.fake_shell.clone();
     let fixture = ws.cli_script.clone();
-    let invoke_mcp_only = move || {
+    let invoke_sync = move || {
         Command::new(common::bin())
             .env("HOME", &home)
             .env("PATH", &bin_dir)
@@ -1017,12 +1062,12 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
             .arg(&project)
             .arg("--skills-manager-cli")
             .arg(&fixture)
-            .args(["sync", "--mcp"])
+            .args(["sync"])
             .output()
             .unwrap()
     };
     let mut hook = FaultHook::AfterLockedRePreflight(Some(Box::new(move || {
-        let loser = invoke_mcp_only();
+        let loser = invoke_sync();
         assert!(!loser.status.success());
         assert!(String::from_utf8_lossy(&loser.stderr).contains("held by another"));
         Ok(())
@@ -1054,8 +1099,7 @@ fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() 
     .unwrap();
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![ws.add_central_skill("skill-a", "# Skill", &[])],
-        ..Catalog::default()
+        skills: vec![ws.add_central_skill("skill-a", "# Skill")],
     };
     let mut manifest = Manifest::default();
     manifest.mcps.enable("example");
@@ -1199,7 +1243,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
 
     let ws = common::TestWorkspace::new();
     let settings = ws.home.join(".config");
-    let registry = settings.join("agent-env/mcp.toml");
+    let registry = settings.join("agent-env/registry.toml");
     fs::create_dir_all(registry.parent().unwrap()).unwrap();
     fs::write(
         &registry,
@@ -1208,8 +1252,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     .unwrap();
     let catalog = Catalog {
         installed_agents: ["codex".into()].into_iter().collect(),
-        skills: vec![ws.add_central_skill("skill-a", "# Skill", &[])],
-        ..Catalog::default()
+        skills: vec![ws.add_central_skill("skill-a", "# Skill")],
     };
     ws.write_catalog_cli(&catalog);
     let run = |args: &[&str]| {
@@ -1232,8 +1275,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
         );
         String::from_utf8(result.stdout).unwrap()
     };
-    run(&["enable", "skill-a"]);
-    run(&["enable", "--mcp", "example"]);
+    run(&["enable", "skill-a", "example"]);
     let manifest = Manifest::load(&ws.project).unwrap();
     let preview = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     {
@@ -1264,9 +1306,31 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     let link = ws.project.join(".codex/skills/skill-a");
     fs::remove_file(&link).unwrap();
     fs::write(&registry, "malformed registry").unwrap();
-    assert!(run(&["sync", "--skill", "--dry-run"]).contains("Create symlink"));
+    let skill_repair = plan_mutation_with_protected(
+        &ws.project,
+        &catalog,
+        &MutationIntent::library_item(
+            agent_env::library::Kind::Skill,
+            "skill-a".into(),
+            None,
+            None,
+        ),
+        &[],
+    )
+    .unwrap();
+    assert!(!skill_repair.skill_ops.is_empty());
     assert!(!link.exists());
-    run(&["sync", "--skill"]);
+    let committed = commit_mutation_with_hook(
+        &ws.project,
+        &catalog,
+        &skill_repair,
+        None,
+        false,
+        &[],
+        &mut FaultHook::None,
+    )
+    .unwrap();
+    assert!(matches!(committed, CommitOutcome::Applied(_)));
     assert!(link.is_symlink());
     assert_eq!(State::load(&ws.project, &[]).unwrap(), mcp_before);
     for (path, bytes) in preserved {
@@ -1293,7 +1357,7 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
         let stage = native.with_file_name(".agent-env-mcp-stage.0123456789abcdef");
         fs::write(&stage, "staging fixture").unwrap();
         let meta = fs::metadata(&stage).unwrap();
-        let registry = ws.home.join(".config/agent-env/mcp.toml");
+        let registry = ws.home.join(".config/agent-env/registry.toml");
         fs::create_dir_all(registry.parent().unwrap()).unwrap();
         fs::write(&registry, "version = 1").unwrap();
         let catalog = Catalog {
@@ -1386,7 +1450,7 @@ fn scoped_mcp_sync_preserves_other_native_entries_and_unrelated_drift() {
         installed_agents: ["codex".into()].into_iter().collect(),
         ..Default::default()
     };
-    let registry = ws.home.join("mcp.toml");
+    let registry = ws.home.join("registry.toml");
     fs::write(
         &registry,
         r#"

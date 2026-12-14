@@ -12,6 +12,7 @@ use crate::fs_ops::is_managed_symlink;
 use crate::git::{GitAwareness, inspect_git_awareness};
 use crate::hash::{find_embedded_git, hash_skill_dir};
 use crate::ledger::StateLedger;
+use crate::mcp::registry::Registry;
 use crate::skills_manager::{Catalog, SkillInfo};
 
 /// Specific repair reasons for [`SkillStatus::EnabledNeedRepair`].
@@ -179,24 +180,6 @@ impl ProjectState {
     }
 }
 
-/// Evaluates the complete project state purely against `catalog`, `manifest`, `ledger`, and disk.
-pub fn evaluate_project(
-    project_root: &Path,
-    catalog: &Catalog,
-    manifest: &Manifest,
-    ledger: &StateLedger,
-) -> Result<ProjectState> {
-    evaluate_project_with_known_mcp_presets(
-        project_root,
-        catalog,
-        manifest,
-        ledger,
-        &BTreeSet::new(),
-    )
-}
-
-/// Evaluates project skill state while recognizing `known_mcp_presets` so MCP-only presets
-/// stored in the unified `[presets]` table are not classified as missing skill presets.
 impl EvaluatedSkill {
     /// Returns whether managed symlinks for this enabled skill are out of sync with disk or ledger.
     #[must_use]
@@ -208,17 +191,16 @@ impl EvaluatedSkill {
     }
 }
 
-/// Evaluates the full current project state purely read-only, recognizing MCP presets from `known_mcp_presets`.
-pub fn evaluate_project_with_known_mcp_presets(
+/// Evaluates the complete project state purely against `catalog`, `registry`, `manifest`, `ledger`, and disk.
+pub fn evaluate_project(
     project_root: &Path,
     catalog: &Catalog,
+    registry: Option<&Registry>,
     manifest: &Manifest,
     ledger: &StateLedger,
-    known_mcp_presets: &BTreeSet<String>,
 ) -> Result<ProjectState> {
-    let preset_members = build_preset_members(catalog);
-    let (resolved_presets, missing_presets) =
-        classify_manifest_presets(catalog, manifest, known_mcp_presets);
+    let preset_members = build_preset_members(registry);
+    let (resolved_presets, missing_presets) = classify_manifest_presets(registry, manifest);
     let any_missing_preset = !missing_presets.is_empty();
     let (covering_presets, effective_enabled) =
         compute_effective_skills(manifest, &resolved_presets, &preset_members);
@@ -269,43 +251,27 @@ pub fn evaluate_project_with_known_mcp_presets(
     Ok(state)
 }
 
-fn build_preset_members(catalog: &Catalog) -> BTreeMap<String, BTreeSet<String>> {
-    let mut preset_members: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut id_to_name: BTreeMap<&str, &str> = BTreeMap::new();
-    for preset in &catalog.presets {
-        preset_members.entry(preset.name.clone()).or_default();
-        id_to_name.insert(preset.id.as_str(), preset.name.as_str());
-    }
-    for skill in &catalog.skills {
-        for preset_name in &skill.presets {
-            preset_members
-                .entry(preset_name.clone())
-                .or_default()
-                .insert(skill.name.clone());
-        }
-        for preset_id in &skill.preset_ids {
-            if let Some(&preset_name) = id_to_name.get(preset_id.as_str()) {
-                preset_members
-                    .entry(preset_name.to_owned())
-                    .or_default()
-                    .insert(skill.name.clone());
-            }
-        }
-    }
-    preset_members
+fn build_preset_members(registry: Option<&Registry>) -> BTreeMap<String, BTreeSet<String>> {
+    let Some(registry) = registry else {
+        return BTreeMap::new();
+    };
+    registry
+        .presets
+        .values()
+        .map(|preset| (preset.name.trim().to_owned(), preset.skills.clone()))
+        .collect()
 }
 
 fn classify_manifest_presets(
-    catalog: &Catalog,
+    registry: Option<&Registry>,
     manifest: &Manifest,
-    known_mcp_presets: &BTreeSet<String>,
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut resolved = BTreeSet::new();
     let mut missing = BTreeSet::new();
     for p in manifest.presets.enabled_keys() {
-        if catalog.find_preset(p).is_some() {
-            resolved.insert(p.to_owned());
-        } else if !known_mcp_presets.contains(p) {
+        if let Some((_, preset)) = registry.and_then(|reg| reg.find_preset(p)) {
+            resolved.insert(preset.name.trim().to_owned());
+        } else {
             missing.insert(p.to_owned());
         }
     }
@@ -670,6 +636,7 @@ fn classify_skill_status(input: SkillClassificationInput<'_>) -> SkillStatus {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::fs;
     use std::os::unix::fs::symlink;
     use std::path::Path;
@@ -680,17 +647,12 @@ mod tests {
     use crate::fs_ops::{CleanupOp, PendingCleanup, relative_symlink_target};
     use crate::hash::hash_skill_dir;
     use crate::ledger::{DeployedSkill, StateLedger};
-    use crate::skills_manager::{Catalog, PresetInfo, SkillInfo};
+    use crate::mcp::registry::{Preset, Registry};
+    use crate::skills_manager::{Catalog, SkillInfo};
 
     use super::{RepairReason, SkillProvenance, SkillStatus, evaluate_project};
 
-    fn make_skill(
-        lib_root: &Path,
-        name: &str,
-        body: &str,
-        presets: &[&str],
-        deployed_to: &[&str],
-    ) -> SkillInfo {
+    fn make_skill(lib_root: &Path, name: &str, body: &str, deployed_to: &[&str]) -> SkillInfo {
         let dir = lib_root.join(name);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("SKILL.md"), body).unwrap();
@@ -703,8 +665,6 @@ mod tests {
             tags: vec![],
             source_type: Some("local".to_string()),
             source_ref: None,
-            preset_ids: vec![],
-            presets: presets.iter().map(|s| s.to_string()).collect(),
             deployed_to: deployed_to.iter().map(|s| s.to_string()).collect(),
         }
     }
@@ -720,29 +680,30 @@ mod tests {
 
         let catalog = Catalog {
             installed_agents: ["antigravity".into(), "codex".into(), "claude_code".into()].into(),
-            presets: vec![PresetInfo {
-                id: "p1".into(),
-                name: "Rust".into(),
-                description: None,
-                icon: None,
-                sort_order: 0,
-                skill_count: 2,
-                active: true,
-            }],
             skills: vec![
-                make_skill(&lib, "s-in-sync", "# Sync\n", &["Rust"], &["codex"]),
-                make_skill(&lib, "s-missing-dir", "# MissingDir\n", &[], &[]),
-                make_skill(&lib, "s-adopt", "# Adopt\n", &[], &[]),
-                make_skill(&lib, "s-ledger-repair", "# Repair\n", &[], &[]),
-                make_skill(&lib, "s-link-repair", "# LinkRepair\n", &[], &[]),
-                make_skill(&lib, "s-conflict", "# Conflict\n", &[], &[]),
-                make_skill(&lib, "s-outdated", "# Outdated v2\n", &[], &[]),
-                make_skill(&lib, "s-modified", "# Modified\n", &[], &[]),
-                make_skill(&lib, "s-override", "# Override\n", &["Rust"], &[]),
-                make_skill(&lib, "s-global", "# Global\n", &[], &["codex"]),
-                make_skill(&lib, "s-library", "# Library\n", &[], &[]),
+                make_skill(&lib, "s-in-sync", "# Sync\n", &["codex"]),
+                make_skill(&lib, "s-missing-dir", "# MissingDir\n", &[]),
+                make_skill(&lib, "s-adopt", "# Adopt\n", &[]),
+                make_skill(&lib, "s-ledger-repair", "# Repair\n", &[]),
+                make_skill(&lib, "s-link-repair", "# LinkRepair\n", &[]),
+                make_skill(&lib, "s-conflict", "# Conflict\n", &[]),
+                make_skill(&lib, "s-outdated", "# Outdated v2\n", &[]),
+                make_skill(&lib, "s-modified", "# Modified\n", &[]),
+                make_skill(&lib, "s-override", "# Override\n", &[]),
+                make_skill(&lib, "s-global", "# Global\n", &["codex"]),
+                make_skill(&lib, "s-library", "# Library\n", &[]),
             ],
         };
+        let mut registry = Registry::default();
+        registry.presets.insert(
+            "rust".into(),
+            Preset {
+                name: "Rust".into(),
+                description: None,
+                skills: BTreeSet::from(["s-in-sync".into(), "s-override".into()]),
+                mcps: BTreeSet::new(),
+            },
+        );
 
         let mut manifest = Manifest::default();
         manifest.presets.enable("Rust");
@@ -899,7 +860,7 @@ mod tests {
         fs::write(staged_dir.join("SKILL.md"), "# Interrupted staging\n").unwrap();
         ledger.pending_cleanup.push(pending);
 
-        let state = evaluate_project(&proj, &catalog, &manifest, &ledger).unwrap();
+        let state = evaluate_project(&proj, &catalog, Some(&registry), &manifest, &ledger).unwrap();
 
         assert!(state.any_missing_preset);
         assert!(state.missing_presets.contains("GhostPreset"));

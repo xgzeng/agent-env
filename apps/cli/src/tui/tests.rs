@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use agent_env::config::Manifest;
 use agent_env::engine::MutationIntent;
 use agent_env::engine::exec::FaultHook;
-use agent_env::skills_manager::{Catalog, PresetInfo, SkillInfo};
+use agent_env::skills_manager::{Catalog, SkillInfo};
 
 use super::app::{AppState, ListItem, ModalState, StatusFilter, ViewMode};
 use super::events::{handle_key_event, handle_mouse_event};
@@ -45,7 +45,7 @@ fn assert_preset_status_count(app: &AppState, label: &str, count: &str) {
         })
         .expect("preset row should be visible");
     let (_, after_selection) = row
-        .split_once(['●', '◐', '○'])
+        .split_once(['●', '○'])
         .expect("preset has a selection indicator");
     assert_eq!(
         after_selection.split_whitespace().next(),
@@ -58,14 +58,17 @@ fn assert_preset_status_count(app: &AppState, label: &str, count: &str) {
 fn folds_presets_without_regrouping_their_hidden_members() {
     let project = TempDir::new().unwrap();
     let root = project.path();
-    let registry = root.join("mcp.toml");
+    let registry = root.join("registry.toml");
     fs::write(
         &registry,
         r#"version = 1
-[presets.Core]
-members = ["tool"]
+[presets.core]
+name = "Core"
+skills = ["skill-000", "skill-001", "skill-002", "skill-003"]
+mcps = ["tool"]
 [presets.overlap]
-members = ["tool"]
+name = "overlap"
+mcps = ["tool"]
 [servers.tool.connection]
 transport = "stdio"
 command = "fixture"
@@ -77,15 +80,19 @@ command = "fixture"
     app.set_mcp_registry_path(registry);
 
     handle_key_event(&mut app, key(KeyCode::Left));
-    assert!(
-        matches!(app.selected_item(), Some(ListItem::Preset { name, mcp_id: Some(mcp), .. }) if name == "Core" && mcp == "Core")
-    );
+    assert!(matches!(
+        app.selected_item(),
+        Some(ListItem::Preset {
+            name,
+            missing: false
+        }) if name == "Core"
+    ));
     assert!(
         !app.filtered_items
             .iter()
             .any(|item| matches!(item, ListItem::Skill { .. }))
     );
-    // Combined Core preset has 4 skills + 1 MCP server = 5 members
+    // Unified Core preset has 4 skills + 1 MCP server = 5 members
     assert_preset_status_count(&app, "Core", "0/5");
     let mcp_rows = |app: &AppState| {
         app.filtered_items
@@ -97,7 +104,13 @@ command = "fixture"
     assert_eq!(mcp_rows(&app), 1);
 
     handle_key_event(&mut app, key(KeyCode::Down));
-    assert!(matches!(app.selected_item(), Some(ListItem::McpPreset { id }) if id == "overlap"));
+    assert!(matches!(
+        app.selected_item(),
+        Some(ListItem::Preset {
+            name,
+            missing: false
+        }) if name == "overlap"
+    ));
     handle_key_event(&mut app, key(KeyCode::Left));
     assert_eq!(mcp_rows(&app), 0);
     handle_key_event(&mut app, key(KeyCode::Right));
@@ -233,6 +246,7 @@ fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
         24,
     );
     let mut app = AppState::new_with_protected(project.path(), catalog, None, vec![]).unwrap();
+    app.set_mcp_registry_path(write_core_registry(project.path(), 10));
     let mut terminal = Terminal::new(TestBackend::new(80, 22)).unwrap();
     let mut render = |app: &AppState| {
         let mut targets = MouseTargets::default();
@@ -335,18 +349,22 @@ fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
     assert_eq!(app.preview_scroll, targets.preview_max_scroll);
 }
 
+fn write_core_registry(dir: &Path, count: usize) -> std::path::PathBuf {
+    let skills: Vec<String> = (0..count).map(|i| format!("\"skill-{i:03}\"")).collect();
+    let path = dir.join("registry.toml");
+    fs::write(
+        &path,
+        format!(
+            "version = 1\n[presets.core]\nname = \"Core\"\ndescription = \"Core preset\"\nskills = [{}]\n",
+            skills.join(", ")
+        ),
+    )
+    .unwrap();
+    path
+}
+
 fn build_large_catalog(lib: &Path, agents: &[&str], num_skills: usize) -> Catalog {
     let installed_agents: BTreeSet<String> = agents.iter().map(|s| (*s).to_string()).collect();
-
-    let presets = vec![PresetInfo {
-        id: "p1".into(),
-        name: "Core".into(),
-        description: Some("Core preset".into()),
-        icon: None,
-        sort_order: 0,
-        skill_count: 10,
-        active: true,
-    }];
 
     let skills = (0..num_skills)
         .map(|i| {
@@ -371,8 +389,6 @@ fn build_large_catalog(lib: &Path, agents: &[&str], num_skills: usize) -> Catalo
                 }],
                 source_type: Some("local".into()),
                 source_ref: None,
-                preset_ids: vec![],
-                presets: if i < 10 { vec!["Core".into()] } else { vec![] },
                 deployed_to: if i % 5 == 0 {
                     vec!["codex".into()]
                 } else {
@@ -385,7 +401,6 @@ fn build_large_catalog(lib: &Path, agents: &[&str], num_skills: usize) -> Catalo
     Catalog {
         installed_agents,
         skills,
-        presets,
     }
 }
 
@@ -395,7 +410,7 @@ fn tui_mcp_reviews_staged_and_registry_only_actions_and_rechecks_changed_review(
     let tmp = TempDir::new().unwrap();
     let project = tmp.path().join("project");
     fs::create_dir(&project).unwrap();
-    let registry = tmp.path().join("mcp.toml");
+    let registry = tmp.path().join("registry.toml");
     let write_registry = |command: &str| {
         fs::write(
             &registry,
@@ -404,9 +419,11 @@ fn tui_mcp_reviews_staged_and_registry_only_actions_and_rechecks_changed_review(
 version = 1
 [presets.core]
 name = "Core"
-members = ["tool"]
+skills = ["skill-000"]
+mcps = ["tool"]
 [presets.overlap]
-members = ["tool"]
+name = "overlap"
+mcps = ["tool"]
 [servers.tool]
 name = "skill-000"
 [servers.tool.connection]
@@ -593,7 +610,7 @@ fn tui_with_bad_registry_still_saves_skills_in_legacy_projects() {
     let tmp = TempDir::new().unwrap();
     let project = tmp.path().join("project");
     fs::create_dir(&project).unwrap();
-    let registry = tmp.path().join("mcp.toml");
+    let registry = tmp.path().join("registry.toml");
     fs::write(&registry, "invalid private registry").unwrap();
     let catalog = build_large_catalog(&tmp.path().join("lib"), &["codex"], 1);
     let mut app = AppState::new_with_protected(&project, catalog, None, Vec::new()).unwrap();
@@ -615,7 +632,7 @@ fn tui_partial_result_loads_saved_selection_and_keeps_pending_deployment() {
     let tmp = TempDir::new().unwrap();
     let project = tmp.path().join("project");
     fs::create_dir(&project).unwrap();
-    let registry = tmp.path().join("mcp.toml");
+    let registry = tmp.path().join("registry.toml");
     fs::write(
         &registry,
         "version = 1\n[servers.tool.connection]\ntransport = 'stdio'\ncommand = 'fixture-tool'\n",
@@ -733,6 +750,7 @@ fn app_state_key_handling_search_filters_and_revised_confirmation() {
 
     let catalog = build_large_catalog(&lib, &["codex", "claude_code", "antigravity"], 12);
     let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
+    app.set_mcp_registry_path(write_core_registry(tmp.path(), 10));
 
     // Preset member skills appear nested under their preset and never standalone;
     // skills not covered by any preset appear under the virtual "Other" group.
@@ -741,7 +759,6 @@ fn app_state_key_handling_search_filters_and_revised_confirmation() {
         ListItem::Preset {
             name: "Core".into(),
             missing: false,
-            mcp_id: None,
         }
     );
     assert_eq!(
@@ -887,6 +904,7 @@ fn tui_applies_item_and_agent_toggles_before_quitting() {
     fs::create_dir(&proj).unwrap();
     let catalog = build_large_catalog(&tmp.path().join("lib"), &["codex", "claude_code"], 12);
     let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
+    app.set_mcp_registry_path(write_core_registry(tmp.path(), 10));
 
     handle_key_event(&mut app, key(KeyCode::Char(' '))); // enable Core
     assert_eq!(
@@ -939,6 +957,7 @@ fn repair_key_repairs_only_the_selected_skill() {
     fs::create_dir(&proj).unwrap();
     let catalog = build_large_catalog(&tmp.path().join("lib"), &["codex", "claude_code"], 12);
     let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
+    app.set_mcp_registry_path(write_core_registry(tmp.path(), 10));
 
     handle_key_event(&mut app, key(KeyCode::Char(' '))); // enable Core
     let first = proj.join(".claude/skills/skill-000");
@@ -994,6 +1013,7 @@ fn virtual_other_group_is_non_selectable_and_distinctly_colored() {
     // 12 skills: skill-000..skill-009 in "Core", skill-010..skill-011 uncovered ("Other").
     let catalog = build_large_catalog(&lib, &["codex"], 12);
     let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
+    app.set_mcp_registry_path(write_core_registry(tmp.path(), 10));
 
     let other_idx = app
         .filtered_items
@@ -1104,6 +1124,7 @@ fn status_line_explains_selected_preset_skill_agent_and_empty_state() {
     let catalog = build_large_catalog(&lib, &["codex", "claude_code"], 12);
 
     let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
+    app.set_mcp_registry_path(write_core_registry(tmp.path(), 10));
 
     let row_text = |buf: &ratatui::buffer::Buffer, y: u16| -> String {
         (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
@@ -1333,20 +1354,21 @@ fn mcp_items_render_like_skill_items_merge_presets_and_hide_uids() {
     let docs_uid = "99999999-8888-7777-6666-555555555555";
     let cli_uid = "12345678-1234-1234-1234-123456789abc";
 
-    let registry = tmp.path().join("mcp.toml");
+    let registry = tmp.path().join("registry.toml");
     fs::write(
         &registry,
         format!(
             r#"version = 1
 [presets.{core_uid}]
 name = "Core"
-description = "Core MCP servers"
-members = ["{docs_uid}"]
+description = "Core preset"
+skills = ["skill-000"]
+mcps = ["{docs_uid}"]
 
 [presets.{search_uid}]
 name = "Search Kit"
 description = "Curated search servers"
-members = ["{docs_uid}"]
+mcps = ["{docs_uid}"]
 
 [servers.{docs_uid}]
 name = "Docs API"
@@ -1368,8 +1390,7 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
     )
     .unwrap();
 
-    let mut catalog = build_large_catalog(&lib, &["codex"], 2);
-    catalog.skills[1].presets.clear(); // skill-001 is uncovered ("Other")
+    let catalog = build_large_catalog(&lib, &["codex"], 2);
 
     let mut manifest = Manifest::default();
     manifest.presets.enable("Search Kit");
@@ -1378,14 +1399,13 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
     let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(registry);
 
-    // Verify same-name Core preset merged both skill and MCP presets!
+    // Unified presets combine skills and MCP servers cleanly under a single Preset row.
     assert_eq!(
         app.filtered_items,
         vec![
             ListItem::Preset {
                 name: "Core".into(),
                 missing: false,
-                mcp_id: Some(core_uid.into()),
             },
             ListItem::Skill {
                 name: "skill-000".into(),
@@ -1395,12 +1415,13 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
                 id: docs_uid.into(),
                 preset: Some("Core".into()),
             },
-            ListItem::McpPreset {
-                id: search_uid.into(),
+            ListItem::Preset {
+                name: "Search Kit".into(),
+                missing: false,
             },
             ListItem::McpServer {
                 id: docs_uid.into(),
-                preset: Some(search_uid.into()),
+                preset: Some("Search Kit".into()),
             },
             ListItem::VirtualGroup {
                 name: "Other".into(),
@@ -1431,7 +1452,7 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
         assert!(!text.contains(uid), "UID {uid} leaked into TUI list view");
     }
 
-    // Verify MCP preset enabled dot is Green like skill presets.
+    // Verify preset enabled dot is Green.
     let mut found_green_dot = false;
     for y in 0..buf.area.height {
         let row_str: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
@@ -1444,14 +1465,14 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
             }
         }
     }
-    assert!(found_green_dot, "MCP preset ● should be styled Green");
+    assert!(found_green_dot, "Preset ● should be styled Green");
 
-    // Select merged Core preset and inspect Preview
+    // Select unified Core preset and inspect Preview
     app.selected_idx = 0;
     handle_key_event(&mut app, key(KeyCode::Enter));
     let core_preview = render_to_test_buffer(&app, 120, 26);
     let core_text: String = core_preview.content().iter().map(|c| c.symbol()).collect();
-    assert!(core_text.contains("Preset (S + M): Core"));
+    assert!(core_text.contains("Preset: Core"));
     assert!(core_text.contains("Member skills (S):"));
     assert!(core_text.contains("  - S skill-000:"));
     assert!(core_text.contains("Member servers (M):"));
@@ -1459,12 +1480,12 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
     for uid in [core_uid, search_uid, docs_uid, cli_uid] {
         assert!(
             !core_text.contains(uid),
-            "UID {uid} leaked into merged preset preview"
+            "UID {uid} leaked into unified preset preview"
         );
     }
     handle_key_event(&mut app, key(KeyCode::Esc));
 
-    // Toggling merged Core preset enables both skill preset and MCP preset with a single name!
+    // Toggling Core preset enables both its skills and MCP servers under one name!
     handle_key_event(&mut app, key(KeyCode::Char(' ')));
     let saved_manifest = Manifest::load(&proj).unwrap();
     assert_eq!(
@@ -1479,7 +1500,7 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
     handle_key_event(&mut app, key(KeyCode::Enter));
     let preview_buf = render_to_test_buffer(&app, 120, 26);
     let preview_text: String = preview_buf.content().iter().map(|c| c.symbol()).collect();
-    assert!(preview_text.contains("Preset (M): Search Kit"));
+    assert!(preview_text.contains("Preset: Search Kit"));
     assert!(preview_text.contains("Description: Curated search servers"));
     assert!(preview_text.contains("Enabled in project: true"));
     assert!(preview_text.contains("Member servers (M):"));

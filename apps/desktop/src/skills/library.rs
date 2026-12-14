@@ -1,12 +1,13 @@
 //! Skill Library grid view and filtering controls.
 
+use agent_env::mcp::registry::Registry;
 use agent_env::skills_manager::SkillInfo;
 use nsh_base::{SelectItem, button, theme};
 use nsh_core::prelude::*;
 
 use super::{
     Filter, Origin, Page, ScopeFilter, Viewer, navigate, non_empty_description, refresh_button,
-    unavailable_card,
+    skill_presets, unavailable_card,
 };
 use crate::{Ui, ui};
 
@@ -37,13 +38,13 @@ fn preset_filter_select(presets: Vec<String>, filter: Signal<Filter>) -> impl In
     )
 }
 
-fn skill_card(ui: &Ui, skill: &SkillInfo) -> impl IntoElement + use<> {
+fn skill_card(ui: &Ui, skill: &SkillInfo, presets: &[String]) -> impl IntoElement + use<> {
     let name = skill.name.clone();
     let description = non_empty_description(skill.description.as_deref());
     let is_global = !skill.deployed_to.is_empty();
     let global_count = skill.deployed_to.len();
     let source = skill.source_type.clone();
-    let presets = skill.presets.clone();
+    let presets = presets.to_vec();
     let tags = skill.tags.clone();
     let card_nav = navigate(
         ui,
@@ -174,7 +175,11 @@ fn skill_card(ui: &Ui, skill: &SkillInfo) -> impl IntoElement + use<> {
         .child(footer)
 }
 
-pub(super) fn library_page(ui: &Ui, viewer: &Viewer) -> impl IntoElement + use<> {
+pub(super) fn library_page(
+    ui: &Ui,
+    viewer: &Viewer,
+    registry: Option<&Registry>,
+) -> impl IntoElement + use<> {
     let mut body = view()
         .px(px(28.0))
         .py_5()
@@ -198,18 +203,26 @@ pub(super) fn library_page(ui: &Ui, viewer: &Viewer) -> impl IntoElement + use<>
         return scroll().flex_1().child(body);
     };
 
-    let total = catalog.skills.len();
-    let preset_count = catalog.presets.len();
-    let global_count = catalog
+    let mut skills: Vec<(SkillInfo, Vec<String>)> = catalog
         .skills
         .iter()
-        .filter(|s| !s.deployed_to.is_empty())
-        .count();
-    let in_presets_count = catalog
-        .skills
+        .map(|skill| {
+            let presets = skill_presets(registry, &skill.name)
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect();
+            (skill.clone(), presets)
+        })
+        .collect();
+    skills.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
+
+    let total = skills.len();
+    let preset_count = registry.map_or(0, |r| r.presets.len());
+    let global_count = skills
         .iter()
-        .filter(|s| !s.presets.is_empty())
+        .filter(|(s, _)| !s.deployed_to.is_empty())
         .count();
+    let in_presets_count = skills.iter().filter(|(_, p)| !p.is_empty()).count();
     let standalone_count = total - in_presets_count;
 
     let header = view()
@@ -287,7 +300,11 @@ pub(super) fn library_page(ui: &Ui, viewer: &Viewer) -> impl IntoElement + use<>
         row
     });
 
-    let mut preset_names: Vec<String> = catalog.presets.iter().map(|p| p.name.clone()).collect();
+    let mut preset_names: Vec<String> = registry
+        .into_iter()
+        .flat_map(|r| r.presets.values())
+        .map(|p| p.name.trim().to_owned())
+        .collect();
     preset_names.sort();
 
     let mut toolbar = view()
@@ -302,13 +319,14 @@ pub(super) fn library_page(ui: &Ui, viewer: &Viewer) -> impl IntoElement + use<>
     toolbar = toolbar.child(chips);
     body = body.child(toolbar);
 
-    let mut skills = catalog.skills.clone();
-    skills.sort_by(|a, b| a.name.cmp(&b.name));
     let card_ui = ui.clone();
 
     body = body.child(dynamic(move || {
         let current = filter.get();
-        let matching: Vec<_> = skills.iter().filter(|s| current.matches(s)).collect();
+        let matching: Vec<_> = skills
+            .iter()
+            .filter(|(s, presets)| current.matches(s, presets))
+            .collect();
         if skills.is_empty() {
             return text("No skills installed in Skills Manager yet.")
                 .text_sm()
@@ -321,7 +339,10 @@ pub(super) fn library_page(ui: &Ui, viewer: &Viewer) -> impl IntoElement + use<>
                 .text_color(|| theme().muted_foreground)
                 .into_element();
         }
-        ui::two_col_grid(&matching, |skill| skill_card(&card_ui, skill)).into_element()
+        ui::two_col_grid(&matching, |(skill, presets)| {
+            skill_card(&card_ui, skill, presets)
+        })
+        .into_element()
     }));
 
     scroll().flex_1().child(body)

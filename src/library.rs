@@ -5,33 +5,74 @@ use crate::config::Manifest;
 use crate::engine::{MutationIntent, ProjectState, SkillStatus};
 use crate::mcp::{
     plan::{DeploymentStatus, Plan},
-    registry::Registry,
+    registry::{Registry, RegistryLoad},
 };
-use crate::skills_manager::Catalog;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
-    SkillPreset,
+    Preset,
     Skill,
-    McpPreset,
     McpServer,
 }
 
 impl Kind {
-    pub fn member_kind(self) -> Option<Self> {
-        match self {
-            Self::SkillPreset => Some(Self::Skill),
-            Self::McpPreset => Some(Self::McpServer),
-            _ => None,
-        }
+    #[must_use]
+    pub const fn is_preset(self) -> bool {
+        matches!(self, Self::Preset)
     }
-    pub fn label(self) -> &'static str {
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
-            Self::SkillPreset => "Skill preset",
+            Self::Preset => "Preset",
             Self::Skill => "Skill",
-            Self::McpPreset => "MCP preset",
             Self::McpServer => "MCP server",
         }
+    }
+}
+
+/// Members and registry identity for a unified [`Kind::Preset`] row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PresetData {
+    /// Registry table key (`[presets.<id>]`) when defined in `registry.toml`.
+    pub registry_id: Option<String>,
+    /// Skill names included in this preset.
+    pub skills: BTreeSet<String>,
+    /// MCP server IDs included in this preset.
+    pub mcps: BTreeSet<String>,
+}
+
+impl PresetData {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.skills.is_empty() && self.mcps.is_empty()
+    }
+
+    #[must_use]
+    pub fn contains_member(&self, kind: Kind, id: &str) -> bool {
+        match kind {
+            Kind::Skill => self.skills.contains(id),
+            Kind::McpServer => self.mcps.contains(id),
+            Kind::Preset => false,
+        }
+    }
+
+    /// Returns `(selected, total)` across both skill and MCP server members.
+    #[must_use]
+    pub fn member_counts(&self, rows: &Rows) -> (usize, usize) {
+        let count_selected = |kind: Kind, ids: &BTreeSet<String>| {
+            ids.iter()
+                .filter(|id| {
+                    rows.get(&kind)
+                        .and_then(|items| items.get(*id))
+                        .is_some_and(|item| item.draft.enabled)
+                })
+                .count()
+        };
+        let selected =
+            count_selected(Kind::Skill, &self.skills) + count_selected(Kind::McpServer, &self.mcps);
+        let total = self.skills.len() + self.mcps.len();
+        (selected, total)
     }
 }
 
@@ -160,7 +201,7 @@ pub struct Row {
     pub links_changed: bool,
     pub targets: BTreeMap<&'static str, TargetStatus>,
     pub saved_skill_status: Option<SkillStatus>,
-    pub members: BTreeSet<String>,
+    pub preset: Option<PresetData>,
 }
 
 impl Row {
@@ -182,20 +223,15 @@ impl Row {
         if !self.defined {
             return "Missing".into();
         }
-        if let Some(child) = kind.member_kind() {
+        if kind.is_preset() {
             if self.repair {
                 return "Needs repair".into();
             }
-            let selected = self
-                .members
-                .iter()
-                .filter(|id| {
-                    rows.get(&child)
-                        .and_then(|items| items.get(*id))
-                        .is_some_and(|item| item.draft.enabled)
-                })
-                .count();
-            return format!("{selected}/{}", self.members.len());
+            let (selected, total) = self
+                .preset
+                .as_ref()
+                .map_or((0, 0), |preset| preset.member_counts(rows));
+            return format!("{selected}/{total}");
         }
         if let Some(first) = self.targets.values().next() {
             if self.targets.values().any(|value| value != first) {
@@ -261,13 +297,12 @@ impl Snapshot<'_> {
                     selection.enabled_servers.contains(id),
                 )
             }
-            Kind::SkillPreset => {
-                let enabled = m.presets.is_enabled(id);
-                (enabled, false, enabled)
-            }
-            Kind::McpPreset => {
-                let key = registry.preset_key(id);
-                let enabled = m.presets.is_enabled(key) || m.presets.is_enabled(id);
+            Kind::Preset => {
+                let enabled = if let Some((reg_id, preset)) = registry.find_preset(id) {
+                    m.presets.is_enabled(preset.name.trim()) || m.presets.is_enabled(reg_id)
+                } else {
+                    m.presets.is_enabled(id)
+                };
                 (enabled, false, enabled)
             }
         };
@@ -296,12 +331,12 @@ struct RowSpec<'a> {
     description: Option<&'a str>,
     defined: bool,
     repair: bool,
-    members: BTreeSet<String>,
+    preset: Option<PresetData>,
 }
 
 struct RowBuilder<'a> {
     registry: &'a Registry,
-    readable: bool,
+    registry_unavailable: bool,
     saved: Snapshot<'a>,
     draft: Snapshot<'a>,
     saved_mcp: Option<&'a Plan>,
@@ -314,9 +349,8 @@ struct RowBuilder<'a> {
 
 impl<'a> RowBuilder<'a> {
     fn new(
-        catalog: &'a Catalog,
         registry: &'a Registry,
-        readable: bool,
+        registry_unavailable: bool,
         saved: Snapshot<'a>,
         draft: Snapshot<'a>,
         saved_mcp: Option<&'a Plan>,
@@ -324,11 +358,11 @@ impl<'a> RowBuilder<'a> {
     ) -> Self {
         let mut updates = BTreeSet::new();
         collect_updates(edits, &mut updates);
-        let before = registry.selection(saved.manifest, catalog);
-        let after = registry.selection(draft.manifest, catalog);
+        let before = registry.selection(saved.manifest);
+        let after = registry.selection(draft.manifest);
         Self {
             registry,
-            readable,
+            registry_unavailable,
             saved,
             draft,
             saved_mcp,
@@ -382,8 +416,8 @@ impl<'a> RowBuilder<'a> {
                 saved: old,
                 draft: new,
                 defined: spec.defined,
-                registry_unavailable: !self.readable
-                    && matches!(spec.kind, Kind::McpPreset | Kind::McpServer),
+                registry_unavailable: self.registry_unavailable
+                    && matches!(spec.kind, Kind::Preset | Kind::McpServer),
                 editable: skill.is_none_or(|s| s.status != SkillStatus::Unmanaged),
                 global: skill.is_some_and(|s| s.is_global),
                 repair,
@@ -393,7 +427,7 @@ impl<'a> RowBuilder<'a> {
                 pending: old != new
                     || links_changed
                     || (spec.kind == Kind::Skill && self.updates.contains(spec.id)),
-                members: spec.members,
+                preset: spec.preset,
             },
         );
     }
@@ -420,34 +454,7 @@ impl<'a> RowBuilder<'a> {
                     .and_then(|entry| entry.description.as_deref()),
                 defined: skill.catalog_entry.is_some(),
                 repair,
-                members: BTreeSet::new(),
-            });
-        }
-    }
-
-    fn add_skill_presets(&mut self, catalog: &Catalog) {
-        for id in catalog
-            .presets
-            .iter()
-            .map(|p| &p.name)
-            .chain(&self.draft.state.missing_presets)
-            .chain(&self.saved.state.missing_presets)
-        {
-            let preset = catalog.find_preset(id);
-            self.insert(RowSpec {
-                kind: Kind::SkillPreset,
-                id,
-                display: None,
-                description: preset.and_then(|p| p.description.as_deref()),
-                defined: preset.is_some(),
-                repair: self.saved.state.missing_presets.contains(id),
-                members: self
-                    .draft
-                    .state
-                    .preset_members
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_default(),
+                preset: None,
             });
         }
     }
@@ -459,7 +466,7 @@ impl<'a> RowBuilder<'a> {
             .keys()
             .chain(&self.after.missing_servers)
             .chain(&self.before.missing_servers)
-            .chain(self.registry.presets.values().flat_map(|p| &p.members))
+            .chain(self.registry.presets.values().flat_map(|p| &p.mcps))
             .cloned()
             .collect();
         for id in &ids {
@@ -470,61 +477,84 @@ impl<'a> RowBuilder<'a> {
                 display: server.and_then(|s| s.name.as_deref()),
                 description: server.and_then(|s| s.description.as_deref()),
                 defined: server.is_some(),
-                repair: self.readable && server.is_none(),
-                members: BTreeSet::new(),
+                repair: !self.registry_unavailable && server.is_none(),
+                preset: None,
             });
         }
     }
 
-    fn add_mcp_presets(&mut self) {
-        let ids: Vec<String> = self
-            .registry
-            .presets
-            .keys()
+    fn add_presets(&mut self) {
+        for (reg_id, preset) in &self.registry.presets {
+            let key = preset.name.trim();
+            self.insert(RowSpec {
+                kind: Kind::Preset,
+                id: key,
+                display: Some(key),
+                description: preset.description.as_deref(),
+                defined: true,
+                repair: false,
+                preset: Some(PresetData {
+                    registry_id: Some(reg_id.clone()),
+                    skills: preset.skills.clone(),
+                    mcps: preset.mcps.clone(),
+                }),
+            });
+        }
+
+        let missing_keys: BTreeSet<String> = self
+            .draft
+            .state
+            .missing_presets
+            .iter()
+            .chain(&self.saved.state.missing_presets)
             .chain(&self.after.missing_presets)
             .chain(&self.before.missing_presets)
             .cloned()
             .collect();
-        for id in &ids {
-            let preset = self.registry.presets.get(id);
-            if preset.is_none()
-                && (self.draft.state.missing_presets.contains(id)
-                    || self.saved.state.missing_presets.contains(id))
-            {
+        for key in &missing_keys {
+            if self.registry.find_preset(key).is_some() {
                 continue;
             }
+            let saved_missing = self.saved.state.missing_presets.contains(key)
+                || self.before.missing_presets.contains(key);
             self.insert(RowSpec {
-                kind: Kind::McpPreset,
-                id,
-                display: preset.and_then(|p| p.name.as_deref()),
-                description: preset.and_then(|p| p.description.as_deref()),
-                defined: preset.is_some(),
-                repair: self.readable && self.before.missing_presets.contains(id),
-                members: preset.map(|p| p.members.clone()).unwrap_or_default(),
+                kind: Kind::Preset,
+                id: key,
+                display: None,
+                description: None,
+                defined: false,
+                repair: !self.registry_unavailable && saved_missing,
+                preset: Some(PresetData::default()),
             });
         }
     }
 
     fn propagate_preset_repair(&mut self) {
-        for (parent, child) in [
-            (Kind::SkillPreset, Kind::Skill),
-            (Kind::McpPreset, Kind::McpServer),
-        ] {
-            let drifted: BTreeSet<_> = self
-                .rows
-                .get(&child)
-                .into_iter()
-                .flatten()
-                .filter(|(_, row)| row.repair)
-                .map(|(id, _)| id.clone())
-                .collect();
-            for row in self
-                .rows
-                .get_mut(&parent)
-                .into_iter()
-                .flat_map(|r| r.values_mut())
-            {
-                row.repair |= !row.members.is_disjoint(&drifted);
+        let drifted_skills: BTreeSet<_> = self
+            .rows
+            .get(&Kind::Skill)
+            .into_iter()
+            .flatten()
+            .filter(|(_, row)| row.repair)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let drifted_mcps: BTreeSet<_> = self
+            .rows
+            .get(&Kind::McpServer)
+            .into_iter()
+            .flatten()
+            .filter(|(_, row)| row.repair)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for row in self
+            .rows
+            .get_mut(&Kind::Preset)
+            .into_iter()
+            .flat_map(BTreeMap::values_mut)
+        {
+            if let Some(preset) = &row.preset {
+                row.repair |= !preset.skills.is_disjoint(&drifted_skills)
+                    || !preset.mcps.is_disjoint(&drifted_mcps);
             }
         }
     }
@@ -532,21 +562,151 @@ impl<'a> RowBuilder<'a> {
 
 /// Build from existing snapshots. Only the saved MCP plan contributes deployment drift.
 pub fn rows(
-    catalog: &Catalog,
-    registry: Option<&Registry>,
+    registry: Option<&RegistryLoad>,
     saved: Snapshot<'_>,
     draft: Snapshot<'_>,
     saved_mcp: Option<&Plan>,
     edits: &[MutationIntent],
 ) -> Rows {
     let empty = Registry::default();
-    let readable = registry.is_some();
-    let registry = registry.unwrap_or(&empty);
-    let mut builder = RowBuilder::new(catalog, registry, readable, saved, draft, saved_mcp, edits);
+    let (registry, registry_unavailable) = match registry {
+        Some(RegistryLoad::Loaded(registry)) => (registry, false),
+        Some(RegistryLoad::Absent) => (&empty, false),
+        Some(RegistryLoad::Failed(_)) | None => (&empty, true),
+    };
+    let mut builder = RowBuilder::new(
+        registry,
+        registry_unavailable,
+        saved,
+        draft,
+        saved_mcp,
+        edits,
+    );
     builder.add_skills();
-    builder.add_skill_presets(catalog);
     builder.add_mcp_servers();
-    builder.add_mcp_presets();
+    builder.add_presets();
     builder.propagate_preset_repair();
     builder.rows
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use crate::config::Manifest;
+    use crate::engine::evaluate_project;
+    use crate::ledger::StateLedger;
+    use crate::mcp::registry::{Connection, Preset, Registry, RegistryLoad, Server};
+    use crate::skills_manager::{Catalog, SkillInfo};
+
+    use super::{Kind, Snapshot, rows};
+
+    fn fixture_registry() -> Registry {
+        let mut servers = BTreeMap::new();
+        servers.insert(
+            "docs".into(),
+            Server {
+                name: Some("Docs".into()),
+                description: None,
+                connection: Connection::Http {
+                    url: "https://example.org/mcp".into(),
+                    header_env: BTreeMap::new(),
+                    bearer_token_env_var: None,
+                },
+            },
+        );
+        let mut presets = BTreeMap::new();
+        presets.insert(
+            "rust_kit".into(),
+            Preset {
+                name: "Rust".into(),
+                description: Some("Rust bundle".into()),
+                skills: BTreeSet::from(["rust-best".into(), "rust-review".into()]),
+                mcps: BTreeSet::from(["docs".into()]),
+            },
+        );
+        let mut registry = Registry::default();
+        registry.servers = servers;
+        registry.presets = presets;
+        registry
+    }
+
+    #[test]
+    fn unified_preset_row_tracks_combined_members_and_registry_states() {
+        let tmp = TempDir::new().unwrap();
+        let proj = tmp.path().join("proj");
+        let lib = tmp.path().join("lib");
+        fs::create_dir_all(&proj).unwrap();
+        for name in ["rust-best", "rust-review"] {
+            let dir = lib.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("SKILL.md"), format!("# {name}\n")).unwrap();
+        }
+        let catalog = Catalog {
+            installed_agents: BTreeSet::from(["codex".into()]),
+            skills: ["rust-best", "rust-review"]
+                .into_iter()
+                .map(|name| SkillInfo {
+                    id: format!("id-{name}"),
+                    name: name.into(),
+                    description: None,
+                    path: lib.join(name),
+                    enabled: true,
+                    tags: vec![],
+                    source_type: None,
+                    source_ref: None,
+                    deployed_to: vec![],
+                })
+                .collect(),
+        };
+        let registry = fixture_registry();
+        let mut manifest = Manifest::default();
+        manifest.presets.enable("Rust");
+        manifest.skills.disable("rust-review");
+        let ledger = StateLedger::default();
+        let state = evaluate_project(&proj, &catalog, Some(&registry), &manifest, &ledger).unwrap();
+        let snap = Snapshot {
+            manifest: &manifest,
+            state: &state,
+        };
+
+        let load = RegistryLoad::Loaded(registry);
+        let built = rows(Some(&load), snap, snap, None, &[]);
+        let preset_row = &built[&Kind::Preset]["Rust"];
+        assert!(preset_row.defined);
+        assert!(preset_row.draft.enabled);
+        let data = preset_row.preset.as_ref().unwrap();
+        assert_eq!(data.registry_id.as_deref(), Some("rust_kit"));
+        assert_eq!(data.member_counts(&built), (2, 3));
+        // rust-best is MissingCanonicalDir so repair propagates up to the preset.
+        assert!(preset_row.repair);
+        assert_eq!(preset_row.status(Kind::Preset, &built), "Needs repair");
+
+        // Absent registry reports Missing, whereas Failed reports Registry unavailable.
+        let state_no_reg = evaluate_project(&proj, &catalog, None, &manifest, &ledger).unwrap();
+        let snap_no_reg = Snapshot {
+            manifest: &manifest,
+            state: &state_no_reg,
+        };
+        let absent_rows = rows(
+            Some(&RegistryLoad::Absent),
+            snap_no_reg,
+            snap_no_reg,
+            None,
+            &[],
+        );
+        assert_eq!(
+            absent_rows[&Kind::Preset]["Rust"].status(Kind::Preset, &absent_rows),
+            "Missing"
+        );
+        let failed = RegistryLoad::Failed("broken".into());
+        let failed_rows = rows(Some(&failed), snap_no_reg, snap_no_reg, None, &[]);
+        assert_eq!(
+            failed_rows[&Kind::Preset]["Rust"].status(Kind::Preset, &failed_rows),
+            "Registry unavailable"
+        );
+    }
 }

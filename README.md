@@ -36,19 +36,19 @@ agent-env sync --dry-run       # Preview pending changes
 agent-env sync                 # Reconcile skills and MCP
 ```
 
-Use `--skill` or `--mcp` to limit a selection to one catalog. Skill selections
-deploy immediately. MCP selections take effect on sync.
+Skill selections deploy immediately. MCP selections take effect on `agent-env sync`.
 
-## Configure the per-user MCP registry (optional)
+## Configure the per-user registry (optional)
 
 Open **MCP Library** in the desktop sidebar and choose **Add stdio server**
 or **Add HTTP server**. The app creates a named entry and opens its editor.
-Replace the placeholder command or endpoint. The plus button beside **Presets** creates an empty preset. Open it and use
-the **Enabled** switches to add servers. The editor stores these definitions
-in `$XDG_CONFIG_HOME/agent-env/mcp.toml` when `XDG_CONFIG_HOME` is absolute,
-or `~/.config/agent-env/mcp.toml` otherwise.
+Replace the placeholder command or endpoint. The plus button beside **Presets** creates an empty unified preset. Open it and use
+the **Enabled** switches to add skills and MCP servers. The editor stores these definitions
+in `$XDG_CONFIG_HOME/agent-env/registry.toml` when `XDG_CONFIG_HOME` is absolute,
+or `~/.config/agent-env/registry.toml` otherwise.
 
-The version 1 file format uses entry IDs as table keys.
+The version 1 file format uses entry IDs as table keys. Every preset requires a
+non-empty, unique `name`, and can combine `skills` and `mcps`:
 
 ```toml
 version = 1
@@ -60,14 +60,21 @@ description = "Search local content"
 [servers.local-search.connection]
 transport = "stdio"
 command = "/path/to/mcp-server"
+
+[presets.research]
+name = "Research"
+description = "Skills and MCP tools for research"
+skills = ["idea-wizard"]
+mcps = ["local-search"]
 ```
 
-Use `agent-env list --mcp` to find the ID for a saved server. Select that
-ID and sync from a project. This example uses the ID from the sample above.
+Use `agent-env list` (or `agent-env preset list`) to inspect saved servers and
+presets, then enable and sync from a project:
 
 ```sh
 agent-env enable local-search
-agent-env sync --mcp
+agent-env preset enable Research
+agent-env sync
 ```
 
 MCP deployment supports Codex and Claude Code on Linux and macOS, and

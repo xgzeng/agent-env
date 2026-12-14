@@ -27,12 +27,11 @@ pub struct McpSelection {
     pub missing_servers: BTreeSet<String>,
 }
 
-/// Resolves known preset members and direct selections, then applies server exclusions.
+/// Resolves known preset MCP members and direct selections, then applies server exclusions.
 ///
 /// Keys in `presets_cfg` are matched against human-readable preset keys in `preset_members`.
-/// Keys that belong to `known_skill_presets` are treated as skill-only presets rather than
-/// missing MCP presets. Keys in `mcps_cfg` are mapped through `server_key_to_id` (human-readable
-/// name or registry ID -> internal server ID).
+/// Keys in `mcps_cfg` are mapped through `server_key_to_id` (human-readable name or registry ID
+/// -> internal server ID).
 #[must_use]
 pub fn resolve_selection(
     presets_cfg: &ToggleMap,
@@ -40,7 +39,6 @@ pub fn resolve_selection(
     preset_members: &BTreeMap<String, BTreeSet<String>>,
     server_ids: &BTreeSet<String>,
     server_key_to_id: &BTreeMap<String, String>,
-    known_skill_presets: &BTreeSet<String>,
 ) -> McpSelection {
     let resolve_server = |key: &str| {
         server_key_to_id
@@ -53,10 +51,9 @@ pub fn resolve_selection(
     for key in presets_cfg.enabled_keys() {
         match preset_members.get(key) {
             Some(members) => enabled_servers.extend(members.iter().cloned()),
-            None if !known_skill_presets.contains(key) => {
+            None => {
                 missing_presets.insert(key.to_owned());
             }
-            None => {}
         }
     }
 
@@ -117,6 +114,7 @@ mod tests {
         let presets = [
             ("alpha".into(), ["shared".into(), "blocked".into()].into()),
             ("beta".into(), ["shared".into(), "other".into()].into()),
+            ("skill-only".into(), BTreeSet::new()),
         ]
         .into();
         let servers: BTreeSet<String> = [
@@ -127,7 +125,6 @@ mod tests {
         ]
         .into();
         let server_key_to_id = servers.iter().map(|id| (id.clone(), id.clone())).collect();
-        let skill_presets = BTreeSet::from(["skill-only".into()]);
 
         let selection = resolve_selection(
             &presets_cfg,
@@ -135,7 +132,6 @@ mod tests {
             &presets,
             &servers,
             &server_key_to_id,
-            &skill_presets,
         );
         assert_eq!(
             selection.enabled_servers,
@@ -165,7 +161,6 @@ mod tests {
                 &presets,
                 &servers,
                 &server_key_to_id,
-                &skill_presets,
             ),
             selection
         );

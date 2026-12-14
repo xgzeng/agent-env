@@ -13,11 +13,31 @@ use rustix::fs::{
 use uuid::Uuid;
 
 use super::{Connection, Preset, Registry, Server, Transport, parse_bytes};
+use crate::skills_manager::ImportedPreset;
 
 const PRIVATE: Mode = Mode::RUSR.union(Mode::WUSR);
 const FILE_FLAGS: OFlags = OFlags::NOFOLLOW
     .union(OFlags::NONBLOCK)
     .union(OFlags::CLOEXEC);
+
+/// One member reference toggled inside a preset.
+#[derive(Clone, Copy)]
+pub enum PresetMember<'a> {
+    /// Central skill name (from Skills Manager).
+    Skill(&'a str),
+    /// MCP server ID (from `[servers]`).
+    Mcp(&'a str),
+}
+
+/// How [`Edit::ImportPresets`] handles a preset whose trimmed name already exists in `registry.toml`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImportConflict {
+    /// Leave existing presets with matching names unchanged.
+    #[default]
+    Skip,
+    /// Add missing skills to matching presets while preserving existing skills, MCPs, and descriptions.
+    MergeSkills,
+}
 
 /// One registry operation. Member edits and preset details are independent.
 #[derive(Clone)]
@@ -34,11 +54,16 @@ pub enum Edit<'a> {
         name: String,
         description: Option<String>,
     },
-    /// Add or remove one server from a preset.
-    Member {
+    /// Add or remove one skill or MCP server from a preset.
+    PresetMember {
         preset: &'a str,
-        server: &'a str,
+        member: PresetMember<'a>,
         enabled: bool,
+    },
+    /// Import one or more presets (e.g. from Skills Manager) in a single guarded write.
+    ImportPresets {
+        presets: &'a [ImportedPreset],
+        conflict: ImportConflict,
     },
     /// Delete one server, once removed from every preset.
     DeleteServer(&'a str),
@@ -171,7 +196,7 @@ impl Snapshot {
                 created,
             });
         }
-        let temp_name = format!(".mcp-{}.tmp", Uuid::new_v4());
+        let temp_name = format!(".registry-{}.tmp", Uuid::new_v4());
         let mut temp = open_temp_file(&dir, &temp_name)?;
         let result = self.commit_temp_file(
             parent, &dir, dir_id, file, &temp_name, &mut temp, registry, created, bytes,
@@ -240,7 +265,7 @@ fn dir_identity(dir: &File) -> Result<(u64, u64)> {
 fn acquire_registry_lock(dir: &File) -> Result<RegistryLock> {
     let lock = openat(
         dir,
-        "mcp.toml.lock",
+        "registry.toml.lock",
         FILE_FLAGS | OFlags::RDWR | OFlags::CREATE,
         PRIVATE,
     )
@@ -393,14 +418,15 @@ fn candidate(original: &Registry, edit: Edit<'_>) -> CandidateOutcome {
             };
             let name = next_name(
                 "New preset",
-                registry.presets.values().filter_map(|p| p.name.as_deref()),
+                registry.presets.values().map(|p| p.name.as_str()),
             );
             registry.presets.insert(
                 id,
                 Preset {
-                    name: Some(name),
+                    name,
                     description: None,
-                    members: Default::default(),
+                    skills: Default::default(),
+                    mcps: Default::default(),
                 },
             );
         }
@@ -415,7 +441,7 @@ fn candidate(original: &Registry, edit: Edit<'_>) -> CandidateOutcome {
                     .presets
                     .iter()
                     .filter(|(key, _)| *key != id)
-                    .filter_map(|(_, p)| p.name.as_deref()),
+                    .map(|(_, p)| p.name.trim()),
             ) {
                 Ok(name) => name,
                 Err(msg) => return CandidateOutcome::Rejected(msg.into()),
@@ -423,33 +449,95 @@ fn candidate(original: &Registry, edit: Edit<'_>) -> CandidateOutcome {
             let Some(preset) = registry.presets.get_mut(id) else {
                 return CandidateOutcome::Stale;
             };
-            preset.name = Some(name);
+            preset.name = name;
             preset.description = description;
         }
-        Edit::Member {
+        Edit::PresetMember {
             preset,
-            server,
+            member,
             enabled,
         } => {
-            if !registry.servers.contains_key(server) {
+            if let PresetMember::Mcp(server) = member
+                && !registry.servers.contains_key(server)
+            {
                 return CandidateOutcome::Stale;
+            }
+            if let PresetMember::Skill(skill) = member
+                && enabled
+                && crate::fs_ops::validate_skill_name(skill).is_err()
+            {
+                return CandidateOutcome::Rejected("Invalid skill name.".into());
             }
             let Some(preset_entry) = registry.presets.get_mut(preset) else {
                 return CandidateOutcome::Stale;
             };
-            let members = &mut preset_entry.members;
+            let (set, value) = match member {
+                PresetMember::Skill(name) => (&mut preset_entry.skills, name),
+                PresetMember::Mcp(server) => (&mut preset_entry.mcps, server),
+            };
             if enabled {
-                members.insert(server.to_owned());
+                set.insert(value.to_owned());
             } else {
-                members.remove(server);
+                set.remove(value);
+            }
+        }
+        Edit::ImportPresets { presets, conflict } => {
+            let mut by_name: std::collections::BTreeMap<String, String> = registry
+                .presets
+                .iter()
+                .map(|(id, preset)| (preset.name.trim().to_owned(), id.clone()))
+                .collect();
+            for item in presets {
+                let name = item.name.trim();
+                if name.is_empty() {
+                    return CandidateOutcome::Rejected("Preset name cannot be empty.".into());
+                }
+                if item
+                    .skills
+                    .iter()
+                    .any(|skill| crate::fs_ops::validate_skill_name(skill).is_err())
+                {
+                    return CandidateOutcome::Rejected("Invalid skill name.".into());
+                }
+                let description = item
+                    .description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_owned);
+                if let Some(existing_id) = by_name.get(name).cloned() {
+                    if conflict == ImportConflict::MergeSkills
+                        && let Some(existing) = registry.presets.get_mut(&existing_id)
+                    {
+                        existing.skills.extend(item.skills.iter().cloned());
+                        if existing.description.is_none() {
+                            existing.description = description;
+                        }
+                    }
+                    continue;
+                }
+                let mut created_id = None;
+                let Some(id) = existing_or_new(&registry.presets, None, &mut created_id) else {
+                    return CandidateOutcome::Stale;
+                };
+                by_name.insert(name.to_owned(), id.clone());
+                registry.presets.insert(
+                    id,
+                    Preset {
+                        name: name.to_owned(),
+                        description,
+                        skills: item.skills.clone(),
+                        mcps: Default::default(),
+                    },
+                );
             }
         }
         Edit::DeleteServer(id) => {
             let references: Vec<_> = registry
                 .presets
                 .values()
-                .filter(|p| p.members.contains(id))
-                .map(|p| p.name.clone().unwrap_or_else(|| "Unnamed preset".into()))
+                .filter(|p| p.mcps.contains(id))
+                .map(|p| p.name.clone())
                 .collect();
             if !references.is_empty() {
                 return CandidateOutcome::Rejected(format!(
@@ -549,7 +637,7 @@ mod tests {
     #[test]
     fn guarded_round_trip_preserves_membership_and_identity() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("agent-env/mcp.toml");
+        let path = temp.path().join("agent-env/registry.toml");
         let empty = Snapshot::read(&path).unwrap();
         let (one, server) = save_ok(&empty, Edit::Server(None, stdio("Server")));
         let server = server.unwrap();
@@ -563,14 +651,22 @@ mod tests {
         let preset = preset.unwrap();
         let (three, second) = save_ok(&two, Edit::AddPreset);
         assert_eq!(
-            three.registry.presets[&second.unwrap()].name.as_deref(),
-            Some("New preset 2")
+            three.registry.presets[&second.unwrap()].name,
+            "New preset 2"
         );
         let (four, _) = save_ok(
             &three,
-            Edit::Member {
+            Edit::PresetMember {
                 preset: &preset,
-                server: &server,
+                member: PresetMember::Mcp(&server),
+                enabled: true,
+            },
+        );
+        let (four, _) = save_ok(
+            &four,
+            Edit::PresetMember {
+                preset: &preset,
+                member: PresetMember::Skill("rust-review"),
                 enabled: true,
             },
         );
@@ -586,7 +682,12 @@ mod tests {
                 description: None,
             },
         );
-        assert!(five.registry.presets[&preset].members.contains(&server));
+        assert!(five.registry.presets[&preset].mcps.contains(&server));
+        assert!(
+            five.registry.presets[&preset]
+                .skills
+                .contains("rust-review")
+        );
         assert!(matches!(
             five.save(Edit::Server(None, stdio("Server"))).unwrap(),
             SaveOutcome::Rejected(_)
@@ -601,7 +702,7 @@ mod tests {
     #[test]
     fn an_existing_server_keeps_its_transport() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("mcp.toml");
+        let path = temp.path().join("registry.toml");
         let (registry, id) = save_ok(
             &Snapshot::read(&path).unwrap(),
             Edit::AddServer(Transport::Http),
@@ -628,7 +729,7 @@ mod tests {
         let alias = temp.path().join("config-link");
         fs::create_dir(&config).unwrap();
         std::os::unix::fs::symlink(&config, &alias).unwrap();
-        let path = alias.join("agent-env/mcp.toml");
+        let path = alias.join("agent-env/registry.toml");
         let snapshot = Snapshot::read(&path).unwrap();
         let server = Server {
             name: Some("Docs".into()),
@@ -641,7 +742,7 @@ mod tests {
         };
         let (committed, id) = save_ok(&snapshot, Edit::Server(None, server.clone()));
         let id = id.unwrap();
-        let installed = config.join("agent-env/mcp.toml");
+        let installed = config.join("agent-env/registry.toml");
         assert_eq!(load(&installed).unwrap().unwrap().servers[&id], server);
 
         let bad = Server {
@@ -664,7 +765,7 @@ mod tests {
     #[test]
     fn rejects_changed_and_symlinked_destination() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("mcp.toml");
+        let path = temp.path().join("registry.toml");
         fs::write(&path, "version = 1").unwrap();
         let first = Snapshot::read(&path).unwrap();
         let other = temp.path().join("replacement");
@@ -678,5 +779,125 @@ mod tests {
         std::os::unix::fs::symlink(&other, &path).unwrap();
         assert!(Snapshot::read(&path).is_err());
         assert_eq!(fs::read_to_string(&other).unwrap(), "version = 1");
+    }
+
+    #[test]
+    fn import_presets_creates_skips_and_merges_preserving_mcps() {
+        fn save(snapshot: &Snapshot, edit: Edit<'_>) -> (Snapshot, Option<String>) {
+            match snapshot.save(edit).unwrap() {
+                SaveOutcome::Saved { snapshot, created } => (snapshot, created),
+                SaveOutcome::Stale => panic!("unexpected stale save"),
+                SaveOutcome::Rejected(msg) => panic!("unexpected rejected save: {msg}"),
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("agent-env/registry.toml");
+        let snapshot = Snapshot::read(&path).unwrap();
+
+        let (snapshot, Some(server_id)) = save(&snapshot, Edit::AddServer(Transport::Stdio)) else {
+            panic!("expected created server");
+        };
+        let (snapshot, Some(existing_preset_id)) = save(&snapshot, Edit::AddPreset) else {
+            panic!("expected created preset");
+        };
+        let (snapshot, _) = save(
+            &snapshot,
+            Edit::PresetDetails {
+                id: &existing_preset_id,
+                name: "Rust".into(),
+                description: Some("Existing description".into()),
+            },
+        );
+        let (snapshot, _) = save(
+            &snapshot,
+            Edit::PresetMember {
+                preset: &existing_preset_id,
+                member: PresetMember::Mcp(&server_id),
+                enabled: true,
+            },
+        );
+        let (snapshot, _) = save(
+            &snapshot,
+            Edit::PresetMember {
+                preset: &existing_preset_id,
+                member: PresetMember::Skill("local-skill"),
+                enabled: true,
+            },
+        );
+
+        let batch = vec![
+            ImportedPreset {
+                name: "Rust".into(),
+                description: Some("Incoming description".into()),
+                skills: ["rust-best", "rust-review"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            },
+            ImportedPreset {
+                name: "Writing".into(),
+                description: Some("Writing helpers".into()),
+                skills: ["de-slopify"].into_iter().map(str::to_owned).collect(),
+            },
+        ];
+
+        // Skip mode leaves existing Rust preset intact and creates Writing.
+        let (skipped, _) = save(
+            &snapshot,
+            Edit::ImportPresets {
+                presets: &batch,
+                conflict: ImportConflict::Skip,
+            },
+        );
+        assert_eq!(skipped.registry().presets.len(), 2);
+        let rust_after_skip = &skipped.registry().presets[&existing_preset_id];
+        assert_eq!(
+            rust_after_skip.skills,
+            ["local-skill"].into_iter().map(str::to_owned).collect()
+        );
+        assert!(rust_after_skip.mcps.contains(&server_id));
+        let (_, writing) = skipped.registry().find_preset("Writing").unwrap();
+        assert_eq!(writing.description.as_deref(), Some("Writing helpers"));
+        assert!(writing.skills.contains("de-slopify"));
+        assert!(writing.mcps.is_empty());
+
+        // MergeSkills adds incoming skills to Rust while preserving existing skills, MCPs, and description.
+        let (merged, _) = save(
+            &skipped,
+            Edit::ImportPresets {
+                presets: &batch,
+                conflict: ImportConflict::MergeSkills,
+            },
+        );
+        let rust_after_merge = &merged.registry().presets[&existing_preset_id];
+        assert_eq!(
+            rust_after_merge.description.as_deref(),
+            Some("Existing description")
+        );
+        assert_eq!(
+            rust_after_merge.skills,
+            ["local-skill", "rust-best", "rust-review"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        );
+        assert!(rust_after_merge.mcps.contains(&server_id));
+
+        // Invalid skill name is rejected without modifying registry.toml.
+        let invalid = vec![ImportedPreset {
+            name: "Bad".into(),
+            description: None,
+            skills: ["../bad"].into_iter().map(str::to_owned).collect(),
+        }];
+        assert!(matches!(
+            merged
+                .save(Edit::ImportPresets {
+                    presets: &invalid,
+                    conflict: ImportConflict::Skip,
+                })
+                .unwrap(),
+            SaveOutcome::Rejected(_)
+        ));
     }
 }

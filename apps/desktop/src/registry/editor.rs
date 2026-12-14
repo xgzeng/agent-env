@@ -1,13 +1,14 @@
 //! Per-user MCP registry editor state, form drafts, and persistence.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use agent_env::mcp::commands;
 use agent_env::mcp::registry::{
     Connection, Preset, Registry, Server, Transport,
-    editor::{Edit, SaveOutcome, Snapshot},
+    editor::{Edit, ImportConflict, PresetMember, SaveOutcome, Snapshot},
 };
+use agent_env::skills_manager::ImportedPreset;
 
 use super::probe::ProbeState;
 
@@ -21,7 +22,6 @@ pub(crate) struct Filter {
 pub(crate) enum Page {
     Library,
     Server(String),
-    Preset(String),
 }
 
 #[derive(Clone)]
@@ -30,29 +30,71 @@ pub(crate) enum Delete {
     Preset(String),
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ImportSummary {
+    pub created: usize,
+    pub merged: usize,
+    pub skipped: usize,
+}
+
+impl ImportSummary {
+    pub(crate) fn message(self) -> String {
+        let mut parts = Vec::new();
+        if self.created > 0 {
+            let noun = if self.created == 1 {
+                "preset"
+            } else {
+                "presets"
+            };
+            parts.push(format!("Imported {} {noun}", self.created));
+        }
+        if self.merged > 0 {
+            let noun = if self.merged == 1 {
+                "preset"
+            } else {
+                "presets"
+            };
+            parts.push(format!(
+                "merged skills into {} existing {noun}",
+                self.merged
+            ));
+        }
+        if parts.is_empty() {
+            "No preset changes were needed.".to_owned()
+        } else {
+            let mut text = parts.join(" and ");
+            if self.skipped > 0 {
+                text.push_str(&format!(" ({} skipped)", self.skipped));
+            }
+            text.push('.');
+            text
+        }
+    }
+}
+
 pub(crate) struct Editor {
     path: Result<PathBuf, String>,
     pub(crate) page: Page,
     pub(super) snapshot: Option<Snapshot>,
     pub(super) error: Option<String>,
-    pub(super) stale: bool,
+    pub(crate) stale: bool,
     pub(super) draft: Option<ServerForm>,
-    pub(super) preset_draft: Option<PresetForm>,
-    pub(super) member_error: Option<(String, String)>,
+    pub(crate) preset_draft: Option<(String, PresetForm)>,
+    pub(crate) member_error: Option<(String, String)>,
     pub(super) probe: Option<ProbeState>,
     pub(super) probe_seq: u64,
 }
 
 #[derive(Clone, PartialEq)]
-pub(super) struct PresetForm {
-    pub(super) name: String,
-    pub(super) description: String,
+pub(crate) struct PresetForm {
+    pub(crate) name: String,
+    pub(crate) description: String,
 }
 
 impl From<&Preset> for PresetForm {
     fn from(preset: &Preset) -> Self {
         Self {
-            name: preset.name.clone().unwrap_or_default(),
+            name: preset.name.clone(),
             description: preset.description.clone().unwrap_or_default(),
         }
     }
@@ -230,11 +272,15 @@ impl Editor {
             .and_then(|path| Snapshot::read(path).map_err(|error| format!("{error:#}")))
         {
             Ok(snapshot) => {
-                let removed = match &self.page {
-                    Page::Server(id) => !snapshot.registry().servers.contains_key(id),
-                    Page::Preset(id) => !snapshot.registry().presets.contains_key(id),
-                    _ => false,
-                };
+                let server_removed = matches!(
+                    &self.page,
+                    Page::Server(id) if !snapshot.registry().servers.contains_key(id)
+                );
+                let preset_removed = self
+                    .preset_draft
+                    .as_ref()
+                    .is_some_and(|(id, _)| !snapshot.registry().presets.contains_key(id));
+                let removed = server_removed || preset_removed;
                 self.snapshot = Some(snapshot);
                 self.member_error = None;
                 self.error = if removed {
@@ -259,33 +305,40 @@ impl Editor {
         self.snapshot.as_ref().map(Snapshot::registry)
     }
 
+    pub(crate) fn preset_form(&self, id: &str) -> Option<&PresetForm> {
+        self.preset_draft
+            .as_ref()
+            .filter(|(active, _)| active == id)
+            .map(|(_, form)| form)
+    }
+
+    pub(crate) fn preset_dirty(&self) -> bool {
+        let Some((id, draft)) = &self.preset_draft else {
+            return false;
+        };
+        self.registry()
+            .and_then(|registry| registry.presets.get(id))
+            .is_none_or(|preset| *draft != PresetForm::from(preset))
+    }
+
     pub(crate) fn dirty(&self) -> bool {
-        if let (Page::Preset(id), Some(draft)) = (&self.page, &self.preset_draft) {
-            return self
-                .registry()
-                .and_then(|registry| registry.presets.get(id))
-                .is_none_or(|preset| *draft != PresetForm::from(preset));
+        if self.preset_dirty() {
+            return true;
         }
         self.draft.as_ref().is_some_and(|draft| match &self.page {
             Page::Server(id) => self
                 .registry()
                 .and_then(|registry| registry.servers.get(id))
                 .is_none_or(|server| draft.server().as_ref() != Ok(server)),
-            _ => *draft != ServerForm::default(),
+            Page::Library => *draft != ServerForm::default(),
         })
     }
 
     pub(crate) fn open(&mut self, page: Page) {
-        self.preset_draft = match &page {
-            Page::Preset(id) => self
-                .registry()
-                .and_then(|registry| registry.presets.get(id))
-                .map(PresetForm::from),
-            _ => None,
-        };
+        self.preset_draft = None;
         self.member_error = None;
         self.draft = match &page {
-            Page::Library | Page::Preset(_) => None,
+            Page::Library => None,
             Page::Server(id) => self
                 .registry()
                 .and_then(|registry| registry.servers.get(id))
@@ -293,6 +346,20 @@ impl Editor {
         };
         self.page = page;
         self.probe = None;
+        if self.snapshot.is_some() && !self.stale {
+            self.error = None;
+        }
+    }
+
+    pub(crate) fn open_preset(&mut self, id: &str) {
+        self.draft = None;
+        self.page = Page::Library;
+        self.member_error = None;
+        self.probe = None;
+        self.preset_draft = self
+            .registry()
+            .and_then(|registry| registry.presets.get(id))
+            .map(|preset| (id.to_owned(), PresetForm::from(preset)));
         if self.snapshot.is_some() && !self.stale {
             self.error = None;
         }
@@ -321,7 +388,7 @@ impl Editor {
 
     /// Persist valid metadata edits for the active preset.
     pub(crate) fn commit_preset_fields(&mut self) {
-        if !self.stale && matches!(self.page, Page::Preset(_)) && self.dirty() {
+        if !self.stale && self.preset_dirty() {
             self.save_preset();
         }
     }
@@ -357,63 +424,114 @@ impl Editor {
         }
     }
 
-    pub(crate) fn add_preset(&mut self) -> bool {
+    pub(crate) fn add_preset(&mut self) -> Option<String> {
         match self.save(Edit::AddPreset) {
             Ok(Some(id)) => {
-                self.open(Page::Preset(id));
-                true
+                self.open_preset(&id);
+                Some(id)
             }
-            Ok(None) => false,
+            Ok(None) => None,
             Err(error) => {
                 self.error = Some(error);
-                false
+                None
             }
         }
     }
 
+    pub(crate) fn import_presets(
+        &mut self,
+        presets: &[ImportedPreset],
+        conflict: ImportConflict,
+    ) -> Result<ImportSummary, String> {
+        let Some(registry) = self.registry() else {
+            return Err("Reload the registry before importing presets.".into());
+        };
+        let mut summary = ImportSummary::default();
+        let mut batch_new = BTreeSet::new();
+        for item in presets {
+            let name = item.name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            if let Some((_, existing)) = registry.find_preset(name) {
+                if conflict == ImportConflict::MergeSkills {
+                    let has_new_skills = item.skills.iter().any(|s| !existing.skills.contains(s));
+                    let fills_description = existing.description.is_none()
+                        && item
+                            .description
+                            .as_deref()
+                            .is_some_and(|d| !d.trim().is_empty());
+                    if has_new_skills || fills_description {
+                        summary.merged += 1;
+                    } else {
+                        summary.skipped += 1;
+                    }
+                } else {
+                    summary.skipped += 1;
+                }
+            } else if batch_new.insert(name.to_owned()) {
+                summary.created += 1;
+            }
+        }
+        self.save(Edit::ImportPresets { presets, conflict })?;
+        self.error = None;
+        Ok(summary)
+    }
+
     fn save_preset(&mut self) {
-        let (Page::Preset(id), Some(form)) = (&self.page, &self.preset_draft) else {
+        let Some((id, form)) = self.preset_draft.clone() else {
             return;
         };
-        let id = id.clone();
         match self.save(Edit::PresetDetails {
             id: &id,
-            name: form.name.clone(),
+            name: form.name,
             description: optional(&form.description),
         }) {
             Ok(_) => {
                 self.preset_draft = self
                     .registry()
                     .and_then(|registry| registry.presets.get(&id))
-                    .map(PresetForm::from);
+                    .map(|preset| (id.clone(), PresetForm::from(preset)));
                 self.error = None;
             }
             Err(error) => self.error = Some(error),
         }
     }
 
-    pub(super) fn set_member(&mut self, preset: &str, server: &str, enabled: bool) {
+    pub(crate) fn set_preset_member(
+        &mut self,
+        preset: &str,
+        member: PresetMember<'_>,
+        enabled: bool,
+    ) {
+        let error_key = match member {
+            PresetMember::Skill(name) => format!("skill:{name}"),
+            PresetMember::Mcp(id) => format!("mcp:{id}"),
+        };
         self.member_error = self
-            .save(Edit::Member {
+            .save(Edit::PresetMember {
                 preset,
-                server,
+                member,
                 enabled,
             })
             .err()
-            .map(|message| (server.to_owned(), message));
+            .map(|message| (error_key, message));
     }
 
     pub(crate) fn delete_message(&self, item: &Delete) -> Option<String> {
         let registry = self.registry()?;
         let name = match item {
             Delete::Server(id) => registry.servers.get(id)?.display_name("Unnamed server"),
-            Delete::Preset(id) => registry.presets.get(id)?.display_name("Unnamed preset"),
+            Delete::Preset(id) => registry.presets.get(id)?.name.as_str(),
         };
-        let discards = match (item, &self.page) {
-            (Delete::Server(a), Page::Server(b)) | (Delete::Preset(a), Page::Preset(b)) => {
-                a == b && self.dirty()
+        let discards = match item {
+            Delete::Server(id) => {
+                matches!(&self.page, Page::Server(active) if active == id) && self.dirty()
             }
-            _ => false,
+            Delete::Preset(id) => self
+                .preset_draft
+                .as_ref()
+                .is_some_and(|(active, _)| active == id && self.preset_dirty()),
         };
         let draft = if discards {
             " Unsaved edits will be discarded."
@@ -421,16 +539,22 @@ impl Editor {
             ""
         };
         Some(format!(
-            "Delete {name}? Projects may still reference it, and previously deployed servers may stay active after sync. Disable missing selections in affected projects to reconcile their deployments.{draft}"
+            "Delete {name}? Projects may still reference it, and previously deployed entries may stay active after sync. Disable missing selections in affected projects to reconcile their deployments.{draft}"
         ))
     }
 
     pub(crate) fn delete(&mut self, item: Delete) -> bool {
-        let (edit, selected) = match (&item, &self.page) {
-            (Delete::Server(id), Page::Server(active)) => (Edit::DeleteServer(id), id == active),
-            (Delete::Preset(id), Page::Preset(active)) => (Edit::DeletePreset(id), id == active),
-            (Delete::Server(id), _) => (Edit::DeleteServer(id), false),
-            (Delete::Preset(id), _) => (Edit::DeletePreset(id), false),
+        let (edit, selected) = match &item {
+            Delete::Server(id) => (
+                Edit::DeleteServer(id),
+                matches!(&self.page, Page::Server(active) if active == id),
+            ),
+            Delete::Preset(id) => (
+                Edit::DeletePreset(id),
+                self.preset_draft
+                    .as_ref()
+                    .is_some_and(|(active, _)| active == id),
+            ),
         };
         match self.save(edit) {
             Ok(_) => {
@@ -451,13 +575,12 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sidebar::{SidebarPreset, unified_presets};
     use crate::{Destination, RegistryPrompt, Workspace};
 
     #[test]
     fn add_preset_waits_for_dirty_draft_confirmation() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("mcp.toml");
+        let path = home.path().join("registry.toml");
         let mut workspace = Workspace {
             registry: Editor::with_path(Ok(path.clone())),
             ..Workspace::default()
@@ -481,19 +604,19 @@ mod tests {
             panic!("missing discard prompt");
         };
         workspace.navigate(destination);
-        assert!(matches!(workspace.registry.page, Page::Preset(_)));
+        assert!(workspace.is_preset());
         assert_eq!(workspace.registry.registry().unwrap().presets.len(), 1);
     }
 
     #[test]
     fn registry_errors_keep_the_config_path_private() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("mcp.toml");
+        let path = home.path().join("registry.toml");
         std::fs::write(&path, "malformed = [").unwrap();
         let mut editor = Editor::with_path(Ok(path.clone()));
         let message = editor.error().unwrap();
         assert!(message.contains("malformed TOML"));
-        assert!(!message.contains("mcp.toml"));
+        assert!(!message.contains("registry.toml"));
 
         std::fs::remove_file(path).unwrap();
         editor.reload();
@@ -502,13 +625,13 @@ mod tests {
         editor.save_server();
         let message = editor.error().unwrap();
         assert!(message.contains("invalid HTTP endpoint"));
-        assert!(!message.contains("mcp.toml"));
+        assert!(!message.contains("registry.toml"));
     }
 
     #[test]
     fn mapping_tables_require_an_explicit_add_before_saving() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("mcp.toml");
+        let path = home.path().join("registry.toml");
         let mut editor = Editor::with_path(Ok(path.clone()));
 
         for (transport, destination) in [
@@ -578,7 +701,7 @@ mod tests {
     #[test]
     fn adding_a_server_saves_defaults_and_opens_its_editor() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("mcp.toml");
+        let path = home.path().join("registry.toml");
         let mut editor = Editor::with_path(Ok(path.clone()));
         editor.add_server(Transport::Stdio);
         let Page::Server(id) = editor.page.clone() else {
@@ -641,7 +764,7 @@ mod tests {
     #[test]
     fn membership_saves_preserve_preset_metadata_draft() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("mcp.toml");
+        let path = home.path().join("registry.toml");
         let mut editor = Editor::with_path(Ok(path.clone()));
         editor.add_server(Transport::Stdio);
         let server = editor.draft.as_mut().unwrap();
@@ -656,112 +779,56 @@ mod tests {
             .next()
             .unwrap()
             .clone();
-        assert!(editor.add_preset(), "{:?}", editor.error());
-        let Page::Preset(preset) = editor.page.clone() else {
-            panic!("no preset selected");
-        };
-        editor.preset_draft.as_mut().unwrap().name = "Research".into();
-        editor.set_member(&preset, &server, true);
-        assert_eq!(editor.preset_draft.as_ref().unwrap().name, "Research");
-        assert!(
-            Snapshot::read(&path).unwrap().registry().presets[&preset]
-                .members
-                .contains(&server)
-        );
+        let preset = editor.add_preset().expect("preset created");
+        editor.preset_draft.as_mut().unwrap().1.name = "Research".into();
+        editor.set_preset_member(&preset, PresetMember::Mcp(&server), true);
+        editor.set_preset_member(&preset, PresetMember::Skill("rust-best"), true);
+        assert_eq!(editor.preset_draft.as_ref().unwrap().1.name, "Research");
+        let saved_snapshot = Snapshot::read(&path).unwrap();
+        let saved_preset = &saved_snapshot.registry().presets[&preset];
+        assert!(saved_preset.mcps.contains(&server));
+        assert!(saved_preset.skills.contains("rust-best"));
         editor.commit_preset_fields();
-        assert_eq!(
-            editor.registry().unwrap().presets[&preset].name.as_deref(),
-            Some("Research")
-        );
+        assert_eq!(editor.registry().unwrap().presets[&preset].name, "Research");
 
         Snapshot::read(&path)
             .unwrap()
             .save(Edit::AddPreset)
             .unwrap();
-        editor.set_member(&preset, &server, false);
+        editor.set_preset_member(&preset, PresetMember::Mcp(&server), false);
         assert!(editor.stale);
         assert!(editor.member_error.is_some());
         assert!(
             editor.registry().unwrap().presets[&preset]
-                .members
+                .mcps
                 .contains(&server)
         );
     }
 
     #[test]
-    fn unified_presets_merge_same_name_and_prompt_on_dirty_draft_to_skills() {
-        use agent_env::skills_manager::{Catalog, PresetInfo};
+    fn dirty_mcp_draft_prompts_before_navigating_to_skills_or_presets() {
+        use agent_env::skills_manager::Catalog;
 
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("mcp.toml");
+        let path = home.path().join("registry.toml");
         let mut editor = Editor::with_path(Ok(path));
-        assert!(editor.add_preset());
-        let Page::Preset(mcp_shared_id) = editor.page.clone() else {
-            panic!("expected preset page");
-        };
-        editor.preset_draft.as_mut().unwrap().name = "Research".into();
+        let preset_id = editor.add_preset().expect("preset created");
+        editor.preset_draft.as_mut().unwrap().1.name = "Research".into();
         editor.commit_preset_fields();
 
-        assert!(editor.add_preset());
-        let Page::Preset(mcp_only_id) = editor.page.clone() else {
-            panic!("expected second preset page");
-        };
-        editor.preset_draft.as_mut().unwrap().name = "Alpha MCP".into();
+        // Duplicate preset name is rejected.
+        let second_id = editor.add_preset().expect("second preset created");
+        editor.preset_draft.as_mut().unwrap().1.name = "Research".into();
         editor.commit_preset_fields();
+        assert!(editor.error().unwrap().contains("already in use"));
+        editor.preset_draft.as_mut().unwrap().1.name = "Writing".into();
+        editor.commit_preset_fields();
+        assert!(editor.error().is_none());
 
-        let catalog = Catalog {
-            presets: vec![
-                PresetInfo {
-                    id: "p1".into(),
-                    name: "Research".into(),
-                    description: Some("Skill research".into()),
-                    icon: None,
-                    sort_order: 0,
-                    skill_count: 1,
-                    active: true,
-                },
-                PresetInfo {
-                    id: "p2".into(),
-                    name: "Writing".into(),
-                    description: None,
-                    icon: None,
-                    sort_order: 1,
-                    skill_count: 0,
-                    active: true,
-                },
-            ],
-            ..Catalog::default()
-        };
-
-        let entries = unified_presets(Some(&catalog), editor.registry());
-        assert_eq!(
-            entries,
-            vec![
-                SidebarPreset::McpOnly {
-                    name: "Alpha MCP".into(),
-                    mcp_id: mcp_only_id,
-                },
-                SidebarPreset::Combined {
-                    name: "Research".into(),
-                    mcp_id: mcp_shared_id.clone(),
-                },
-                SidebarPreset::SkillOnly {
-                    name: "Writing".into(),
-                },
-            ]
-        );
-
-        // Deleting the MCP side leaves the Skills Manager preset as SkillOnly.
-        editor.delete(Delete::Preset(mcp_shared_id));
-        let entries_after = unified_presets(Some(&catalog), editor.registry());
-        assert!(entries_after.contains(&SidebarPreset::SkillOnly {
-            name: "Research".into(),
-        }));
-
-        // Unsaved MCP server edits prompt before navigating to Skill Library.
+        // Unsaved MCP server edits prompt before navigating to Skill Library or a Preset.
         let mut workspace = Workspace {
             registry: editor,
-            skills: crate::skills::Viewer::with_catalog(Ok(catalog)),
+            skills: crate::skills::Viewer::with_catalog(Ok(Catalog::default())),
             ..Workspace::default()
         };
         workspace.request(Destination::Registry(Page::Library));
@@ -775,5 +842,22 @@ mod tests {
             )))
         ));
         assert!(!workspace.is_skills());
+
+        workspace.request(Destination::Presets);
+        assert!(matches!(
+            workspace.registry_prompt.take(),
+            Some(RegistryPrompt::Discard(Destination::Presets))
+        ));
+        assert!(!workspace.is_presets());
+
+        workspace.request(Destination::Preset(preset_id.clone()));
+        assert!(matches!(
+            workspace.registry_prompt.take(),
+            Some(RegistryPrompt::Discard(Destination::Preset(id))) if id == preset_id
+        ));
+        workspace.navigate(Destination::Presets);
+        assert!(workspace.is_presets());
+        workspace.navigate(Destination::Preset(second_id));
+        assert!(workspace.is_preset());
     }
 }

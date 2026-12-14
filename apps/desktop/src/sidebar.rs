@@ -1,10 +1,7 @@
 //! Desktop workspace sidebar: library links, unified presets, and recent projects.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
-use agent_env::mcp::registry::Registry;
-use agent_env::skills_manager::Catalog;
 use nsh_base::button;
 use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
@@ -15,62 +12,6 @@ use crate::ui::{
     sidebar_toggle_button, sidebar_trash_button,
 };
 use crate::{Destination, Ui, Workspace, folder_name, registry, skills};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum SidebarPreset {
-    Combined { name: String, mcp_id: String },
-    SkillOnly { name: String },
-    McpOnly { name: String, mcp_id: String },
-}
-
-impl SidebarPreset {
-    pub(crate) fn display_name(&self) -> &str {
-        match self {
-            Self::Combined { name, .. } | Self::SkillOnly { name } | Self::McpOnly { name, .. } => {
-                name
-            }
-        }
-    }
-}
-
-pub(crate) fn unified_presets(
-    catalog: Option<&Catalog>,
-    registry: Option<&Registry>,
-) -> Vec<SidebarPreset> {
-    let mut matched_skill_presets = BTreeSet::new();
-    let mut entries = Vec::new();
-    if let Some(registry) = registry {
-        for (id, preset) in &registry.presets {
-            let name = preset.display_name("Unnamed preset").to_owned();
-            let has_skill_pair = preset
-                .name
-                .as_deref()
-                .is_some_and(|exact| catalog.is_some_and(|cat| cat.find_preset(exact).is_some()));
-            if has_skill_pair && matched_skill_presets.insert(name.clone()) {
-                entries.push(SidebarPreset::Combined {
-                    name,
-                    mcp_id: id.clone(),
-                });
-            } else {
-                entries.push(SidebarPreset::McpOnly {
-                    name,
-                    mcp_id: id.clone(),
-                });
-            }
-        }
-    }
-    if let Some(catalog) = catalog {
-        for preset in &catalog.presets {
-            if !matched_skill_presets.contains(&preset.name) {
-                entries.push(SidebarPreset::SkillOnly {
-                    name: preset.name.clone(),
-                });
-            }
-        }
-    }
-    entries.sort_by(|a, b| a.display_name().cmp(b.display_name()));
-    entries
-}
 
 pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
     let picker = ui.clone();
@@ -106,7 +47,12 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
     let skills_catalog = state.skills.catalog();
     let server_count = catalog.map(|c| c.servers.len());
     let skill_count = skills_catalog.map(|c| c.skills.len());
-    let presets = unified_presets(skills_catalog, catalog);
+    let mut presets: Vec<(String, String)> = catalog
+        .into_iter()
+        .flat_map(|reg| &reg.presets)
+        .map(|(id, preset)| (id.clone(), preset.name.trim().to_owned()))
+        .collect();
+    presets.sort_by(|(_, a), (_, b)| a.cmp(b));
     let preset_height = px(34.0 * presets.len() as f32);
     let recent_height = px(34.0 * state.recent.len() as f32);
 
@@ -132,8 +78,7 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
         },
     );
 
-    let mcp_active =
-        state.is_registry() && !matches!(state.registry.page, registry::Page::Preset(_));
+    let mcp_active = state.is_registry();
     let mcp_row = sidebar_library_row(
         "MCP",
         "MCP Library",
@@ -146,6 +91,57 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
             move || ui.edit(|w| w.request(Destination::Registry(registry::Page::Library)))
         },
     );
+
+    let presets_overview_active = state.is_presets();
+    let presets_header_button = button()
+        .app_class(SIDEBAR_PRESSABLE)
+        .test_id("sidebar-presets")
+        .accessibility_label("Presets")
+        .accessibility_description(plural(presets.len(), "preset", "presets"))
+        .selected(presets_overview_active)
+        .flex_1()
+        .min_w_0()
+        .h_7()
+        .pl(px(4.))
+        .pr_2()
+        .rounded_md()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .bg(if presets_overview_active {
+            SELECTED_PROJECT
+        } else {
+            SIDEBAR_SURFACE
+        })
+        .hover(move |s| {
+            s.bg(if presets_overview_active {
+                SELECTED_PROJECT
+            } else {
+                SIDEBAR_HOVER
+            })
+        })
+        .on_press({
+            let ui = ui.clone();
+            move || ui.edit(|w| w.request(Destination::Presets))
+        })
+        .child(sidebar_indicator(presets_overview_active))
+        .child(
+            text("PRESETS")
+                .flex_1()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if presets_overview_active {
+                    SIDEBAR_FOREGROUND
+                } else {
+                    SIDEBAR_SECONDARY
+                }),
+        )
+        .child(
+            text(presets.len().to_string())
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(SIDEBAR_SECONDARY),
+        );
 
     let hide_ui = ui.clone();
     nsh_core::prelude::view()
@@ -182,8 +178,8 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
                 .flex_shrink_0()
                 .items_center()
                 .justify_between()
-                .px_1()
-                .child(sidebar_section_title("Presets"))
+                .gap_1()
+                .child(presets_header_button)
                 .child(sidebar_add_button("Add preset", Some(ui.add_preset), {
                     let ui = ui.clone();
                     move || ui.edit(|w| w.request(Destination::AddPreset))
@@ -194,7 +190,7 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
                 .h(preset_height)
                 .min_h_0()
                 .flex_shrink(1.0)
-                .child(preset_list(ui, &presets, state, skills_catalog.is_some())),
+                .child(preset_list(ui, &presets, state)),
         )
         .child(nsh_core::prelude::view().h(px(1.0)).bg(SIDEBAR_HOVER))
         .child(header)
@@ -294,65 +290,25 @@ fn sidebar_library_row(
 
 fn preset_list(
     ui: &Ui,
-    entries: &[SidebarPreset],
+    entries: &[(String, String)],
     state: &Workspace,
-    has_skills_catalog: bool,
 ) -> impl IntoElement + use<> {
-    let registry_active = state.is_registry();
     let skills_active = state.is_skills();
     let mut list = nsh_core::prelude::view().gap(px(2.));
-    for entry in entries {
-        let name = entry.display_name().to_owned();
-        let (selected, badge, destination, delete_id) = match entry {
-            SidebarPreset::Combined { mcp_id, .. } => {
-                let active = (registry_active
-                    && matches!(&state.registry.page, registry::Page::Preset(active) if active == mcp_id))
-                    || (skills_active
-                        && matches!(
-                            &state.skills.page,
-                            skills::Page::Skill {
-                                origin: skills::Origin::McpPreset(active),
-                                ..
-                            } if active == mcp_id
-                        ));
-                (
-                    active,
-                    Some("S+M"),
-                    Destination::Registry(registry::Page::Preset(mcp_id.clone())),
-                    Some(mcp_id.clone()),
-                )
-            }
-            SidebarPreset::SkillOnly { name } => {
-                let active = skills_active
-                    && matches!(
-                        &state.skills.page,
-                        skills::Page::Preset(active)
-                            | skills::Page::Skill {
-                                origin: skills::Origin::SkillPreset(active),
-                                ..
-                            } if active == name
-                    );
-                (
-                    active,
-                    Some("S"),
-                    Destination::Skills(skills::Page::Preset(name.clone())),
-                    None,
-                )
-            }
-            SidebarPreset::McpOnly { mcp_id, .. } => {
-                let active = registry_active
-                    && matches!(&state.registry.page, registry::Page::Preset(active) if active == mcp_id);
-                (
-                    active,
-                    has_skills_catalog.then_some("M"),
-                    Destination::Registry(registry::Page::Preset(mcp_id.clone())),
-                    Some(mcp_id.clone()),
-                )
-            }
-        };
+    for (id, name) in entries {
+        let selected = state.active_preset_id() == Some(id.as_str())
+            || (skills_active
+                && matches!(
+                    &state.skills.page,
+                    skills::Page::Skill {
+                        origin: skills::Origin::Preset(active),
+                        ..
+                    } if active == id
+                ));
 
         let open_ui = ui.clone();
-        let mut row_button = button()
+        let target_id = id.clone();
+        let row_button = button()
             .app_class(SIDEBAR_PRESSABLE)
             .flex_1()
             .min_w_0()
@@ -365,7 +321,7 @@ fn preset_list(
             .rounded_md()
             .text_color(SIDEBAR_FOREGROUND)
             .selected(selected)
-            .on_press(move || open_ui.edit(|w| w.request(destination.clone())))
+            .on_press(move || open_ui.edit(|w| w.request(Destination::Preset(target_id.clone()))))
             .child(sidebar_indicator(selected))
             .child(
                 text(name.clone())
@@ -378,19 +334,12 @@ fn preset_list(
                         FontWeight::NORMAL
                     }),
             );
-        if let Some(tag) = badge {
-            row_button = row_button.child(
-                text(tag)
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(SIDEBAR_SECONDARY),
-            );
-        }
 
-        let mut row = sidebar_row_surface(selected).child(row_button);
-        if let Some(id_to_remove) = delete_id {
-            let remove = ui.clone();
-            row = row.child(sidebar_trash_button(
+        let remove = ui.clone();
+        let id_to_remove = id.clone();
+        let row = sidebar_row_surface(selected)
+            .child(row_button)
+            .child(sidebar_trash_button(
                 format!("Delete preset {name}"),
                 true,
                 move || {
@@ -399,7 +348,6 @@ fn preset_list(
                     });
                 },
             ));
-        }
         list = list.child(row);
     }
     list

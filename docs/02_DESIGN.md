@@ -12,23 +12,24 @@
 
 ### 1.1 Component Architecture
 
-The root Cargo package contains the `agent-env` CLI/TUI binary and the shared Rust library. The desktop application in `apps/desktop` is a second workspace member. It uses the GTK 4 Native Shell backend on Linux and the AppKit backend on macOS. The local macOS app bundle wraps the locked release binary for launch through Launch Services. The Native Shell UI calls the same mutation planner and transaction executor as the terminal frontend. The skills catalog comes from Skills Manager, and MCP definitions come from the per-user registry.
+The root Cargo package contains the `agent-env` shared Rust library (`src/`), while `apps/cli` builds the `agent-env` CLI/TUI binary and `apps/desktop` builds the Native Shell desktop application (GTK 4 on Linux, AppKit on macOS). The local macOS app bundle wraps the locked release binary for launch through Launch Services. The Native Shell UI calls the same mutation planner and transaction executor as the terminal frontend. Skills come from Skills Manager (`skills-manager-cli --json skills list` only; Skills Manager presets are ignored), while MCP servers and unified presets live in the per-user registry (`~/.config/agent-env/registry.toml`).
 
-The desktop project page places Refresh in the project header and groups agent and Git settings above the Library. Each agent uses one icon-only checkbox. Enabled agents have a full-opacity icon without a border. Disabled agents have a dimmed grayscale icon. The icon updates immediately when the agent is toggled. Hover tooltips show the agent name, and accessibility exposes the name and checked state. Vendor icons are embedded in the desktop executable and matched by catalog key. Custom and unrecognized agents use an initial. The workspace uses a dark sidebar and a separate project Library surface in both appearances. Newly opened projects appear first, and selecting an existing project preserves the order. Presets group their indented members. The desktop project Library pairs Skill and MCP presets by exact display name. A paired row shares one disclosure and switch, and its inspector shows both member lists and selection states. The mutation engine preflights both selections together and scopes deployment to their members. A single collapsible Others group follows the presets and contains matching skills and MCP servers that belong to no preset. Item names use a hue for each type. Enabled names use bold text and a tinted background that updates immediately with the Enabled switch. The shared disclosure controls update their arrow and expanded state immediately to keep the list stable when filtering. The Library begins with search and filters. Rows show catalog or registry descriptions when provided, with the Enabled switch at the right. An inline warning icon appears for actionable deployment states and reveals the reason on hover. Item details contain the item type, full description, and deployment status. The workspace accent marks the active project. Library selections and project settings apply immediately. Controls use the Native Shell focus and press states. Project switches, row expansion, and deployment warnings update in place.
+The desktop project page places Refresh in the project header and groups agent and Git settings above the Library. Each agent uses one icon-only checkbox. Enabled agents have a full-opacity icon without a border. Disabled agents have a dimmed grayscale icon. The icon updates immediately when the agent is toggled. Hover tooltips show the agent name, and accessibility exposes the name and checked state. Vendor icons are embedded in the desktop executable and matched by catalog key. Custom and unrecognized agents use an initial. The workspace uses a dark sidebar and a separate project Library surface in both appearances. Newly opened projects appear first, and selecting an existing project preserves the order. Unified presets (`library::Kind::Preset`) group their indented member skills and MCP servers under a single disclosure and switch, and the inspector shows both member lists and the single selection state. The mutation engine preflights skill and MCP members together and scopes deployment to them. A single collapsible Others group follows the presets and contains matching skills and MCP servers that belong to no preset. Item names use a hue for each type. Enabled names use bold text and a tinted background that updates immediately with the Enabled switch. The shared disclosure controls update their arrow and expanded state immediately to keep the list stable when filtering. The Library begins with search and filters. Rows show catalog or registry descriptions when provided, with the Enabled switch at the right. An inline warning icon appears for actionable deployment states and reveals the reason on hover. Item details use a unified card-based layout across all three project item types: skills (`skills::project_skill_page`), presets (`presets::project_preset_page`, with a `PROJECT` status card, clickable member `Skills` and `MCP Servers` cards with per-project override switches, a live project `Enabled` switch, and an `Edit preset` jump link to the global editor), and MCP servers (`inspector.rs`, with a `PROJECT` deployment-targets card, a `SERVER` connection summary card, `Inspect server`, `Edit server`, and a live project `Enabled` switch). The workspace accent marks the active project. Library selections and project settings apply immediately. Controls use the Native Shell focus and press states. Project switches, row expansion, and deployment warnings update in place.
 
 The Projects sidebar reserves a trailing slot for the remove button. The trash icon appears on row hover, with its own hover and press feedback. Delete on a focused project row performs the same action. Removal persists the revised recent-project list and clears the workspace if the removed project was active. The reveal and removal are immediate, so the icon tracks hover and the list reflects the saved order without motion.
 
-The desktop **Library** section provides a browse-only **Skills** view (`apps/desktop/src/skills/`) alongside the editable **MCP** registry view. `skills::Viewer` loads the central Skills Manager catalog via `load_catalog(None)` (performing pure read-only preflight checks so an uninitialized machine shows an actionable warning card with zero writes under `$HOME/.skills-manager/`). The Skill Library renders a searchable 2-column card grid with scope filter chips (`All`, `Global`, `In presets`, `Standalone`), a preset dropdown, and clickable tag/preset pills. Clicking any skill opens a read-only detail subpage displaying central path, source, presets, tags, global agent badges, frontmatter, and natively rendered `SKILL.md` Markdown via `nsh_base::text_view()` (shared with the project skill inspector). The sidebar **Presets** section unifies Skills Manager presets (`S`), MCP presets (`M`), and exact case-sensitive same-name pairs (`S+M`) in alphabetical order; skill-only presets open a read-only member list, while combined presets show the editable MCP preset alongside a read-only **Skills** card.
+The desktop **Library** section provides a browse-only **Skills** view (`apps/desktop/src/skills/`) alongside the editable **MCP** registry view. `skills::Viewer` loads the central Skills Manager catalog via `load_catalog(None)` (performing pure read-only preflight checks so an uninitialized machine shows an actionable warning card with zero writes under `$HOME/.skills-manager/`). The Skill Library renders a searchable 2-column card grid with scope filter chips (`All`, `Global`, `In presets`, `Standalone`), a preset dropdown sourced from `agent-env`'s `registry.toml`, and clickable tag/preset pills. Clicking any skill—from Skill Library, a Preset's Skills card, or a Project Library row—opens the unified skill detail view (`apps/desktop/src/skills/detail.rs`) displaying central path, source, clickable `agent-env` preset badges, tags, global agent badges, frontmatter, and natively rendered `SKILL.md` Markdown via `nsh_base::text_view()`; when entered from a project, the view also shows a header status pill, a live `Enabled` switch (for editable skills), a `PROJECT` deployment card (status, selection source, local `.agents/skills/<name>` copy path, and link diagnostics), and the local project `SKILL.md` when deployed. The sidebar **Presets** section lists all `agent-env` presets from `registry.toml` sorted by name beneath a clickable `PRESETS` header (showing preset count) that opens the **Presets** overview page (`apps/desktop/src/presets/overview.rs`) with search, composition filter chips, a 2-column card grid previewing member skills, MCP servers, and missing references, `Import from Skills Manager…` (`apps/desktop/src/presets/import_dialog.rs`, running on-demand sequential `skills list` + `presets list` in the background and committing selected presets atomically via `Edit::ImportPresets` with `Skip` or `MergeSkills`), `Add preset`, and card action menus. Selecting a preset opens the unified editable **Preset** detail page (`apps/desktop/src/presets/detail.rs`) with a `< Presets` back breadcrumb, inline Name and Description fields, a `Delete` button, an editable **Skills** card (listing all Skills Manager skills plus any missing referenced skills, with clickable rows to inspect `SKILL.md` and immediate enable switches), and an editable **MCP Servers** card.
 
 ```mermaid
 flowchart TD
-    CLI["CLI Frontend (clap)"] --> SM["skills_manager::load_catalog (skills-manager-cli --json)"]
+    CLI["CLI Frontend (clap)"] --> SM["skills_manager::load_catalog (skills-manager-cli --json skills list)"]
     TUI["TUI Frontend (ratatui + crossterm)"] --> SM
-    CLI --> Engine["Project & Sync Engine (operates on plain Catalog data)"]
+    CLI --> Engine["Project & Sync Engine (operates on Catalog + Registry)"]
     TUI --> Engine
     Desktop["Linux and macOS desktop (Native Shell)"] --> Engine
     Desktop --> SM
-    SM -- "Catalog { installed_agents, skills, presets }" --> Engine
+    SM -- "Catalog { installed_agents, skills }" --> Engine
+    Reg["Per-User Registry (registry.toml)"] -- "Registry { servers, presets }" --> Engine
     Engine --> Agents["Agent Adapters (src/agent/: Codex, Claude Code, Antigravity)"]
     Engine --> Config["Manifest Codec (.agent-env.toml)"]
     Engine --> Ledger["State Ledger (.agent-env.lock)"]
@@ -37,7 +38,7 @@ flowchart TD
 ```
 
 - **`agent` adapters (`src/agent/`)**: Built-in implementations of the unified `AgentAdapter` trait (`CodexAgent`, `ClaudeCodeAgent`, `AntigravityAgent`) owning agent identity, `SkillInstallDir` (`Canonical`, `SymlinkDir`, `None`), binary-only host install detection (merging current `PATH` with login-shell `PATH` via `$SHELL -lc 'printf "%s" "$PATH"'`), and encapsulated native MCP config inspection, preview, atomic staged writes, and crash-recovery staging cleanup (hiding native config file paths and formats behind the trait).
-- **`skills_manager` loader**: Concrete module (`load_catalog`) that runs pre-flight checks, invokes `skills-manager-cli --json` sequentially for `skills list` and `presets list`, merges locally detected built-in agents, and returns a plain `Catalog { installed_agents, skills, presets }`. Because the engine consumes `&Catalog` as plain data rather than calling through a trait, unit tests construct `Catalog` values directly and end-to-end CLI tests pass `--skills-manager-cli <fixture-script>` or `HOME=<temp-home>` with zero trait/mock boilerplate.
+- **`skills_manager` loader**: Concrete module (`load_catalog`) that runs pre-flight checks, invokes `skills-manager-cli --json skills list`, merges locally detected built-in agents, and returns a plain `Catalog { installed_agents, skills }`. Skills Manager presets are ignored; `agent-env` owns unified presets in `registry.toml`. Because the engine consumes `&Catalog` and `Option<&Registry>` as plain data rather than calling through a trait, unit tests construct `Catalog` and `Registry` values directly and end-to-end CLI tests pass `--skills-manager-cli <fixture-script>` or `HOME=<temp-home>` with zero trait/mock boilerplate.
 - **`config` codec**: Parses, normalizes (lexicographically sorted key-value tables), and atomically writes `.agent-env.toml`.
 - **Project state**: Stores skill and MCP deployment state on the same file that holds the project advisory lock. Each domain decodes its own section.
 - **`project` / `sync` engine**: Evaluates effective skill membership, computes deterministic directory hashes, classifies skill/preset/agent states, constructs an all-or-nothing mutation plan, enforces path containment and Class A/B preflight gates, acquires `.agent-env.lock`, re-verifies preflight under lock, and executes manifest-first incremental mutations.
@@ -53,7 +54,7 @@ We evaluated four integration strategies against upstream `xingkongliang/skills-
 | **A. Direct Cargo Git dependency** | Depend on `xingkongliang/skills-manager` (`src-tauri`) | **Rejected.** Upstream `src-tauri/Cargo.toml` packages everything in a single Tauri 2 crate (`app_lib`), pulling in `tauri`, 8 desktop plugins, WebKitGTK/macOS system frameworks, `git2`, `keyring`, and `reqwest` (~16 MB binary and heavy native build requirements for a terminal tool). |
 | **B. Vendor `src-tauri/src/core/`** | Copy ~2–3k LOC of upstream Rust (`tool_adapters.rs`, `skill_store.rs`, etc.) | **Rejected.** Couples `agent-env` to `rusqlite` C builds, internal SQLite migrations, and upstream's frequent agent-registry commits (`tool_adapters.rs` changes almost weekly as new coding agents launch). |
 | **C. Direct read-only SQLite queries** | Open `~/.skills-manager/skills-manager.db` directly via `rusqlite` | **Rejected.** Agent directory mappings (`project_relative_skills_dir` across 50+ built-in agents) live in compiled Rust tables inside `skills-manager`, not solely in SQLite tables, and internal DB schemas have no stability contract across upgrades. |
-| **D. `skills-manager-cli --json` subprocess** | Invoke bundled `~/.skills-manager/bin/skills-manager-cli` sequentially for skills & presets | **Selected.** Concrete loader returning a plain `Catalog` struct, zero SQLite/C/Tauri dependencies, automatically honors `repo set-path` overrides whenever the user updates Skills Manager, and provides a stable JSON surface while `agent-env` owns coding-agent adaptation via built-in `AgentAdapter` implementations. |
+| **D. `skills-manager-cli --json` subprocess** | Invoke bundled `~/.skills-manager/bin/skills-manager-cli --json skills list` | **Selected.** Concrete loader returning a plain `Catalog` struct, zero SQLite/C/Tauri dependencies, automatically honors `repo set-path` overrides whenever the user updates Skills Manager, and provides a stable JSON surface for central skills while `agent-env` owns coding-agent adaptation via built-in `AgentAdapter` implementations and unified presets in `registry.toml`. |
 
 ### 1.3 Why Canonical Copies + Relative Symlinks + Sibling State Ledger?
 
@@ -73,11 +74,11 @@ We evaluated four integration strategies against upstream `xingkongliang/skills-
 
 ### 1.5 TUI Status, Agents Pane, and Item Actions
 
-The TUI uses a single-view project layout without tabs. The main pane handles skill and MCP selections (and item previews via `Enter`), merging same-name skill and MCP presets and distinguishing member skills and MCP servers with `S` and `M` markers without exposing internal registry UIDs. `Space` applies the selected item toggle immediately. The renderer records row, agent chip, and `.gitignore` toggle positions from the current frame so mouse clicks use the visible layout and table scroll offset.
+The TUI uses a single-view project layout without tabs. The main pane handles unified presets, skills, and MCP servers (and item previews via `Enter`), distinguishing member skills and MCP servers with `S` and `M` markers without exposing internal registry UIDs. `Space` applies the selected item toggle immediately. The renderer records row, agent chip, and `.gitignore` toggle positions from the current frame so mouse clicks use the visible layout and table scroll offset.
 
 The `Status` pane sits below the main pane in both list and preview views, followed directly by a dedicated `Agents (Ctrl+)` pane above the two-row footer. Each eligible project agent renders on the left side of the `Agents (Ctrl+)` pane with its enabled/disabled indicator (`●`/`○`) and index (`1`–`9`) to toggle it immediately via `Ctrl+1`–`Ctrl+9`, while the clickable managed `.gitignore` toggle (`●`/`○` + `g`, toggled via `Ctrl+g`) displaying the live Git tracking status aligns to the right edge of the same pane; `TerminalGuard` enables Kitty/CSI-u keyboard disambiguation (`DISAMBIGUATE_ESCAPE_CODES`) when supported by the terminal and restores it on exit or panic. The renderer measures the wrapped `Status` paragraph and wrapped `Agents` rows at the width inside their borders, preserves the main pane's eight-row minimum where possible, and marks clipped content with an ellipsis in the bottom border.
 
-The Repair shortcut (`r`) acts on the selected item. It repairs the links and updates the deployed copy of a selected skill, or reconciles the native configuration of a selected MCP server. For a preset (including a merged skill+MCP preset) it acts on its members. Drift labels and filters use observations captured on open, refresh, or after an action. The shared executor runs preflight, requests confirmation for destructive changes when needed, and rechecks the plan under the project lock.
+The Repair shortcut (`r`) acts on the selected item. It repairs the links and updates the deployed copy of a selected skill, or reconciles the native configuration of a selected MCP server. For a unified preset it acts on its member skills and MCP servers. Drift labels and filters use observations captured on open, refresh, or after an action. The shared executor runs preflight, requests confirmation for destructive changes when needed, and rechecks the plan under the project lock.
 
 
 ## 2. Skills Manager Integration Specification
@@ -104,18 +105,16 @@ The Repair shortcut (`r`) acts on the selected item. It repairs the links and up
 | Data | Source | Fields Consumed |
 |---|---|---|
 | Built-in coding agents & host install state | Built-in `agent::BUILTIN` adapters + merged process & login-shell `PATH` executable check (`codex`, `claude`, `agy`) | `key`, `display_name`, `skill_install_dir`, `binary_names`, MCP capabilities & operations |
-| Central skill catalog, preset membership & global deployments | `skills-manager-cli --json skills list` | `id`, `name`, `description`, `path`, `enabled`, `tags`, `source_type`, `source_ref`, `preset_ids`, `presets`, `deployed_to` |
-| Presets (including empty presets) | `skills-manager-cli --json presets list` | `id`, `name`, `description`, `icon`, `sort_order`, `skill_count`, `active` (joined with `skills list` `presets`/`preset_ids` for membership) |
+| Central skill catalog & global deployments | `skills-manager-cli --json skills list` | `id`, `name`, `description`, `path`, `enabled`, `tags`, `source_type`, `source_ref`, `deployed_to` |
+| Unified presets & MCP servers | Per-user `~/.config/agent-env/registry.toml` | `version`, `servers` (`name`, `description`, `connection`), `presets` (`name`, `description`, `skills`, `mcps`) |
 | Skill documentation & content hash | Direct filesystem read of `<skill.path>/SKILL.md` and skill directory tree | YAML frontmatter, markdown body, deterministic SHA-256 directory hash |
 
-Each central skill's source directory is read from its `path` field returned by `skills list` (automatically honoring Skills Manager's `repo set-path` custom library path).
+Each central skill's source directory is read from its `path` field returned by `skills list` (automatically honoring Skills Manager's `repo set-path` custom library path). Normal catalog loading (`load_catalog`) intentionally does not query Skills Manager presets; explicit on-demand import (`load_skills_manager_presets`, triggered from the desktop Presets overview page) runs `skills-manager-cli --json skills list` and `skills-manager-cli --json presets list` sequentially under the same pre-flight checks.
 
-### 2.3 Verified Upstream CLI Behavior & Sequential Execution Rule
-
+### 2.3 Verified Upstream CLI Behavior
 Empirically verified against `skills-manager-cli 1.44.0`:
-1. `agent-env` performs **zero direct writes** to `$HOME/.skills-manager` or global agent directories, enforces the Section 2.1 pre-flight check, and invokes only `skills list` and `presets list`.
-2. On an initialized home, `skills-manager-cli` `list` commands run Skills Manager's internal `reindex_from_metadata`, which acquires `$HOME/.skills-manager/.skills-manager.lock` (so a `chmod 0555` read-only `$HOME/.skills-manager` is rejected by `skills-manager-cli` itself) and refreshes `updated_at`/`added_at` timestamps in `scenarios`, `scenario_skills`, and `scenario_skill_tools`, while creating zero new files, modifying zero central library skill files, and leaving all logical catalog/preset/setting values unchanged.
-3. **Sequential invocation requirement**: Because `skills-manager-cli` acquires `.skills-manager.lock` on every invocation, `agent-env` MUST invoke `skills list` and `presets list` **sequentially** (never in parallel) to prevent lock contention.
+1. `agent-env` performs **zero direct writes** to `$HOME/.skills-manager` or global agent directories, enforces the Section 2.1 pre-flight check, and invokes only `skills-manager-cli --json skills list` during normal catalog loads (plus sequential `--json presets list` only during explicit on-demand preset import).
+2. On an initialized home, `skills-manager-cli` `list` commands run Skills Manager's internal `reindex_from_metadata`, which acquires `$HOME/.skills-manager/.skills-manager.lock` (so a `chmod 0555` read-only `$HOME/.skills-manager` is rejected by `skills-manager-cli` itself) and refreshes `updated_at`/`added_at` timestamps in `scenarios`, `scenario_skills`, and `scenario_skill_tools`, while creating zero new files, modifying zero central library skill files, and leaving all logical catalog/setting values unchanged.
 
 ---
 
@@ -212,13 +211,13 @@ To detect drift accurately without coupling to Skills Manager's internal databas
 ### 4.1 Effective Skill Set, Preset Resolution & Toggle Transitions
 
 Let:
-- `resolved_presets` = presets in `manifest.presets.enabled` that exist in the local Skills Manager catalog.
-- `missing_presets` = presets in `manifest.presets.enabled` absent from the local Skills Manager catalog (`Missing Preset`).
+- `resolved_presets` = presets in `manifest.presets.enabled` that exist in `agent-env`'s `registry.toml` (matched by exact trimmed `name` or registry ID).
+- `missing_presets` = presets in `manifest.presets.enabled` absent from `registry.toml` (`Missing Preset`).
 - `any_missing_preset = !missing_presets.is_empty()`.
-- `covered_by_enabled_preset(S)` = true iff `∃ P ∈ resolved_presets` such that `S ∈ skills(P)`.
+- `covered_by_enabled_preset(S)` = true iff `∃ P ∈ resolved_presets` such that `S ∈ P.skills`.
 - **Effective enabled skill set**:
   ```
-  effective_enabled = ( (⋃_{P ∈ resolved_presets} skills(P)) ∪ manifest.skills.enabled ) \ manifest.skills.disabled
+  effective_enabled = ( (⋃_{P ∈ resolved_presets} P.skills) ∪ manifest.skills.enabled ) \ manifest.skills.disabled
   ```
 
 #### Exact Manifest & Disk Transition Rules (Idempotent)
@@ -245,9 +244,9 @@ Let:
      - Prune `S` from `skills.disabled` **only if** `!any_missing_preset && !covered_by_enabled_preset(S)`; otherwise leave `manifest` untouched.
 
 3. **Enable preset `P`**:
-   - If `P` is missing from local Skills Manager catalog: **Class A hard blocker**.
-   - If `P ∈ manifest.presets.enabled`: no-op on manifest; reconcile any `NeedRepair` members on disk.
-   - Else: add `P` to `manifest.presets.enabled` and materialize all `S ∈ skills(P) \ manifest.skills.disabled` (all-or-nothing preflight across all members).
+   - If `P` is missing from `registry.toml`: **Class A hard blocker**.
+   - If `P ∈ manifest.presets.enabled`: no-op on manifest; reconcile any `NeedRepair` member skills on disk (and stage/reconcile MCP members).
+   - Else: add `P`'s `name` to `manifest.presets.enabled` and materialize all `S ∈ P.skills \ manifest.skills.disabled` (all-or-nothing preflight across all member skills and MCP servers).
 
 4. **Disable preset `P`**:
    - Remove `P` from `manifest.presets.enabled`.
@@ -298,9 +297,9 @@ Let:
 | `Global Only` | `!in_eff && !in_ledger && !on_disk && !deployed_to.is_empty()` | Read-only visibility showing global agent badges. |
 | `Library Only` | `!in_eff && !in_ledger && !on_disk && deployed_to.is_empty()` | Available in central library to enable. |
 
-The shared Rust Library row model keys entries by kind and stable skill name or MCP ID. It compares saved and draft selection (including direct pins and exclusions), desired links, and queued targeted updates for Pending. Deployment repair uses saved state. Both interactive views consume these facts. For each selected MCP server the model accounts for all eligible clients, including uninspectable targets, and retains outstanding ownership work for other targets. Recovery takes precedence over an in-sync entry on the same target. The desktop item details show Mixed when target outcomes differ and No eligible target for an enabled server with no deployment destination or outstanding work.
+The shared Rust Library row model (`src/library.rs`) keys entries by `Kind::{Preset, Skill, McpServer}` and stable name/ID, storing combined preset membership (`PresetData { registry_id, skills, mcps }`) on `Kind::Preset` rows. It compares saved and draft selection (including direct pins and exclusions), desired links, and queued targeted updates for Pending. Deployment repair uses saved state. Both interactive views consume these facts. For each selected MCP server the model accounts for all eligible clients, including uninspectable targets, and retains outstanding ownership work for other targets. Recovery takes precedence over an in-sync entry on the same target. The desktop item details show Mixed when target outcomes differ and No eligible target for an enabled server with no deployment destination or outstanding work.
 
-Both frontends keep a Rust `DraftSnapshot` for the open project. It holds the manifest and ledger fingerprints, evaluated skills, registry read outcome, and native file observations for eligible or previously managed targets. Each toggle or TUI item Repair submits one intent. An MCP item plan limits native edits and ownership changes to the selected server or preset members. If an unrelated server has unresolved recovery in a shared native file, use `agent-env sync --mcp` to recover that file before retrying the item action. The executor compares the planned file operations with its locked preflight. Refresh builds a replacement snapshot. A manifest or ledger read failure leaves the previous view available, and a failed reload after an action restricts writes until a successful reload. A malformed registry blocks operations that require it. After partial completion the frontends report completed and outstanding operations and reload committed state. Recovery data persists on disk for retries. Closing the desktop window quits the app.
+Both frontends keep a Rust `DraftSnapshot` for the open project. It holds the manifest and ledger fingerprints, evaluated skills, registry read outcome, and native file observations for eligible or previously managed targets. Each toggle or TUI item Repair submits one intent. An MCP or preset item plan limits native edits and ownership changes to the selected server or preset's `mcps` (skipping the MCP phase entirely when a preset has zero MCP servers and no orphaned MCP cleanup). If an unrelated server has unresolved recovery in a shared native file, run `agent-env sync` to recover that file before retrying the item action. `PlannedMutation` carries the resolved `registry_path` so locked revalidation (`revalidate_under_lock`) reloads the same registry and compares both planned `target_manifest`/`skill_ops` and planned MCP file operations against the locked preflight. Refresh builds a replacement snapshot. A manifest or ledger read failure leaves the previous view available, and a failed reload after an action restricts writes until a successful reload. A malformed registry blocks operations that require it. After partial completion the frontends report completed and outstanding operations and reload committed state. Recovery data persists on disk for retries. Closing the desktop window quits the app.
 
 ---
 
@@ -324,7 +323,7 @@ Any violation is a **Class A unconditional hard blocker** — never bypassed by 
 
 | Class | Bypassable? | Conditions |
 |---|---|---|
-| **Class A — Unconditional Hard Blockers** | **NEVER** (not even with `--force`; CLI must never suggest `--force`; TUI shows error notice with no confirm button) | 1. **Missing source skill or preset**: Requested skill (`enable A B` where `B` is missing) or preset (`preset enable Missing`) is absent from local Skills Manager.<br>2. **Path containment / malformed path violation**: Section 5.1 check fails.<br>3. **Concurrent mutation / lock contention**: `.agent-env.lock` is held by another process, OR the manifest or a relevant state section changed between planning and commit. |
+| **Class A — Unconditional Hard Blockers** | **NEVER** (not even with `--force`; CLI must never suggest `--force`; TUI shows error notice with no confirm button) | 1. **Missing source skill, preset, or MCP server**: Requested skill (`enable A B` where `B` is missing) is absent from Skills Manager, or requested preset/server is absent from `registry.toml`.<br>2. **Path containment / malformed path violation**: Section 5.1 check fails.<br>3. **Concurrent mutation / lock contention**: `.agent-env.lock` is held by another process, OR the manifest, relevant state section, or `registry.toml` changed between planning and commit. |
 | **Class B — Confirmable Blockers** | **Yes** — via TUI Confirmation Dialog or CLI `--force`, **only when zero Class A blockers exist** | 1. **Unmanaged conflict**: Foreign file/dir/symlink at `<agent_skills_dir>/<name>`, or `Conflict (Unmanaged)` at `.agents/skills/<name>/` (`!in_ledger && live_hash != central_hash`).<br>2. **Edit-loss guard**: Deleting or overwriting a ledger-tracked `.agents/skills/<name>/` where `live_hash != deployed_hash && live_hash != central_hash`.<br>3. **Embedded Git repository**: Deleting or overwriting `.agents/skills/<name>/` when an embedded `.git` directory or worktree gitfile exists inside it (even if `live_hash == deployed_hash`). |
 
 ### 5.3 Three-Phase Transactional Execution Order
@@ -441,7 +440,7 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
 
 1. **CLI pre-flight & refresh safety**:
    - Pointing `$HOME` at an uninitialized temp dir fails pre-flight with zero files or directories created.
-   - Refreshing sequentially (`agents list`, `skills list`, `presets list`) against an initialized `skills-manager-cli >= 1.44.0` fixture creates zero new files, leaves central skill files byte-identical, and leaves all logical catalog/preset/agent/setting values unchanged (accounting for `skills-manager-cli`'s own `updated_at`/`added_at` reindex timestamps in `scenarios*`).
+   - Refreshing (`skills list`) against an initialized `skills-manager-cli >= 1.44.0` fixture creates zero new files, leaves central skill files byte-identical, and leaves all logical catalog/setting values unchanged (accounting for `skills-manager-cli`'s own `updated_at`/`added_at` reindex timestamps in `scenarios*`).
 2. **Missing preset safeguards (stale cleanup, override pruning, explicit disable & `.gitignore`)**:
    - Deploy preset `Rust` (`rust-best-practices`, `rust-review`) with `gitignore = true`, alongside an `Unmanaged` `.agents/skills/my-local-skill/SKILL.md`. Also enable preset `Jeffrey` and disable `rust-review` (`[skills] rust-review = false`).
    - Remove `Rust` from the local catalog and run `sync` + `agent-env preset disable Jeffrey`: verify (a) `Missing Preset` is reported and deployed `Rust` skills are preserved, (b) `rust-review = false` remains preserved in `[skills]`, and (c) the `.gitignore` block retains entries for the preserved copies, symlinks, and the shared state file (`git status` reports zero newly untracked managed files).
@@ -483,7 +482,8 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
 
 | Topic | Decision |
 |---|---|
-| Skills Manager integration | Sequential read-only `list` subprocess calls to bundled `skills-manager-cli >= 1.44.0 --json` (invoked without `--skills-root`, gated by pure read-only pre-flight checks on `$HOME/.skills-manager/skills-manager.db` + binary) |
+| Skills Manager integration | Read-only `skills-manager-cli >= 1.44.0 --json skills list` subprocess call (invoked without `--skills-root`, gated by pure read-only pre-flight checks on `$HOME/.skills-manager/skills-manager.db` + binary); Skills Manager presets are ignored |
+| Per-user registry | `$XDG_CONFIG_HOME/agent-env/registry.toml` (or `~/.config/agent-env/registry.toml`, lockfile `registry.toml.lock`) storing MCP servers and unified presets (`name` required non-empty & unique, `skills`, `mcps`) |
 | Deployment ledger | Local `.agent-env.lock` records deployed skill names, deployed SHA-256 hashes, and project-relative `links` |
 | Transaction, concurrency, blocker classes & containment | Persistent advisory lock (`.agent-env.lock`) + manifest/ledger snapshot check + full preflight re-check under lock (re-prompts TUI if a new edit/conflict appears while a dialog is open); Class A hard blockers vs. Class B confirmable blockers (including embedded `.git`); **manifest-first** atomic write and crash-reconciled recovery |
 | Missing preset safety | Any unresolved preset in `[presets]` (`Missing Preset`) blocks passive `sync` stale cleanup, preserves `[skills]` `false` overrides during preset disables, and retains managed `.gitignore` entries for deferred deployments; explicit `disable <skill>` records `<skill> = false` in `[skills]` and removes the guarded deployment |
@@ -498,43 +498,17 @@ planner and executor. The [archived implementation plan](plans/archive/mcp_imple
 
 ### 9.1 Commands and project data
 
-The [CLI reference](03_CLI_REFERENCE.md) defines selection and scope options.
-Unscoped selections match Skills Manager names and MCP registry IDs in the
-same plan. The locked recheck resolves the matches again before saving one
-manifest for the batch. Skill deployments are applied during the selection
-command. MCP deployments and ownership changes are applied at sync.
+The [CLI reference](03_CLI_REFERENCE.md) defines unified selection and sync commands (without `--skill` or `--mcp` scope flags).
+`enable` and `disable` match Skills Manager skill names and `registry.toml` MCP server names/IDs in the same plan; `preset` commands match unified presets in `registry.toml`. The locked recheck resolves the matches again before saving one manifest for the batch. Skill deployments are applied during the selection command. MCP deployments and ownership changes are applied at `agent-env sync`.
 
-MCP-scoped commands load only the Skills Manager agent catalog. MCP-only
-selection batches validate IDs under the project lock before saving the
-manifest. Relinquishment clears a conflicted record under lock and binds
-confirmation to the observed entry or its absence.
+Relinquishment (`agent-env relinquish`) clears a conflicted record under lock and binds confirmation to the observed entry or its absence. `agent-env check` reads only `registry.toml` (and `.agent-env.toml` when checking project selections) without invoking Skills Manager.
 
-Store MCP server selections and overrides in the `[mcps]` key-value table
-(`true` = enabled, `false` = disabled override) and share the unified `[presets]`
-table with Skills, using human-readable names (`name` when non-empty in
-`mcp.toml`, falling back to the registry key) so same-name Skill and MCP presets
-are represented by a single `[presets]` entry and GUI-generated UUIDs never
-appear in `.agent-env.toml`. Resolve the union of direct and known preset
-selections (mapping human-readable names back to internal registry IDs for native
-config deployment and ownership tracking), then subtract explicit `false`
-overrides. During cross-domain preset resolution, keys present in the Skills
-Manager catalog are not classified as missing MCP presets, and human-readable
-preset keys present in the MCP registry are not classified as missing skill
-presets. Store MCP ownership and pending writes in the `mcp` section of
-`.agent-env.lock`.
-The managed ignore block covers private state and staging files across all
-mutation scopes. Shared native config paths stay outside that block.
+Store MCP server selections and overrides in the `[mcps]` key-value table (`true` = enabled, `false` = disabled override) and unified preset selections in `[presets]`, using human-readable names (every preset in `registry.toml` has a required non-empty, unique trimmed `name`; MCP servers use `name` when non-empty, falling back to the registry key) so GUI-generated UUIDs never appear in `.agent-env.toml`. Each preset in `registry.toml` holds both `skills = [...]` and `mcps = [...]`. Resolve the union of direct and preset selections (mapping human-readable names back to internal registry IDs for native config deployment and ownership tracking), then subtract explicit `false` overrides. Store MCP ownership and pending writes in the `mcp` section of `.agent-env.lock`.
+The managed ignore block covers private state and staging files across all mutations. Shared native config paths stay outside that block.
 
 ### 9.2 Planning and rendering
 
-Extend `engine::plan::PlannedMutation` with an explicit sync scope and a list
-of native file edits. Dispatch the scope before loading domain-specific
-inputs. Skills-only operations skip the MCP registry and native config and
-preserve the MCP state section. MCP-only operations skip the skill tree and
-preserve the skills state section. Both scopes use the shared manifest, locked
-state file, and relevant Skills Manager agent data. When updating the managed
-`.gitignore` block, preserve the other scope's coverage. The rules for shared
-state and staging files come from their fixed paths.
+`engine::plan::PlannedMutation` plans skills and MCP together in a unified transaction (recording `registry_path` so locked revalidation reads the same registry). Projects with no active presets/MCP selections, no managed MCP entries, and no pending MCP recovery skip MCP native file planning cleanly. Interactive item actions scope reconciliation to the selected skill, MCP server, or preset's members (skipping MCP planning when a preset has zero MCP servers and no orphaned MCP cleanup). When updating the managed `.gitignore` block, preserve the other domain's coverage. The rules for shared state and staging files come from their fixed paths.
 
 Resolve eligible agents from the catalog and manifest, including agents with
 canonical skill directories. Report unresolved enabled presets separately
@@ -637,18 +611,18 @@ Antigravity IDE support is deferred to `skills-companion-t1-cargo-scaffold-antig
 Its earlier results are retained below for that follow-up.
 
 Record OS, client version, transport, credential mapping, eligibility, and
-observed result for each tested combination. The initial implementation uses
-versioned TOML at `$XDG_CONFIG_HOME/agent-env/mcp.toml` or
-`~/.config/agent-env/mcp.toml`. Server and preset IDs are table keys.
+observed result for each tested combination. The per-user registry uses
+versioned TOML at `$XDG_CONFIG_HOME/agent-env/registry.toml` or
+`~/.config/agent-env/registry.toml` (with lockfile `registry.toml.lock`). Server and preset IDs are table keys; presets define a required non-empty unique `name`, optional `description`, `skills = [...]`, and `mcps = [...]`.
 Connections distinguish stdio from Streamable HTTP and store credential
-references by environment variable name. The [README](../README.md#configure-the-per-user-mcp-registry-optional)
+references by environment variable name. The [README](../README.md#configure-the-per-user-registry-optional)
 shows the registry format and manual bootstrap. Enable additional mappings
 only after live verification. Validate the milestone against the
 [release scenarios](proposals/archive/mcp-support.md#acceptance-scenarios).
 
-The desktop MCP Library uses typed edits in `mcp::registry::editor`. A
-registry-local lock serializes writers. The writer compares file identity and
-bytes, validates the candidate with the shared registry parser, and synchronizes
+The desktop MCP Library and unified Preset page use typed edits in `mcp::registry::editor` (including `Edit::PresetMember` with `PresetMember::Skill` and `PresetMember::Mcp`). A
+registry-local lock (`registry.toml.lock`) serializes writers. The writer compares file identity and
+bytes, validates the candidate with the shared registry parser (rejecting empty or duplicate trimmed preset names and invalid IDs/skill names), and synchronizes
 a private sibling temporary file before atomically installing it.
 First creation uses a no-clobber install. The desktop commits valid preset
 text edits on blur or Enter, and commits server drafts through Save. **Add stdio server** and **Add HTTP server**

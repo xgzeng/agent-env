@@ -403,15 +403,14 @@ pub enum RegistryListing {
     Presets,
 }
 
-/// Formats registry items and their effective project status.
+/// Formats registry servers and their effective project status.
 #[must_use]
 pub fn registry_listing(
     registry: &registry::Registry,
     manifest: &Manifest,
-    catalog: &Catalog,
     listing: RegistryListing,
 ) -> String {
-    let selection = registry.selection(manifest, catalog);
+    let selection = registry.selection(manifest);
     let mut text = String::new();
     use std::fmt::Write;
     if matches!(listing, RegistryListing::All) {
@@ -431,23 +430,21 @@ pub fn registry_listing(
             );
         }
     }
-    for (id, preset) in &registry.presets {
-        let status = if manifest.presets.is_enabled(registry.preset_key(id)) {
-            "Enabled"
-        } else {
-            "Available"
-        };
-        let active = preset
-            .members
-            .intersection(&selection.enabled_servers)
-            .count();
-        let _ = writeln!(
-            text,
-            "MCP preset [{}] {}: {status} ({active}/{} members enabled)",
-            id,
-            preset.name.as_deref().unwrap_or(id),
-            preset.members.len()
-        );
+    if matches!(listing, RegistryListing::Presets) {
+        for (id, preset) in &registry.presets {
+            let status = if manifest.presets.is_enabled(registry.preset_key(id)) {
+                "Enabled"
+            } else {
+                "Available"
+            };
+            let active = preset.mcps.intersection(&selection.enabled_servers).count();
+            let _ = writeln!(
+                text,
+                "Preset {}: {status} ({active}/{} MCP servers enabled)",
+                preset.name,
+                preset.mcps.len()
+            );
+        }
     }
     text
 }

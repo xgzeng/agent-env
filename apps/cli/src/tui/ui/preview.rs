@@ -16,12 +16,7 @@ use super::status::{McpServerStatus, mcp_server_preset_names};
 pub(super) fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: Rect) -> u16 {
     let mut lines: Vec<Line<'_>> = Vec::new();
     match app.selected_item() {
-        Some(ListItem::Preset {
-            name,
-            missing,
-            mcp_id,
-        }) => append_preset_preview(app, name, *missing, mcp_id.as_deref(), &mut lines),
-        Some(ListItem::McpPreset { id }) => append_mcp_preset_preview(app, id, &mut lines),
+        Some(ListItem::Preset { name, .. }) => append_preset_preview(app, name, &mut lines),
         Some(ListItem::McpServer { id, .. }) => append_mcp_server_preview(app, id, &mut lines),
         Some(ListItem::Skill { name, .. }) => append_skill_preview(app, name, &mut lines),
         Some(ListItem::VirtualGroup { .. }) => {}
@@ -47,70 +42,10 @@ pub(super) fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: R
     max_scroll
 }
 
-fn append_preset_preview(
-    app: &AppState,
-    name: &str,
-    missing: bool,
-    mcp_id: Option<&str>,
-    lines: &mut Vec<Line<'_>>,
-) {
+fn append_preset_preview(app: &AppState, name: &str, lines: &mut Vec<Line<'_>>) {
+    let row = &app.library[&Kind::Preset][name];
     lines.push(Line::from(Span::styled(
-        if mcp_id.is_some() {
-            format!("Preset (S + M): {name}")
-        } else {
-            format!("Preset (S): {name}")
-        },
-        Style::default().add_modifier(Modifier::BOLD),
-    )));
-    if missing {
-        lines.push(Line::from(Span::styled(
-            "Status: Missing Preset (absent from local Skills Manager catalog)",
-            Style::default().fg(Color::Red),
-        )));
-    } else if let Some(preset) = app.catalog.find_preset(name) {
-        if let Some(desc) = &preset.description {
-            lines.push(Line::from(format!("Description: {desc}")));
-        }
-        lines.push(Line::from(format!(
-            "Skill preset enabled: {}",
-            app.manifest.presets.is_enabled(name)
-        )));
-        lines.push(Line::from(""));
-        lines.push(Line::from("Member skills (S):"));
-        if let Some(members) = app.state.preset_members.get(name) {
-            if members.is_empty() {
-                lines.push(Line::from("  (none)"));
-            }
-            for member in members {
-                let st = app
-                    .state
-                    .skills
-                    .get(member)
-                    .map_or("Unknown", |s| s.status.label());
-                lines.push(Line::from(format!("  - S {member}: {st}")));
-            }
-        }
-    }
-    if let Some(mcp_id) = mcp_id
-        && let Some(mcp_preset) = app.mcp_registry.presets.get(mcp_id)
-    {
-        let mcp_row = &app.library[&Kind::McpPreset][mcp_id];
-        lines.push(Line::from(""));
-        if let Some(desc) = &mcp_preset.description {
-            lines.push(Line::from(format!("MCP preset description: {desc}")));
-        }
-        lines.push(Line::from(format!(
-            "MCP preset enabled: {}",
-            mcp_row.draft.enabled
-        )));
-        append_mcp_preset_members(app, &mcp_preset.members, lines);
-    }
-}
-
-fn append_mcp_preset_preview(app: &AppState, id: &str, lines: &mut Vec<Line<'_>>) {
-    let row = &app.library[&Kind::McpPreset][id];
-    lines.push(Line::from(Span::styled(
-        format!("Preset (M): {}", app.mcp_preset_name(id)),
+        format!("Preset: {}", row.label),
         Style::default().add_modifier(Modifier::BOLD),
     )));
     if row.registry_unavailable {
@@ -118,21 +53,36 @@ fn append_mcp_preset_preview(app: &AppState, id: &str, lines: &mut Vec<Line<'_>>
             "Status: Registry unavailable",
             Style::default().fg(Color::Red),
         )));
-    } else if let Some(preset) = app.mcp_registry.presets.get(id) {
-        if let Some(desc) = &preset.description {
+    } else if !row.defined {
+        lines.push(Line::from(Span::styled(
+            "Status: Missing Preset (absent from local registry)",
+            Style::default().fg(Color::Red),
+        )));
+    } else {
+        if let Some(desc) = &row.description {
             lines.push(Line::from(format!("Description: {desc}")));
         }
         lines.push(Line::from(format!(
             "Enabled in project: {}",
             row.draft.enabled
         )));
-        lines.push(Line::from(""));
-        append_mcp_preset_members(app, &preset.members, lines);
-    } else {
-        lines.push(Line::from(Span::styled(
-            "Status: Missing Preset (absent from local MCP registry)",
-            Style::default().fg(Color::Red),
-        )));
+        if let Some(preset) = &row.preset {
+            lines.push(Line::from(""));
+            lines.push(Line::from("Member skills (S):"));
+            if preset.skills.is_empty() {
+                lines.push(Line::from("  (none)"));
+            }
+            for member in &preset.skills {
+                let st = app
+                    .state
+                    .skills
+                    .get(member)
+                    .map_or("Missing from Library", |s| s.status.label());
+                lines.push(Line::from(format!("  - S {member}: {st}")));
+            }
+            lines.push(Line::from(""));
+            append_mcp_preset_members(app, &preset.mcps, lines);
+        }
     }
 }
 
@@ -252,8 +202,9 @@ fn append_skill_preview(app: &AppState, name: &str, lines: &mut Vec<Line<'_>>) {
             lines.push(Line::from(format!("Source: {src_type}")));
         }
         lines.push(Line::from(format!("Central path: {}", cat.path.display())));
-        if !cat.presets.is_empty() {
-            lines.push(Line::from(format!("Presets: {}", cat.presets.join(", "))));
+        let presets = app.skill_preset_names(name);
+        if !presets.is_empty() {
+            lines.push(Line::from(format!("Presets: {}", presets.join(", "))));
         }
         if !cat.tags.is_empty() {
             lines.push(Line::from(format!("Tags: {}", cat.tags.join(", "))));
