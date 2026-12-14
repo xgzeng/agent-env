@@ -193,6 +193,10 @@ count, and latency. Mapped environment variables are resolved in memory for the
 handshake and never printed or written to disk. Exits nonzero if any checked
 server fails or is missing from the registry.
 
+In the interactive TUI (`agent-env`), enabled MCP servers are also checked
+automatically in the background when opening or updating a project; press `c`
+to recheck the selected MCP server (or all enabled MCP servers) on demand.
+
 ### relinquish
 
 ```text

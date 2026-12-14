@@ -194,13 +194,13 @@ fn render_footer(frame: &mut Frame<'_>, app: &AppState, area: Rect) {
                 .selected_item()
                 .is_some_and(|item| app.preset_is_folded(item).is_some()) =>
         {
-            "j/k: move · ←/→: fold/unfold · Enter: preview · Space: toggle · r: repair · /: search · t: status · Ctrl+1-9: agents · ?: help"
+            "j/k: move · ←/→: fold/unfold · Enter: preview · Space: toggle · r: repair · c: check MCP · /: search · t: status · Ctrl+1-9: agents · ?: help"
         }
         ViewMode::List => {
-            "j/k: move · Enter: preview · Space: toggle · r: repair · /: search · t: status · Ctrl+1-9: agents · ?: help"
+            "j/k: move · Enter: preview · Space: toggle · r: repair · c: check MCP · /: search · t: status · Ctrl+1-9: agents · ?: help"
         }
         ViewMode::Preview => {
-            "j/k: scroll · J/K: page · g: top · Space: toggle · r: repair · Ctrl+1-9: agents · Esc: back · ?: help"
+            "j/k: scroll · J/K: page · g: top · Space: toggle · r: repair · c: check MCP · Ctrl+1-9: agents · Esc: back · ?: help"
         }
     };
     let toast = app

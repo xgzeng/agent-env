@@ -3,6 +3,7 @@
 pub mod capabilities;
 pub mod commands;
 pub mod exec;
+pub mod health;
 pub mod journal;
 pub mod paths;
 pub mod plan;

@@ -81,6 +81,11 @@ const IMPORT_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>
 </svg>"#;
 
+const REFRESH_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+</svg>"#;
+
 macro_rules! vendor_logo {
     ($name:literal) => {{
         static URI: LazyLock<String> = LazyLock::new(|| {
@@ -302,6 +307,12 @@ pub(crate) fn plus_icon(size_px: f32) -> impl IntoElement {
 
 pub(crate) fn import_icon(size_px: f32) -> impl IntoElement {
     svg(ImageSrc::svg_markup(IMPORT_ICON))
+        .w(px(size_px))
+        .h(px(size_px))
+}
+
+pub(crate) fn refresh_icon(size_px: f32) -> impl IntoElement {
+    svg(ImageSrc::svg_markup(REFRESH_ICON))
         .w(px(size_px))
         .h(px(size_px))
 }

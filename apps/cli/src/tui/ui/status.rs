@@ -7,6 +7,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use agent_env::engine::{EvaluatedSkill, RepairReason, SkillProvenance, SkillStatus};
 use agent_env::library::{Kind, Row, TargetStatus};
 use agent_env::mcp::McpSelection;
+use agent_env::mcp::health::Availability;
 
 use crate::tui::app::{AppState, ListItem};
 
@@ -307,6 +308,28 @@ fn describe_preset_status(app: &AppState, name: &str) -> SelectedStatusLine {
     }
 
     let counts = preset_counts(app, name, &app.mcp_selection());
+    let unavailable_mcps = app
+        .library_row(Kind::Preset, name)
+        .and_then(|r| r.preset.as_ref())
+        .map(|preset| {
+            let selection = app.mcp_selection();
+            preset
+                .mcps
+                .iter()
+                .filter(|id| {
+                    selection.enabled_servers.contains(*id)
+                        && app
+                            .mcp_server_health(id)
+                            .is_some_and(|h| h.availability() == Availability::Unavailable)
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    let unavailable_note = if unavailable_mcps > 0 {
+        format!(", {unavailable_mcps} MCP unavailable")
+    } else {
+        String::new()
+    };
     let summary = match (counts.skill_total > 0, counts.mcp_total > 0) {
         (true, true) => format!(
             "{}/{} skill(s), {}/{} MCP server(s)",
@@ -330,9 +353,14 @@ fn describe_preset_status(app: &AppState, name: &str) -> SelectedStatusLine {
                 (
                     Color::Yellow,
                     format!(
-                        "{summary} active, {} drifted/need repair (r to repair)",
+                        "{summary} active, {} drifted/need repair (r to repair){unavailable_note}",
                         counts.drifted
                     ),
+                )
+            } else if unavailable_mcps > 0 {
+                (
+                    Color::Red,
+                    format!("{summary} active{unavailable_note} (c to recheck)"),
                 )
             } else {
                 (Color::Green, format!("{summary} active and in sync"))
@@ -350,6 +378,9 @@ fn describe_preset_status(app: &AppState, name: &str) -> SelectedStatusLine {
             }
             if counts.drifted > 0 {
                 notes.push(format!("{} drifted/need repair", counts.drifted));
+            }
+            if unavailable_mcps > 0 {
+                notes.push(format!("{unavailable_mcps} MCP unavailable"));
             }
             SelectedStatusLine {
                 subject,
@@ -402,6 +433,14 @@ fn describe_mcp_server_status(app: &AppState, id: &str) -> SelectedStatusLine {
         parts.push(format!("via preset {}", active_presets.join(", ")));
     } else if row.draft.direct {
         parts.push("explicitly enabled".to_string());
+    }
+    if let Some(health) = app.mcp_server_health(id) {
+        let live = match health.availability() {
+            Availability::Checking => "checking availability…".to_owned(),
+            Availability::Available => format!("live: {}", health.summary_line()),
+            Availability::Unavailable => format!("live: Unavailable — {}", health.summary_line()),
+        };
+        parts.push(live);
     }
 
     SelectedStatusLine {

@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 use agent_env::library::Kind;
+use agent_env::mcp::health::Availability;
 use agent_env::mcp::registry::Connection;
 
 use crate::tui::app::{AppState, ListItem};
@@ -100,8 +101,14 @@ fn append_mcp_preset_members(
         let member_row = &app.library[&Kind::McpServer][member];
         let defined = app.mcp_registry.servers.contains_key(member);
         let st = McpServerStatus::classify(member_row, defined).preview_label();
+        let health_suffix = match app.mcp_server_health(member).map(|h| h.availability()) {
+            Some(Availability::Checking) => " [Checking…]",
+            Some(Availability::Available) => " [Available]",
+            Some(Availability::Unavailable) => " [Unavailable]",
+            None => "",
+        };
         lines.push(Line::from(format!(
-            "  - M {}: {st}",
+            "  - M {}: {st}{health_suffix}",
             app.mcp_server_name(member)
         )));
     }
@@ -118,6 +125,26 @@ fn append_mcp_server_preview(app: &AppState, id: &str, lines: &mut Vec<Line<'_>>
         "Status: {}",
         McpServerStatus::classify(row, server.is_some()).preview_label()
     )));
+    if server.is_some() {
+        let (avail_text, avail_color) = match app.mcp_server_health(id) {
+            Some(health) => match health.availability() {
+                Availability::Checking => ("Checking…".to_owned(), Color::Cyan),
+                Availability::Available => (
+                    format!("Available — {}", health.summary_line()),
+                    Color::Green,
+                ),
+                Availability::Unavailable => (
+                    format!("Unavailable — {}", health.summary_line()),
+                    Color::Red,
+                ),
+            },
+            None => ("Not checked (press c to check)".to_owned(), Color::DarkGray),
+        };
+        lines.push(Line::from(vec![
+            Span::raw("Availability: "),
+            Span::styled(avail_text, Style::default().fg(avail_color)),
+        ]));
+    }
     if let Some(server) = server {
         if let Some(desc) = &server.description {
             lines.push(Line::from(format!("Description: {desc}")));

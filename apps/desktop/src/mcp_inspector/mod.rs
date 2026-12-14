@@ -37,6 +37,7 @@ pub(crate) enum Tab {
 pub(crate) struct Session {
     pub run_id: u64,
     pub origin: Origin,
+    pub server_id: Option<String>,
     pub server_name: String,
     pub server: Server,
     pub running: bool,
@@ -44,11 +45,17 @@ pub(crate) struct Session {
 }
 
 /// Opens the MCP inspector for a server and starts an asynchronous capability inspection.
-pub(crate) fn open(ui: &Ui, origin: Origin, server_name: String, server: Server) {
+pub(crate) fn open(
+    ui: &Ui,
+    origin: Origin,
+    server_id: Option<String>,
+    server_name: String,
+    server: Server,
+) {
     ui.inspector_tab.set(Tab::Overview);
     ui.inspector_query.set(String::new());
     ui.inspector_expanded.set(BTreeSet::new());
-    start_inspection(ui, origin, server_name, server);
+    start_inspection(ui, origin, server_id, server_name, server);
 }
 
 /// Re-runs the live inspection for the currently active inspector session.
@@ -58,17 +65,24 @@ pub(crate) fn reinspect(ui: &Ui) {
         workspace.mcp_inspector.as_ref().map(|session| {
             (
                 session.origin.clone(),
+                session.server_id.clone(),
                 session.server_name.clone(),
                 session.server.clone(),
             )
         })
     };
-    if let Some((origin, server_name, server)) = target {
-        start_inspection(ui, origin, server_name, server);
+    if let Some((origin, server_id, server_name, server)) = target {
+        start_inspection(ui, origin, server_id, server_name, server);
     }
 }
 
-fn start_inspection(ui: &Ui, origin: Origin, server_name: String, server: Server) {
+fn start_inspection(
+    ui: &Ui,
+    origin: Origin,
+    server_id: Option<String>,
+    server_name: String,
+    server: Server,
+) {
     let mut run_id = 0;
     ui.edit(|w| {
         w.inspect_seq += 1;
@@ -76,6 +90,7 @@ fn start_inspection(ui: &Ui, origin: Origin, server_name: String, server: Server
         w.mcp_inspector = Some(Session {
             run_id,
             origin,
+            server_id: server_id.clone(),
             server_name,
             server: server.clone(),
             running: true,
@@ -83,6 +98,7 @@ fn start_inspection(ui: &Ui, origin: Origin, server_name: String, server: Server
         });
     });
 
+    let connection = server.connection.clone();
     ui.spawn_blocking(
         move || probe::inspect_server(&server, probe::INSPECT_TIMEOUT),
         move |w| {
@@ -91,6 +107,10 @@ fn start_inspection(ui: &Ui, origin: Origin, server_name: String, server: Server
                 .is_some_and(|s| s.run_id == run_id && s.running)
         },
         move |w, report| {
+            if let Some(id) = &server_id {
+                w.health
+                    .record_outcome(id, connection, report.to_probe_outcome());
+            }
             if let Some(session) = &mut w.mcp_inspector
                 && session.run_id == run_id
             {

@@ -15,7 +15,7 @@ pub(super) struct ProbeState {
     pub(super) outcome: Option<probe::ProbeOutcome>,
 }
 
-pub(super) fn start_probe(ui: &Ui, server_name: String, server: Server) {
+pub(super) fn start_probe(ui: &Ui, server_id: Option<String>, server_name: String, server: Server) {
     let mut run_id = 0;
     ui.edit(|w| {
         w.registry.probe_seq += 1;
@@ -27,6 +27,7 @@ pub(super) fn start_probe(ui: &Ui, server_name: String, server: Server) {
             outcome: None,
         });
     });
+    let connection = server.connection.clone();
     ui.spawn_blocking(
         move || probe::check_server(&server, probe::DEFAULT_TIMEOUT),
         move |w| {
@@ -36,6 +37,9 @@ pub(super) fn start_probe(ui: &Ui, server_name: String, server: Server) {
                 .is_some_and(|s| s.run_id == run_id && s.running)
         },
         move |w, outcome| {
+            if let Some(id) = &server_id {
+                w.health.record_outcome(id, connection, outcome.clone());
+            }
             if let Some(state) = &mut w.registry.probe
                 && state.run_id == run_id
             {

@@ -1540,3 +1540,146 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
             .any(|item| matches!(item, ListItem::McpServer { id, .. } if id == docs_uid))
     );
 }
+
+#[test]
+fn tui_background_mcp_health_checks_enabled_servers_and_supports_manual_c_recheck() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use agent_env::mcp::health::{Availability, HealthMonitor, MonitorConfig, ProberFn};
+    use agent_env::mcp::probe::ProbeOutcome;
+    use agent_env::mcp::registry::Connection;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("repo");
+    fs::create_dir_all(&project).unwrap();
+    let registry_path = tmp.path().join("registry.toml");
+    fs::write(
+        &registry_path,
+        r#"version = 1
+[servers.live_srv]
+name = "Live Server"
+description = "Healthy MCP"
+[servers.live_srv.connection]
+transport = "stdio"
+command = "ok-bin"
+
+[servers.down_srv]
+name = "Down Server"
+description = "Broken MCP"
+[servers.down_srv.connection]
+transport = "stdio"
+command = "broken-bin"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        project.join(".agent-env.toml"),
+        "version = 1\n[mcps]\nlive_srv = true\n",
+    )
+    .unwrap();
+
+    // Provide codex so enabled server is in sync rather than NoTarget.
+    let catalog = Catalog {
+        installed_agents: ["codex".into()].into(),
+        skills: Vec::new(),
+    };
+    let mut app = AppState::new_with_protected(&project, catalog, None, vec![]).unwrap();
+    app.set_mcp_registry_path(registry_path);
+
+    let prober: ProberFn = Arc::new(|server, _| match &server.connection {
+        Connection::Stdio { command, .. } if command == "ok-bin" => ProbeOutcome::connected(
+            Some("ok-mcp".into()),
+            Some("1.0".into()),
+            Some(3),
+            Duration::from_millis(4),
+        ),
+        _ => ProbeOutcome::failed("missing binary", Duration::from_millis(2)),
+    });
+    app.set_health_monitor(HealthMonitor::with_prober(
+        MonitorConfig {
+            timeout: Duration::from_secs(2),
+            concurrency: 2,
+            ttl: Duration::from_secs(60),
+        },
+        prober,
+    ));
+
+    // Only enabled server (`live_srv`) is queued automatically; disabled (`down_srv`) is untouched.
+    app.enable_background_mcp_health();
+    assert!(app.mcp_server_health("live_srv").is_some());
+    assert!(app.mcp_server_health("down_srv").is_none());
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app
+        .mcp_server_health("live_srv")
+        .is_some_and(|e| e.checking)
+    {
+        app.poll_mcp_health();
+        assert!(Instant::now() < deadline, "live_srv health check timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        app.mcp_server_health("live_srv").map(|e| e.availability()),
+        Some(Availability::Available)
+    );
+    assert!(app.mcp_server_health("down_srv").is_none());
+
+    // Select `live_srv` and verify Preview shows live availability alongside Status.
+    let live_idx = app
+        .filtered_items
+        .iter()
+        .position(|item| matches!(item, ListItem::McpServer { id, .. } if id == "live_srv"))
+        .expect("live_srv row");
+    app.select_index(live_idx);
+    let list_buf = render_to_test_buffer(&app, 120, 26);
+    let list_text: String = list_buf.content().iter().map(|c| c.symbol()).collect();
+    assert!(list_text.contains("live: Connected"), "{list_text}");
+
+    handle_key_event(&mut app, key(KeyCode::Enter));
+    let preview_buf = render_to_test_buffer(&app, 120, 26);
+    let preview_text: String = preview_buf.content().iter().map(|c| c.symbol()).collect();
+    assert!(
+        preview_text.contains("Availability: Available"),
+        "{preview_text}"
+    );
+    handle_key_event(&mut app, key(KeyCode::Esc));
+
+    // Select disabled `down_srv` and press `c` to force-check it on demand.
+    let down_idx = app
+        .filtered_items
+        .iter()
+        .position(|item| matches!(item, ListItem::McpServer { id, .. } if id == "down_srv"))
+        .expect("down_srv row");
+    app.select_index(down_idx);
+    handle_key_event(&mut app, key(KeyCode::Char('c')));
+    assert!(app.mcp_server_health("down_srv").is_some());
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while app
+        .mcp_server_health("down_srv")
+        .is_some_and(|e| e.checking)
+    {
+        app.poll_mcp_health();
+        assert!(Instant::now() < deadline, "down_srv health check timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        app.mcp_server_health("down_srv").map(|e| e.availability()),
+        Some(Availability::Unavailable)
+    );
+
+    let list_buf = render_to_test_buffer(&app, 120, 26);
+    let list_text: String = list_buf.content().iter().map(|c| c.symbol()).collect();
+    assert!(list_text.contains("Unavailable"), "{list_text}");
+    assert!(list_text.contains("missing binary"), "{list_text}");
+
+    handle_key_event(&mut app, key(KeyCode::Enter));
+    let preview_buf = render_to_test_buffer(&app, 120, 26);
+    let preview_text: String = preview_buf.content().iter().map(|c| c.symbol()).collect();
+    assert!(
+        preview_text.contains("Availability: Unavailable"),
+        "{preview_text}"
+    );
+    assert!(preview_text.contains("missing binary"), "{preview_text}");
+}

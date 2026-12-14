@@ -14,6 +14,7 @@ use agent_env::engine::{ExecutionSummary, ProjectState};
 use agent_env::hash::{SkillDoc, parse_skill_md};
 pub use agent_env::library::StatusFilter;
 use agent_env::library::{self, Kind, Row, Rows, Snapshot};
+use agent_env::mcp::health::{HealthEntry, HealthMonitor};
 use agent_env::mcp::registry::Registry;
 use agent_env::skills_manager::{Catalog, load_catalog};
 
@@ -114,6 +115,8 @@ pub struct AppState {
     pub(super) registry_path: Option<PathBuf>,
     pub(super) mcp_registry: Registry,
     pub(super) mcp_plan: Option<agent_env::mcp::plan::Plan>,
+    mcp_health: HealthMonitor,
+    auto_check_mcp: bool,
     matcher: Matcher,
 }
 
@@ -239,6 +242,8 @@ impl AppState {
             registry_path,
             mcp_registry,
             mcp_plan: plan.mcp,
+            mcp_health: HealthMonitor::default(),
+            auto_check_mcp: false,
             matcher: Matcher::new(MatcherConfig::DEFAULT),
         };
         app.rebuild_library();
@@ -291,7 +296,110 @@ impl AppState {
         self.mcp_plan = plan.mcp;
         self.cached_skill_doc = None;
         self.rebuild_library();
+        if self.auto_check_mcp {
+            self.sync_mcp_health_checks(false);
+        }
         Ok(())
+    }
+
+    /// Enables automatic background availability checks for enabled MCP servers in this project.
+    pub fn enable_background_mcp_health(&mut self) {
+        self.auto_check_mcp = true;
+        self.sync_mcp_health_checks(false);
+    }
+
+    #[cfg(test)]
+    pub fn set_health_monitor(&mut self, monitor: HealthMonitor) {
+        self.mcp_health = monitor;
+    }
+
+    /// Drains finished background MCP availability checks without blocking.
+    ///
+    /// Returns `true` if any server's availability state changed and the UI should redraw.
+    pub fn poll_mcp_health(&mut self) -> bool {
+        self.mcp_health.drain()
+    }
+
+    /// Returns the cached live availability entry for an MCP server if its definition matches.
+    #[must_use]
+    pub fn mcp_server_health(&self, id: &str) -> Option<&HealthEntry> {
+        let server = self.mcp_registry.servers.get(id)?;
+        self.mcp_health.get(id, &server.connection)
+    }
+
+    /// Prunes deleted server IDs and schedules background checks for currently enabled MCP servers.
+    pub fn sync_mcp_health_checks(&mut self, force: bool) -> bool {
+        let keep: BTreeSet<String> = self.mcp_registry.servers.keys().cloned().collect();
+        self.mcp_health.prune(&keep);
+        let selection = self.mcp_selection();
+        let targets: Vec<(&str, &agent_env::mcp::registry::Server)> = selection
+            .enabled_servers
+            .iter()
+            .filter_map(|id| {
+                self.mcp_registry
+                    .servers
+                    .get_key_value(id)
+                    .map(|(k, v)| (k.as_str(), v))
+            })
+            .collect();
+        if force {
+            self.mcp_health.force_check(targets)
+        } else {
+            self.mcp_health.ensure_checked(targets)
+        }
+    }
+
+    /// Force-checks the selected MCP server (or preset's MCP servers), else all enabled servers.
+    pub fn check_selected_or_enabled_mcp(&mut self) {
+        match self.selected_item().cloned() {
+            Some(ListItem::McpServer { id, .. }) => {
+                if let Some(server) = self.mcp_registry.servers.get(&id).cloned() {
+                    let name = self.mcp_server_name(&id).to_owned();
+                    self.mcp_health.force_check([(id.as_str(), &server)]);
+                    self.toast = Some(format!("Checking MCP server '{name}'…"));
+                } else {
+                    self.toast = Some("Selected MCP server is missing from registry.".into());
+                }
+            }
+            Some(ListItem::Preset { name, .. }) => {
+                let members: Vec<(String, agent_env::mcp::registry::Server)> = self
+                    .library_row(Kind::Preset, &name)
+                    .and_then(|row| row.preset.as_ref())
+                    .into_iter()
+                    .flat_map(|preset| preset.mcps.iter())
+                    .filter_map(|id| {
+                        self.mcp_registry
+                            .servers
+                            .get(id)
+                            .map(|srv| (id.clone(), srv.clone()))
+                    })
+                    .collect();
+                if members.is_empty() {
+                    self.check_all_enabled_mcp();
+                } else {
+                    let count = members.len();
+                    self.mcp_health
+                        .force_check(members.iter().map(|(id, srv)| (id.as_str(), srv)));
+                    self.toast = Some(format!("Checking {count} MCP server(s) in '{name}'…"));
+                }
+            }
+            _ => self.check_all_enabled_mcp(),
+        }
+    }
+
+    fn check_all_enabled_mcp(&mut self) {
+        let count = self
+            .mcp_selection()
+            .enabled_servers
+            .iter()
+            .filter(|id| self.mcp_registry.servers.contains_key(*id))
+            .count();
+        if count == 0 {
+            self.toast = Some("No enabled MCP servers to check.".into());
+            return;
+        }
+        self.sync_mcp_health_checks(true);
+        self.toast = Some(format!("Checking {count} enabled MCP server(s)…"));
     }
 
     pub fn set_mcp_registry_path(&mut self, path: PathBuf) {
@@ -313,7 +421,11 @@ impl AppState {
     pub fn refresh_from_skills_manager(&mut self) -> anyhow::Result<()> {
         let catalog = load_catalog(self.cli_override.as_deref())?;
         let protected = catalog.default_protected_paths();
-        self.reload(catalog, protected, self.registry_path.clone())
+        self.reload(catalog, protected, self.registry_path.clone())?;
+        if self.auto_check_mcp {
+            self.sync_mcp_health_checks(true);
+        }
+        Ok(())
     }
 
     pub(super) fn library_row(&self, kind: Kind, id: &str) -> Option<&Row> {

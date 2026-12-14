@@ -128,6 +128,7 @@ pub(super) fn render_help_modal(frame: &mut Frame<'_>) {
         Line::from("Filter: / or click to type · Enter keep · Esc clear"),
         Line::from("Status: t or click to open · ↑/↓ select · Enter apply · Esc close"),
         Line::from("Project: ←/→ fold/unfold preset · Space toggle · r repair selected item"),
+        Line::from("MCP: c check selected or enabled MCP server(s)"),
         Line::from("Agents: Ctrl+1..9 or click in Agents pane to enable/disable"),
         Line::from("Git: Ctrl+g or click Git status in Agents pane to toggle .gitignore"),
         Line::from("Refresh: R reread the catalog and project"),

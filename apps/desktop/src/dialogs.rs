@@ -109,8 +109,15 @@ pub(crate) fn registry_prompt(ui: &Ui, prompt: &RegistryPrompt) -> impl IntoElem
             confirm.edit(|w| match w.registry_prompt.take() {
                 Some(RegistryPrompt::Discard(destination)) => w.navigate(destination),
                 Some(RegistryPrompt::Delete(item, _)) => {
-                    let is_preset = matches!(item, registry::Delete::Preset(_));
+                    let deleted_server_id = match &item {
+                        registry::Delete::Server(id) => Some(id.clone()),
+                        registry::Delete::Preset(_) => None,
+                    };
+                    let is_preset = deleted_server_id.is_none();
                     if w.registry.delete(item) {
+                        if let Some(id) = deleted_server_id {
+                            w.health.invalidate(&id);
+                        }
                         if is_preset {
                             w.navigate(Destination::Presets);
                         } else {

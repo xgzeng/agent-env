@@ -1,6 +1,7 @@
 //! Project detail router and card-based Project MCP Server detail view.
 
 use agent_env::library::{Kind, Row, Rows};
+use agent_env::mcp::health::{Availability, HealthEntry, HealthMonitor};
 use agent_env::mcp::registry::{Connection, Server};
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
@@ -171,8 +172,95 @@ fn project_mcp_status_card(
     card
 }
 
-fn server_definition_card(server: &Server) -> impl IntoElement + use<> {
+fn server_definition_card(
+    ui: &Ui,
+    id: &str,
+    server: &Server,
+    health: Option<&HealthEntry>,
+) -> impl IntoElement + use<> {
     let mut card = ui::section_card("Server");
+    let checking = health.is_some_and(|entry| entry.availability() == Availability::Checking);
+    let check_ui = ui.clone();
+    let check_id = id.to_owned();
+    let check_server = server.clone();
+    let check_button = button()
+        .app_class(ui::PRESSABLE)
+        .test_id("project-mcp-recheck")
+        .disabled(checking)
+        .h(px(28.0))
+        .px(px(10.0))
+        .flex_row()
+        .items_center()
+        .gap(px(5.0))
+        .rounded_md()
+        .border_1()
+        .border_color(ui::WORKSPACE_BORDER)
+        .bg(ui::WORKSPACE_SURFACE)
+        .on_press(move || {
+            check_ui.edit(|w| {
+                w.health.force_check([(check_id.as_str(), &check_server)]);
+            });
+        })
+        .child(ui::refresh_icon(12.0))
+        .child(
+            text(if checking {
+                "Checking…"
+            } else if health.is_some() {
+                "Recheck"
+            } else {
+                "Check"
+            })
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM),
+        );
+
+    let availability_content =
+        if let Some(entry) = health {
+            let mut row =
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(ui::availability_badge(
+                        entry,
+                        Some("project-mcp-detail-availability"),
+                    ));
+            if !entry.checking {
+                let is_unavailable = entry.availability() == Availability::Unavailable;
+                row = row.child(text(entry.summary_line()).text_size(px(12.5)).text_color(
+                    move || {
+                        if is_unavailable {
+                            ui::ERROR_FOREGROUND
+                        } else {
+                            theme().muted_foreground
+                        }
+                    },
+                ));
+            }
+            row.child(check_button).into_element()
+        } else {
+            view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    text("Not checked")
+                        .text_size(px(12.5))
+                        .text_color(|| theme().muted_foreground),
+                )
+                .child(check_button)
+                .into_element()
+        };
+
+    card = card.child(ui::kv_custom_row(
+        "Availability",
+        META_LABEL_WIDTH,
+        false,
+        availability_content,
+    ));
+
     match &server.connection {
         Connection::Stdio { env, .. } => {
             card = card
@@ -239,7 +327,13 @@ fn server_definition_card(server: &Server) -> impl IntoElement + use<> {
     card
 }
 
-fn project_mcp_page(ui: &Ui, p: &Project, rows: &Rows, id: &str) -> impl IntoElement + use<> {
+fn project_mcp_page(
+    ui: &Ui,
+    p: &Project,
+    rows: &Rows,
+    id: &str,
+    health: &HealthMonitor,
+) -> impl IntoElement + use<> {
     let row = rows.get(&Kind::McpServer).and_then(|group| group.get(id));
     let label = p.mcp_label(Kind::McpServer, id).to_owned();
     let back = ui.clone();
@@ -304,6 +398,7 @@ fn project_mcp_page(ui: &Ui, p: &Project, rows: &Rows, id: &str) -> impl IntoEle
     if let Some(srv) = server {
         let inspect_ui = ui.clone();
         let inspect_root = p.root.clone();
+        let inspect_id = id.to_owned();
         let inspect_name = label.clone();
         let inspect_server = srv.clone();
         trailing = trailing.child(
@@ -325,6 +420,7 @@ fn project_mcp_page(ui: &Ui, p: &Project, rows: &Rows, id: &str) -> impl IntoEle
                         mcp_inspector::Origin::Project {
                             root: inspect_root.clone(),
                         },
+                        Some(inspect_id.clone()),
                         inspect_name.clone(),
                         inspect_server.clone(),
                     );
@@ -410,18 +506,24 @@ fn project_mcp_page(ui: &Ui, p: &Project, rows: &Rows, id: &str) -> impl IntoEle
         .child(project_mcp_status_card(ui, p, rows, id, row, status_text));
 
     if let Some(srv) = server {
-        body = body.child(server_definition_card(srv));
+        let entry = health.get(id, &srv.connection);
+        body = body.child(server_definition_card(ui, id, srv, entry));
     }
 
     scroll().flex_1().child(body)
 }
 
-pub(crate) fn page(ui: &Ui, p: &Project, detail: &Detail) -> impl IntoElement + use<> {
+pub(crate) fn page(
+    ui: &Ui,
+    p: &Project,
+    detail: &Detail,
+    health: &HealthMonitor,
+) -> impl IntoElement + use<> {
     let rows = p.library();
     let Detail::Item(kind, id) = detail;
     match kind {
         Kind::Skill => crate::skills::project_skill_page(ui, p, &rows, id).into_element(),
         Kind::Preset => crate::presets::project_preset_page(ui, p, &rows, id).into_element(),
-        Kind::McpServer => project_mcp_page(ui, p, &rows, id).into_element(),
+        Kind::McpServer => project_mcp_page(ui, p, &rows, id, health).into_element(),
     }
 }

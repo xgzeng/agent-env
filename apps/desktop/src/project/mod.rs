@@ -48,7 +48,11 @@ impl Project {
         )
     }
 
-    fn with_catalog(path: &Path, catalog: Catalog, registry_path: PathBuf) -> Result<Self, String> {
+    pub(crate) fn with_catalog(
+        path: &Path,
+        catalog: Catalog,
+        registry_path: PathBuf,
+    ) -> Result<Self, String> {
         let root = path.canonicalize().map_err(|e| e.to_string())?;
         let protected = catalog.default_protected_paths();
         let snapshot = DraftSnapshot::load(&root, &catalog, Some(&registry_path), &protected)
@@ -133,6 +137,24 @@ impl Project {
         self.snapshot
             .registry()
             .and_then(registry::RegistryLoad::registry)
+    }
+
+    /// Returns all defined registry MCP servers currently enabled in this project.
+    pub fn enabled_mcp_servers(&self) -> Vec<(&str, &registry::Server)> {
+        let Some(registry) = self.registry() else {
+            return Vec::new();
+        };
+        let selection = registry.selection(&self.plan.target_manifest);
+        selection
+            .enabled_servers
+            .into_iter()
+            .filter_map(|id| {
+                registry
+                    .servers
+                    .get_key_value(&id)
+                    .map(|(k, v)| (k.as_str(), v))
+            })
+            .collect()
     }
 
     pub fn refresh(&mut self) -> Result<(), String> {

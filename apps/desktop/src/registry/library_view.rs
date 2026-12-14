@@ -1,12 +1,12 @@
 //! MCP Library browse page and server summary cards.
 
+use agent_env::mcp::health::{HealthEntry, HealthMonitor};
 use agent_env::mcp::registry::{Connection, Registry, Server, Transport};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::editor::{Delete, Editor, Page};
 use super::navigate;
-use super::probe::{probe_banner, start_probe};
 use crate::{Ui, mcp_inspector, ui};
 
 pub(crate) fn server_summary(server: &Server) -> String {
@@ -61,6 +61,7 @@ fn server_card(
     id: &str,
     server: &Server,
     presets: Vec<&str>,
+    health: Option<&HealthEntry>,
     stale: bool,
 ) -> impl IntoElement + use<> {
     let name = server.display_name("Unnamed server").to_owned();
@@ -75,10 +76,11 @@ fn server_card(
     let edit_nav = navigate(ui, Page::Server(id.to_owned()));
     let card_nav = navigate(ui, Page::Server(id.to_owned()));
     let inspect_ui = ui.clone();
+    let inspect_id = id.to_owned();
     let inspect_name = name.clone();
     let inspect_server = server.clone();
     let check_ui = ui.clone();
-    let check_name = name.clone();
+    let check_id = id.to_owned();
     let check_server = server.clone();
     let delete_ui = ui.clone();
     let delete_id = id.to_owned();
@@ -119,6 +121,12 @@ fn server_card(
                 .text_size(px(11.5))
                 .text_color(|| theme().muted_foreground),
         );
+    }
+    if let Some(entry) = health {
+        footer = footer.child(ui::availability_badge(
+            entry,
+            Some(&format!("mcp-card-availability/{id}")),
+        ));
     }
 
     let top_row = view()
@@ -164,11 +172,16 @@ fn server_card(
                 mcp_inspector::open(
                     &inspect_ui,
                     mcp_inspector::Origin::Library,
+                    Some(inspect_id.clone()),
                     inspect_name.clone(),
                     inspect_server.clone(),
                 );
             },
-            move || start_probe(&check_ui, check_name.clone(), check_server.clone()),
+            move || {
+                check_ui.edit(|w| {
+                    w.health.force_check([(check_id.as_str(), &check_server)]);
+                });
+            },
             move || {
                 delete_ui.edit(|w| w.confirm_registry_delete(Delete::Server(delete_id.clone())));
             },
@@ -205,36 +218,76 @@ pub(super) fn library_body(
     ui: &Ui,
     editor: &Editor,
     registry: &Registry,
+    health: &HealthMonitor,
 ) -> impl IntoElement + use<> {
     let total = registry.servers.len();
     let preset_count = registry.presets.len();
+    let any_checking = health.any_checking(registry.servers.keys().map(String::as_str));
+    let check_all_ui = ui.clone();
     let add_http_ui = ui.clone();
     let add_stdio_ui = ui.clone();
 
-    let header = view()
-        .flex_row()
-        .items_start()
-        .gap_3()
-        .child(
-            view()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
+    let mut header = view().flex_row().items_start().gap_3().child(
+        view()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(
+                text("MCP Library")
+                    .text_size(px(24.0))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                text(format!(
+                    "{} · {} · shared by every project on this machine",
+                    ui::plural(total, "server", "servers"),
+                    ui::plural(preset_count, "preset", "presets"),
+                ))
+                .text_size(px(13.0))
+                .text_color(|| theme().muted_foreground),
+            ),
+    );
+    if total > 0 {
+        header = header.child(
+            nsh_base::button()
+                .app_class(ui::PRESSABLE)
+                .test_id("mcp-library-check-all")
+                .disabled(any_checking)
+                .h(px(34.0))
+                .px(px(14.0))
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .rounded_md()
+                .border_1()
+                .border_color(ui::WORKSPACE_BORDER)
+                .bg(ui::LIBRARY_SURFACE)
+                .on_press(move || {
+                    check_all_ui.edit(|w| {
+                        let targets: Vec<(String, Server)> = w
+                            .registry
+                            .registry()
+                            .into_iter()
+                            .flat_map(|reg| reg.servers.iter())
+                            .map(|(id, srv)| (id.clone(), srv.clone()))
+                            .collect();
+                        w.health
+                            .force_check(targets.iter().map(|(id, srv)| (id.as_str(), srv)));
+                    });
+                })
+                .child(ui::refresh_icon(14.0))
                 .child(
-                    text("MCP Library")
-                        .text_size(px(24.0))
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(
-                    text(format!(
-                        "{} · {} · shared by every project on this machine",
-                        ui::plural(total, "server", "servers"),
-                        ui::plural(preset_count, "preset", "presets"),
-                    ))
+                    text(if any_checking {
+                        "Checking…"
+                    } else {
+                        "Check all"
+                    })
                     .text_size(px(13.0))
-                    .text_color(|| theme().muted_foreground),
+                    .font_weight(FontWeight::MEDIUM),
                 ),
-        )
+        );
+    }
+    let header = header
         .child(
             nsh_base::button()
                 .app_class(ui::PRESSABLE)
@@ -315,7 +368,7 @@ pub(super) fn library_body(
             ))
     });
 
-    let mut servers: Vec<(String, Server, Vec<String>)> = registry
+    let mut servers: Vec<(String, Server, Vec<String>, Option<HealthEntry>)> = registry
         .servers
         .iter()
         .map(|(id, server)| {
@@ -323,7 +376,8 @@ pub(super) fn library_body(
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
-            (id.clone(), server.clone(), presets)
+            let entry = health.get(id, &server.connection).cloned();
+            (id.clone(), server.clone(), presets, entry)
         })
         .collect();
     servers.sort_by(|a, b| a.1.name.as_deref().cmp(&b.1.name.as_deref()));
@@ -331,14 +385,10 @@ pub(super) fn library_body(
     let stale = editor.stale;
     let card_ui = ui.clone();
 
-    let mut section = view()
+    view()
         .gap(px(14.0))
         .child(ui::breadcrumb(ui, "Library", "MCP"))
-        .child(header);
-    if let Some(probe_state) = &editor.probe {
-        section = section.child(probe_banner(probe_state, None, None));
-    }
-    section
+        .child(header)
         .child(
             view()
                 .flex_row()
@@ -353,7 +403,7 @@ pub(super) fn library_body(
             let query = current.query.trim().to_lowercase();
             let matching: Vec<_> = servers
                 .iter()
-                .filter(|(_, server, _)| {
+                .filter(|(_, server, _, _)| {
                     current
                         .transport
                         .is_none_or(|t| server.connection.transport() == t)
@@ -381,9 +431,9 @@ pub(super) fn library_body(
                     .text_color(|| theme().muted_foreground)
                     .into_element();
             }
-            ui::two_col_grid(&matching, |(id, server, presets)| {
+            ui::two_col_grid(&matching, |(id, server, presets, entry)| {
                 let preset_refs: Vec<&str> = presets.iter().map(String::as_str).collect();
-                server_card(&card_ui, id, server, preset_refs, stale)
+                server_card(&card_ui, id, server, preset_refs, entry.as_ref(), stale)
             })
             .into_element()
         }))

@@ -1,16 +1,17 @@
 //! Browsing state and controls for the project Library.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use agent_env::library::{Kind, Row, Rows, StatusFilter};
+use agent_env::mcp::health::{HealthEntry, HealthMonitor};
 use nsh_base::{SelectItem, button, theme};
 use nsh_core::prelude::*;
 
 use crate::ui::{
     CARD_DIVIDER, LIBRARY_SURFACE, PENDING_SURFACE, PRESET_DISABLED_SURFACE, PRESET_SURFACE,
     PRESSABLE, ROW_ENABLED_SURFACE, WARNING_BORDER, WARNING_FOREGROUND, WARNING_SURFACE,
-    WORKSPACE_BORDER, WORKSPACE_SURFACE, enable_switch, filter_select, library_disclosure,
-    library_item_title, library_kind_badge, library_warning, search_input,
+    WORKSPACE_BORDER, WORKSPACE_SURFACE, availability_badge, enable_switch, filter_select,
+    library_disclosure, library_item_title, library_kind_badge, library_warning, search_input,
 };
 use crate::{Detail, Project, RegistryPrompt, Ui, action, missing_kind};
 
@@ -366,6 +367,7 @@ fn item_row(
     browse: Signal<Browse>,
     state: &Browse,
     rows: &Rows,
+    health: Option<&HealthEntry>,
     vm: RowViewModel<'_>,
 ) -> impl IntoElement + use<> {
     let has_warning = vm.warning.is_some();
@@ -495,6 +497,9 @@ fn item_row(
                                 .truncate()
                         })),
                 )
+                .child(health.map(|entry| {
+                    availability_badge(entry, Some(&format!("{}/availability", vm.prefix)))
+                }))
                 .child(
                     vm.warning
                         .map(|status| library_warning(&format!("{}/warning", vm.prefix), status)),
@@ -515,10 +520,23 @@ fn item_row(
     }
 }
 
-pub(crate) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
+pub(crate) fn panel(
+    ui: &Ui,
+    project: &Project,
+    health: &HealthMonitor,
+) -> impl IntoElement + use<> {
     let browse = ui.browse;
     let mut rows = project.library();
     let mcp_status = mcp_status_banner(ui, project, &mut rows);
+    let enabled_health: BTreeMap<String, HealthEntry> = project
+        .enabled_mcp_servers()
+        .into_iter()
+        .filter_map(|(id, srv)| {
+            health
+                .get(id, &srv.connection)
+                .map(|entry| (id.to_owned(), entry.clone()))
+        })
+        .collect();
 
     let ui = ui.clone();
     view()
@@ -544,7 +562,10 @@ pub(crate) fn panel(ui: &Ui, project: &Project) -> impl IntoElement + use<> {
                     }
                     VisibleRow::Item { kind, id, preset } => {
                         let vm = RowViewModel::build(&rows, kind, id, preset);
-                        list = list.child(item_row(&ui, browse, &state, &rows, vm));
+                        let row_health = (kind == Kind::McpServer && vm.enabled)
+                            .then(|| enabled_health.get(id))
+                            .flatten();
+                        list = list.child(item_row(&ui, browse, &state, &rows, row_health, vm));
                     }
                 }
             }

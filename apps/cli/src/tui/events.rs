@@ -181,6 +181,7 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
         KeyCode::Char('q') => app.request_quit(),
         KeyCode::Char('?') => app.modal = ModalState::Help,
         KeyCode::Char('r') => app.sync_selected(),
+        KeyCode::Char('c') => app.check_selected_or_enabled_mcp(),
         KeyCode::Char(' ') => app.toggle_selected(),
         KeyCode::Char('R') => {
             if let Err(e) = app.refresh_from_skills_manager() {

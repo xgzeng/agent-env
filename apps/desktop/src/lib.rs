@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_env::engine::MutationIntent;
+use agent_env::mcp::health::HealthMonitor;
 use inspector::Detail;
 use nsh_base::{button, checkbox, theme};
 use nsh_core::desktop::WindowAttributes;
@@ -85,6 +86,8 @@ pub(crate) struct Workspace {
     preset_import: Option<presets::ImportSession>,
     preset_import_seq: u64,
     preset_import_notice: Option<String>,
+    pub(crate) health: HealthMonitor,
+    health_polling: bool,
 }
 
 impl Workspace {
@@ -293,6 +296,48 @@ impl Workspace {
         }
         self.message.clear();
     }
+
+    pub(crate) fn prune_health(&mut self) {
+        let mut keep = BTreeSet::new();
+        let mut loaded = false;
+        if let Some(reg) = self.registry.registry() {
+            loaded = true;
+            keep.extend(reg.servers.keys().cloned());
+        }
+        if let Some(reg) = self.project().and_then(Project::registry) {
+            loaded = true;
+            keep.extend(reg.servers.keys().cloned());
+        }
+        if loaded {
+            self.health.prune(&keep);
+        }
+    }
+
+    pub(crate) fn sync_view_health_checks(&mut self) -> bool {
+        match &self.route {
+            ActiveRoute::Registry if matches!(self.registry.page, registry::Page::Library) => {
+                let targets: Vec<(String, agent_env::mcp::registry::Server)> = self
+                    .registry
+                    .registry()
+                    .into_iter()
+                    .flat_map(|reg| reg.servers.iter())
+                    .map(|(id, srv)| (id.clone(), srv.clone()))
+                    .collect();
+                self.health
+                    .ensure_checked(targets.iter().map(|(id, srv)| (id.as_str(), srv)))
+            }
+            ActiveRoute::Project { project, .. } => {
+                let targets: Vec<(String, agent_env::mcp::registry::Server)> = project
+                    .enabled_mcp_servers()
+                    .into_iter()
+                    .map(|(id, srv)| (id.to_owned(), srv.clone()))
+                    .collect();
+                self.health
+                    .ensure_checked(targets.iter().map(|(id, srv)| (id.as_str(), srv)))
+            }
+            _ => false,
+        }
+    }
 }
 
 fn save_recent_projects(recent: &[PathBuf]) -> Result<(), String> {
@@ -365,16 +410,54 @@ impl Ui {
         });
     }
 
+    pub(crate) fn ensure_health_polling(&self) {
+        let should_start = {
+            let mut state = self.workspace.borrow_mut();
+            if state.health.is_busy() && !state.health_polling {
+                state.health_polling = true;
+                true
+            } else {
+                false
+            }
+        };
+        if should_start {
+            self.poll_health();
+        }
+    }
+
+    fn poll_health(&self) {
+        let ui = self.clone();
+        self.set_timeout(Duration::from_millis(100), move || {
+            let (changed, keep_polling) = {
+                let mut state = ui.workspace.borrow_mut();
+                let changed = state.health.drain();
+                let busy = state.health.is_busy();
+                if !busy {
+                    state.health_polling = false;
+                }
+                (changed, busy)
+            };
+            if changed {
+                ui.revision.update(|n| *n += 1);
+            }
+            if keep_polling {
+                ui.poll_health();
+            }
+        });
+    }
+
     pub(crate) fn edit(&self, f: impl FnOnce(&mut Workspace)) {
         let mut state = self.workspace.borrow_mut();
         let previous = state.project().map(|p| p.root.clone());
         f(&mut state);
+        state.sync_view_health_checks();
         let switched = previous.as_ref() != state.project().map(|p| &p.root);
         drop(state);
         if switched {
             self.browse.set(library::Browse::default());
         }
         self.revision.update(|n| *n += 1);
+        self.ensure_health_polling();
     }
 
     pub(crate) fn edit_registry_text<T>(
@@ -472,7 +555,7 @@ fn choice(
     row.child(ui::info_hint(tip))
 }
 
-fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
+fn project_page(ui: &Ui, p: &Project, health: &HealthMonitor) -> impl IntoElement + use<> {
     let plan = &p.plan;
     let manifest = &plan.target_manifest;
     let saved = &plan.initial_manifest;
@@ -506,6 +589,7 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
                 if let Some(p) = w.project_mut() {
                     w.message = p.refresh().err().unwrap_or_default();
                 }
+                w.prune_health();
             })
         }));
     }
@@ -575,7 +659,7 @@ fn project_page(ui: &Ui, p: &Project) -> impl IntoElement + use<> {
         settings = settings.child(agents);
     }
     settings = settings.child(git_controls);
-    body = body.child(settings).child(library::panel(ui, p));
+    body = body.child(settings).child(library::panel(ui, p, health));
 
     view().flex_1().child(scroll().flex_1().child(body))
 }
@@ -598,7 +682,7 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
     } else {
         match &state.route {
             ActiveRoute::Registry => {
-                right = right.child(registry::page(ui, &state.registry));
+                right = right.child(registry::page(ui, &state.registry, &state.health));
             }
             ActiveRoute::Presets => {
                 right = right.child(presets::overview_page(
@@ -623,13 +707,13 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
                 project,
                 detail: Some(detail),
             } => {
-                right = right.child(inspector::page(ui, project, detail));
+                right = right.child(inspector::page(ui, project, detail, &state.health));
             }
             ActiveRoute::Project {
                 project,
                 detail: None,
             } => {
-                right = right.child(project_page(ui, project));
+                right = right.child(project_page(ui, project, &state.health));
             }
             ActiveRoute::Empty => {
                 if !sidebar_visible {
@@ -737,4 +821,145 @@ pub fn App() -> impl IntoElement + use<> {
                 workspace(&ui)
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use agent_env::mcp::health::{Availability, HealthMonitor, MonitorConfig, ProberFn};
+    use agent_env::mcp::probe::ProbeOutcome;
+    use agent_env::skills_manager::Catalog;
+
+    use super::*;
+
+    fn wait_health(health: &mut HealthMonitor) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while health.is_busy() {
+            health.drain();
+            if !health.is_busy() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "health monitor did not settle");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        health.drain();
+    }
+
+    #[test]
+    fn view_triggered_health_checks_match_active_route_scope() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let registry_path = temp.path().join("registry.toml");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            &registry_path,
+            r#"version = 1
+[servers.enabled_srv]
+name = "Enabled"
+[servers.enabled_srv.connection]
+transport = "stdio"
+command = "ok-cmd"
+
+[servers.disabled_srv]
+name = "Disabled"
+[servers.disabled_srv.connection]
+transport = "stdio"
+command = "fail-cmd"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join(".agent-env.toml"),
+            "version = 1\n[mcps]\nenabled_srv = true\n",
+        )
+        .unwrap();
+
+        let prober: ProberFn = Arc::new(|server, _| match &server.connection {
+            agent_env::mcp::registry::Connection::Stdio { command, .. } if command == "ok-cmd" => {
+                ProbeOutcome::connected(server.name, None, Some(1), Duration::from_millis(2))
+            }
+            _ => ProbeOutcome::failed("unreachable", Duration::from_millis(2)),
+        });
+
+        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+            "installed_agents": [],
+            "skills": []
+        }))
+        .unwrap();
+        let project = Project::with_catalog(&root, catalog, registry_path.clone()).unwrap();
+        assert_eq!(
+            project
+                .enabled_mcp_servers()
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            vec!["enabled_srv"]
+        );
+
+        let enabled_conn = project.registry().unwrap().servers["enabled_srv"]
+            .connection
+            .clone();
+        let disabled_conn = project.registry().unwrap().servers["disabled_srv"]
+            .connection
+            .clone();
+
+        let mut ws = Workspace {
+            registry: registry::Editor::with_path(Ok(registry_path)),
+            health: HealthMonitor::with_prober(
+                MonitorConfig {
+                    timeout: Duration::from_secs(2),
+                    concurrency: 2,
+                    ttl: Duration::from_secs(60),
+                },
+                prober,
+            ),
+            ..Workspace::default()
+        };
+
+        // Non-project / non-MCP-Library routes do not schedule checks.
+        ws.route = ActiveRoute::Presets;
+        assert!(!ws.sync_view_health_checks());
+        ws.route = ActiveRoute::Skills;
+        assert!(!ws.sync_view_health_checks());
+        ws.route = ActiveRoute::Registry;
+        ws.registry
+            .open(registry::Page::Server("enabled_srv".into()));
+        assert!(!ws.sync_view_health_checks());
+
+        // Project route checks ONLY enabled servers.
+        ws.route = ActiveRoute::Project {
+            project: Box::new(project),
+            detail: None,
+        };
+        assert!(ws.sync_view_health_checks());
+        wait_health(&mut ws.health);
+        assert_eq!(
+            ws.health
+                .get("enabled_srv", &enabled_conn)
+                .map(|e| e.availability()),
+            Some(Availability::Available)
+        );
+        assert!(ws.health.get("disabled_srv", &disabled_conn).is_none());
+
+        // MCP Library route checks remaining servers while reusing fresh cache for enabled_srv.
+        ws.route = ActiveRoute::Registry;
+        ws.registry.open(registry::Page::Library);
+        assert!(ws.sync_view_health_checks());
+        wait_health(&mut ws.health);
+        assert_eq!(
+            ws.health
+                .get("enabled_srv", &enabled_conn)
+                .map(|e| e.availability()),
+            Some(Availability::Available)
+        );
+        assert_eq!(
+            ws.health
+                .get("disabled_srv", &disabled_conn)
+                .map(|e| e.availability()),
+            Some(Availability::Unavailable)
+        );
+    }
 }

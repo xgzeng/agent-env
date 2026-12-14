@@ -109,11 +109,15 @@ pub(crate) fn run_with_catalog_path(
     cli_override: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     let mut app = AppState::new(project_root, catalog, cli_override)?;
+    app.enable_background_mcp_health();
     let mut guard = TerminalGuard::enter()?;
 
     let mut targets = ui::MouseTargets::default();
     let mut redraw = true;
     while !app.should_quit {
+        if app.poll_mcp_health() {
+            redraw = true;
+        }
         if redraw {
             guard.terminal_mut().draw(|frame| {
                 targets = ui::draw_with_mouse_targets(frame, &app);

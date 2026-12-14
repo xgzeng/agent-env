@@ -12,6 +12,7 @@ use ratatui::widgets::{
 use agent_env::engine::SkillStatus;
 use agent_env::library::Kind;
 use agent_env::mcp::McpSelection;
+use agent_env::mcp::health::Availability;
 
 use crate::tui::app::{AppState, ListItem, ModalState, StatusFilter};
 
@@ -166,7 +167,17 @@ fn mcp_server_row(app: &AppState, mcp_selection: &McpSelection, id: &str) -> (us
     } else {
         ("○", Color::DarkGray)
     };
-    let (status_text, status_color) = McpServerStatus::classify(row, server.is_some()).table_cell();
+    let classified = McpServerStatus::classify(row, server.is_some());
+    let (status_text, status_color) = match (classified, app.mcp_server_health(id)) {
+        (McpServerStatus::EnabledInSync | McpServerStatus::Available, Some(health)) => {
+            match health.availability() {
+                Availability::Checking => ("Checking…", Color::Cyan),
+                Availability::Available => ("Available", Color::Green),
+                Availability::Unavailable => ("Unavailable", Color::Red),
+            }
+        }
+        _ => classified.table_cell(),
+    };
     let desc = row
         .description
         .as_deref()

@@ -210,6 +210,19 @@ impl InspectionReport {
             elapsed,
         }
     }
+
+    /// Summarizes this inspection report as a lightweight `ProbeOutcome`.
+    #[must_use]
+    pub fn to_probe_outcome(&self) -> ProbeOutcome {
+        if !self.ok {
+            return ProbeOutcome::failed(self.message.clone(), self.elapsed);
+        }
+        let name = self.server_info.as_ref().map(|info| info.name.clone());
+        let version = self.server_info.as_ref().map(|info| info.version.clone());
+        let tool_count =
+            (self.capabilities.tools && self.tools_error.is_none()).then_some(self.tools.len());
+        ProbeOutcome::connected(name, version, tool_count, self.elapsed)
+    }
 }
 
 /// Result of probing a single MCP server over its configured transport.
@@ -737,7 +750,7 @@ async fn connect_stdio(
     })?;
 
     let mut cmd = Command::new(command);
-    cmd.args(args).envs(resolved_env);
+    cmd.args(args).envs(resolved_env).kill_on_drop(true);
 
     let (transport, stderr) = TokioChildProcess::builder(cmd)
         .stderr(Stdio::piped())
@@ -1043,6 +1056,12 @@ done
         assert!(report.prompts[0].arguments[0].required);
         assert!(!report.prompts[0].arguments[1].required);
         assert!(report.prompts_error.is_none());
+
+        let outcome = report.to_probe_outcome();
+        assert!(outcome.ok);
+        assert_eq!(outcome.server_name.as_deref(), Some("full-mcp"));
+        assert_eq!(outcome.server_version.as_deref(), Some("2.3.4"));
+        assert_eq!(outcome.tool_count, Some(1));
     }
 
     #[test]

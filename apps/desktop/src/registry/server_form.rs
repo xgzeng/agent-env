@@ -23,21 +23,25 @@ fn update_field(
     }
 }
 
-fn with_parsed_server_draft(ui: &Ui, on_ok: impl FnOnce(&Ui, String, Server)) {
+fn with_parsed_server_draft(ui: &Ui, on_ok: impl FnOnce(&Ui, Option<String>, String, Server)) {
     let parsed = {
         let workspace = ui.workspace.borrow();
+        let server_id = match &workspace.registry.page {
+            Page::Server(id) => Some(id.clone()),
+            Page::Library => None,
+        };
         workspace.registry.draft.as_ref().map(|draft| {
             let name = if draft.name.trim().is_empty() {
                 "Unnamed server".to_owned()
             } else {
                 draft.name.trim().to_owned()
             };
-            (name, draft.server())
+            (server_id, name, draft.server())
         })
     };
-    if let Some((name, result)) = parsed {
+    if let Some((server_id, name, result)) = parsed {
         match result {
-            Ok(server) => on_ok(ui, name, server),
+            Ok(server) => on_ok(ui, server_id, name, server),
             Err(err) => record_probe_error(ui, name, err),
         }
     }
@@ -336,8 +340,14 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
                 .bg(ui::LIBRARY_SURFACE)
                 .text_color(ui::STDIO_FOREGROUND)
                 .on_press(move || {
-                    with_parsed_server_draft(&inspect_ui, |ui, name, server| {
-                        mcp_inspector::open(ui, mcp_inspector::Origin::Server, name, server);
+                    with_parsed_server_draft(&inspect_ui, |ui, server_id, name, server| {
+                        mcp_inspector::open(
+                            ui,
+                            mcp_inspector::Origin::Server,
+                            server_id,
+                            name,
+                            server,
+                        );
                     });
                 })
                 .child(ui::inspect_icon(14.0))
@@ -361,8 +371,8 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
                 .bg(ui::LIBRARY_SURFACE)
                 .text_color(ui::STDIO_FOREGROUND)
                 .on_press(move || {
-                    with_parsed_server_draft(&check_ui, |ui, name, server| {
-                        start_probe(ui, name, server);
+                    with_parsed_server_draft(&check_ui, |ui, server_id, name, server| {
+                        start_probe(ui, server_id, name, server);
                     });
                 })
                 .child(

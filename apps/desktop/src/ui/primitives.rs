@@ -1,6 +1,7 @@
 //! Shared reusable desktop UI primitives and form controls.
 
 use agent_env::library::Kind;
+use agent_env::mcp::health::{Availability, HealthEntry};
 use agent_env::mcp::registry::Transport;
 use nsh_base::{SelectEntry, SelectItem, button, input, select, switch, theme, tooltip};
 use nsh_core::element::ImageSrc;
@@ -952,6 +953,41 @@ pub(crate) fn pill_badge(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(fg),
         )
+}
+
+pub(crate) fn availability_badge(
+    entry: &HealthEntry,
+    test_id: Option<&str>,
+) -> impl IntoElement + use<> {
+    let (label, bg, fg) = match entry.availability() {
+        Availability::Checking => ("Checking…", PENDING_SURFACE, PENDING_FOREGROUND),
+        Availability::Available => ("Available", SUCCESS_SURFACE, SUCCESS_FOREGROUND),
+        Availability::Unavailable => ("Unavailable", ERROR_SURFACE, ERROR_FOREGROUND),
+    };
+    let detail = entry.summary_line();
+    let mut badge = view()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap(px(5.0))
+        .px_2()
+        .py(px(2.0))
+        .rounded_full()
+        .bg(bg)
+        .role(AccessibilityRole::Image)
+        .label(format!("{label}: {detail}"))
+        .tooltip(styled_tooltip(detail))
+        .child(view().w(px(6.0)).h(px(6.0)).rounded_full().bg(fg))
+        .child(
+            text(label)
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(fg),
+        );
+    if let Some(id) = test_id {
+        badge = badge.test_id(id);
+    }
+    badge
 }
 
 pub(crate) fn filter_chip(
