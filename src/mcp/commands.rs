@@ -53,18 +53,18 @@ impl SelectionChange {
     }
 }
 
-/// Resolves the per-user registry path from the same home as the CLI catalog.
+/// Resolves the per-user registry directory from the same home as the CLI catalog.
 ///
 /// # Errors
 ///
 /// Reports a missing home directory environment variable.
-pub fn registry_path() -> Result<PathBuf> {
+pub fn registry_dir() -> Result<PathBuf> {
     let home = env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
         .ok_or_else(|| anyhow!("MCP apply stopped: HOME is required to locate the MCP registry"))?;
     let xdg = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-    Ok(registry::registry_path(&home, xdg.as_deref()))
+    Ok(registry::registry_dir(&home, xdg.as_deref()))
 }
 
 fn acquire_lock(root: &Path, protected: &[PathBuf]) -> Result<ProjectLock> {

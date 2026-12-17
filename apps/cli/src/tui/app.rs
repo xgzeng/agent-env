@@ -179,7 +179,7 @@ impl AppState {
             catalog,
             cli_override,
             protected,
-            Some(agent_env::mcp::commands::registry_path()?),
+            Some(agent_env::mcp::commands::registry_dir()?),
         )
     }
 

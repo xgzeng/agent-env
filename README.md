@@ -44,25 +44,26 @@ Open **MCP Library** in the desktop sidebar and choose **Add stdio server**
 or **Add HTTP server**. The app creates a named entry and opens its editor.
 Replace the placeholder command or endpoint. The plus button beside **Presets** creates an empty unified preset. Open it and use
 the **Enabled** switches to add skills and MCP servers. The editor stores these definitions
-in `$XDG_CONFIG_HOME/agent-env/registry.toml` when `XDG_CONFIG_HOME` is absolute,
-or `~/.config/agent-env/registry.toml` otherwise.
+under `$XDG_CONFIG_HOME/agent-env/` when `XDG_CONFIG_HOME` is absolute,
+or `~/.config/agent-env/` otherwise:
 
-The version 1 file format uses entry IDs as table keys. Every preset requires a
-non-empty, unique `name`, and can combine `skills` and `mcps`:
+- One flat version 1 TOML file per MCP server at `mcps/<name>.toml` (where the filename stem `<name>` is the server's unique identifier and native MCP entry key):
 
 ```toml
+# ~/.config/agent-env/mcps/local-search.toml
 version = 1
-
-[servers.local-search]
-name = "Local search"
 description = "Search local content"
-
-[servers.local-search.connection]
 transport = "stdio"
 command = "/path/to/mcp-server"
+```
 
-[presets.research]
-name = "Research"
+- Unified presets keyed by name in `presets.toml`, combining `skills` and `mcps`:
+
+```toml
+# ~/.config/agent-env/presets.toml
+version = 1
+
+[presets.Research]
 description = "Skills and MCP tools for research"
 skills = ["idea-wizard"]
 mcps = ["local-search"]

@@ -12,6 +12,16 @@ use tempfile::TempDir;
 
 use agent_env::skills_manager::{Catalog, SkillInfo};
 
+pub fn write_presets_file(reg_dir: &Path, toml: &str) {
+    fs::create_dir_all(reg_dir).unwrap();
+    fs::write(agent_env::mcp::registry::presets_path(reg_dir), toml).unwrap();
+}
+
+pub fn write_server_file(reg_dir: &Path, name: &str, toml: &str) {
+    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(reg_dir)).unwrap();
+    fs::write(agent_env::mcp::registry::server_path(reg_dir, name), toml).unwrap();
+}
+
 pub fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_agent-env")
 }
@@ -94,15 +104,20 @@ impl TestWorkspace {
         ws
     }
 
-    pub fn registry_path(&self) -> PathBuf {
-        self.home.join(".config/agent-env/registry.toml")
+    pub fn registry_dir(&self) -> PathBuf {
+        self.home.join(".config/agent-env")
     }
 
-    pub fn write_registry(&self, toml: &str) -> PathBuf {
-        let path = self.registry_path();
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, toml).unwrap();
-        path
+    pub fn write_presets(&self, toml: &str) -> PathBuf {
+        let dir = self.registry_dir();
+        write_presets_file(&dir, toml);
+        dir
+    }
+
+    pub fn write_server(&self, name: &str, toml: &str) -> PathBuf {
+        let dir = self.registry_dir();
+        write_server_file(&dir, name, toml);
+        dir
     }
 
     pub fn add_central_skill(&self, name: &str, skill_md: &str) -> SkillInfo {

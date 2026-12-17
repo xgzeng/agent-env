@@ -46,9 +46,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
         skills: vec![s_a, s_b],
     };
     ws.write_catalog_cli(&catalog);
-    ws.write_registry(
-        "version = 1\n[presets.p]\nname = \"P\"\nskills = [\"skill-a\", \"skill-b\"]\n",
-    );
+    ws.write_presets("version = 1\n[presets.P]\nskills = [\"skill-a\", \"skill-b\"]\n");
 
     // (a-1) Parallel CLI enable skill-a & enable skill-b: either both survive or one gets clean
     // lock/stale-snapshot Class A error with zero lost updates.
@@ -121,9 +119,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
         skills: vec![sa3, sb3],
     };
     ws3.write_catalog_cli(&cat3);
-    let reg3 = ws3.write_registry(
-        "version = 1\n[presets.p]\nname = \"P\"\nskills = [\"skill-a\", \"skill-b\"]\n",
-    );
+    let reg3 = ws3.write_presets("version = 1\n[presets.P]\nskills = [\"skill-a\", \"skill-b\"]\n");
     assert!(ws3.run_cli(&["preset", "enable", "P"]).status.success());
     fs::write(
         ws3.project.join(".agents/skills/skill-a/SKILL.md"),
@@ -194,8 +190,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
         skills: vec![s1, s2],
     };
     ws.write_catalog_cli(&catalog);
-    let reg_path =
-        ws.write_registry("version = 1\n[presets.p]\nname = \"P\"\nskills = [\"s1\", \"s2\"]\n");
+    let reg_path = ws.write_presets("version = 1\n[presets.P]\nskills = [\"s1\", \"s2\"]\n");
     let loaded_reg = registry::load(&reg_path).unwrap();
 
     // #6(a): FailManifestWrite during preset enable leaves zero copies, symlinks, or ledger
@@ -510,20 +505,12 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
     ] {
         let ws = common::TestWorkspace::new();
         let config_home = ws.home.join(".config");
-        let registry = config_home.join("agent-env/registry.toml");
-        fs::create_dir_all(registry.parent().unwrap()).unwrap();
-        std::fs::write(
+        let registry = config_home.join("agent-env");
+        common::write_server_file(
             &registry,
-            r#"
-version = 1
-[servers.example]
-name = "example"
-[servers.example.connection]
-transport = "stdio"
-command = "fixture-command"
-"#,
-        )
-        .unwrap();
+            "example",
+            "version = 1\ntransport = \"stdio\"\ncommand = \"fixture-command\"\n",
+        );
         let catalog = agent_env::skills_manager::Catalog {
             installed_agents: ["codex".into()].into_iter().collect(),
             ..Default::default()
@@ -631,25 +618,17 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
 
     let ws = common::TestWorkspace::new();
     let config_home = ws.home.join(".config");
-    let registry = config_home.join("agent-env/registry.toml");
-    fs::create_dir_all(registry.parent().unwrap()).unwrap();
-    std::fs::write(
+    let registry = config_home.join("agent-env");
+    common::write_server_file(
         &registry,
-        r#"
-version = 1
-[servers.first]
-name = "first"
-[servers.first.connection]
-transport = "stdio"
-command = "first-command"
-[servers.second]
-name = "second"
-[servers.second.connection]
-transport = "stdio"
-command = "second-command"
-"#,
-    )
-    .unwrap();
+        "first",
+        "version = 1\ntransport = \"stdio\"\ncommand = \"first-command\"\n",
+    );
+    common::write_server_file(
+        &registry,
+        "second",
+        "version = 1\ntransport = \"stdio\"\ncommand = \"second-command\"\n",
+    );
     let catalog = agent_env::skills_manager::Catalog {
         installed_agents: ["codex".into()].into_iter().collect(),
         ..Default::default()
@@ -768,12 +747,12 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
     use agent_env::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
-    let registry = ws.home.join("registry.toml");
-    std::fs::write(
+    let registry = ws.home.join("agent-env");
+    common::write_server_file(
         &registry,
-        "version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
-    )
-    .unwrap();
+        "example",
+        "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
+    );
     let catalog = agent_env::skills_manager::Catalog {
         installed_agents: ws.default_installed_agents(),
         ..Default::default()
@@ -826,8 +805,12 @@ fn mcp_retries_approved_removal_without_persisting_native_credentials() {
     use agent_env::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
-    let registry = ws.home.join("registry.toml");
-    std::fs::write(&registry, "version = 1\n[servers.remote]\nname = 'remote'\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://example.test/mcp'\n").unwrap();
+    let registry = ws.home.join("agent-env");
+    common::write_server_file(
+        &registry,
+        "remote",
+        "version = 1\ntransport = 'http'\nurl = 'https://example.test/mcp'\n",
+    );
     let catalog = agent_env::skills_manager::Catalog {
         installed_agents: ["codex".into()].into_iter().collect(),
         ..Default::default()
@@ -901,9 +884,13 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
     use agent_env::mcp::plan::{ActionKind, plan};
 
     let ws = common::TestWorkspace::new();
-    let registry = ws.home.join("registry.toml");
+    let registry = ws.home.join("agent-env");
     let set_definition = |command| {
-        fs::write(&registry, format!("version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'stdio'\ncommand = '{command}'\n")).unwrap();
+        common::write_server_file(
+            &registry,
+            "example",
+            &format!("version = 1\ntransport = 'stdio'\ncommand = '{command}'\n"),
+        );
     };
     let catalog = Catalog {
         installed_agents: ["codex".into()].into_iter().collect(),
@@ -1033,13 +1020,12 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
 
     let ws = common::TestWorkspace::new();
     let config_home = ws.home.join(".config");
-    let registry = config_home.join("agent-env/registry.toml");
-    fs::create_dir_all(registry.parent().unwrap()).unwrap();
-    fs::write(
+    let registry = config_home.join("agent-env");
+    common::write_server_file(
         &registry,
-        "version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
-    )
-    .unwrap();
+        "example",
+        "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
+    );
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![ws.add_central_skill("skill-a", "# Skill")],
@@ -1097,12 +1083,12 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
 #[test]
 fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() {
     let ws = common::TestWorkspace::new();
-    let registry = ws.home.join("registry.toml");
-    fs::write(
+    let registry = ws.home.join("agent-env");
+    common::write_server_file(
         &registry,
-        "version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
-    )
-    .unwrap();
+        "example",
+        "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
+    );
     let catalog = Catalog {
         installed_agents: ws.default_installed_agents(),
         skills: vec![ws.add_central_skill("skill-a", "# Skill")],
@@ -1164,12 +1150,12 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
     use agent_env::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
-    let registry = ws.home.join("registry.toml");
-    fs::write(
+    let registry = ws.home.join("agent-env");
+    common::write_server_file(
         &registry,
-        "version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
-    )
-    .unwrap();
+        "example",
+        "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
+    );
     let catalog = Catalog {
         installed_agents: ["codex".into()].into_iter().collect(),
         ..Catalog::default()
@@ -1249,13 +1235,12 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
 
     let ws = common::TestWorkspace::new();
     let settings = ws.home.join(".config");
-    let registry = settings.join("agent-env/registry.toml");
-    fs::create_dir_all(registry.parent().unwrap()).unwrap();
-    fs::write(
+    let registry = settings.join("agent-env");
+    common::write_server_file(
         &registry,
-        "version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n",
-    )
-    .unwrap();
+        "example",
+        "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
+    );
     let catalog = Catalog {
         installed_agents: ["codex".into()].into_iter().collect(),
         skills: vec![ws.add_central_skill("skill-a", "# Skill")],
@@ -1311,7 +1296,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     });
     let link = ws.project.join(".codex/skills/skill-a");
     fs::remove_file(&link).unwrap();
-    fs::write(&registry, "malformed registry").unwrap();
+    common::write_presets_file(&registry, "malformed registry");
     let skill_repair = plan_mutation_with_protected(
         &ws.project,
         &catalog,
@@ -1363,9 +1348,8 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
         let stage = native.with_file_name(".agent-env-mcp-stage.0123456789abcdef");
         fs::write(&stage, "staging fixture").unwrap();
         let meta = fs::metadata(&stage).unwrap();
-        let registry = ws.home.join(".config/agent-env/registry.toml");
-        fs::create_dir_all(registry.parent().unwrap()).unwrap();
-        fs::write(&registry, "version = 1").unwrap();
+        let registry = ws.home.join(".config/agent-env");
+        common::write_presets_file(&registry, "version = 1\n");
         let catalog = Catalog {
             installed_agents: ws.default_installed_agents(),
             ..Catalog::default()
@@ -1433,7 +1417,7 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
             let expected = if scenario == "owned" && args.contains(&"sync") {
                 "MCP removal is unverified"
             } else {
-                "MCP recovery for antigravity"
+                "MCP recovery for Antigravity"
             };
             assert!(report.contains(expected), "{report}");
             assert_eq!(fs::read(&ledger).unwrap(), initial);
@@ -1456,24 +1440,17 @@ fn scoped_mcp_sync_preserves_other_native_entries_and_unrelated_drift() {
         installed_agents: ["codex".into()].into_iter().collect(),
         ..Default::default()
     };
-    let registry = ws.home.join("registry.toml");
-    fs::write(
+    let registry = ws.home.join("agent-env");
+    common::write_server_file(
         &registry,
-        r#"
-version = 1
-[servers.first]
-name = "first"
-[servers.first.connection]
-transport = "stdio"
-command = "fixture-first"
-[servers.second]
-name = "second"
-[servers.second.connection]
-transport = "stdio"
-command = "fixture-second"
-"#,
-    )
-    .unwrap();
+        "first",
+        "version = 1\ntransport = \"stdio\"\ncommand = \"fixture-first\"\n",
+    );
+    common::write_server_file(
+        &registry,
+        "second",
+        "version = 1\ntransport = \"stdio\"\ncommand = \"fixture-second\"\n",
+    );
     let mut manifest = Manifest::default();
     manifest.mcps.enable("first");
     manifest.mcps.enable("second");

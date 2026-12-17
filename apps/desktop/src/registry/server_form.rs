@@ -386,7 +386,9 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
             editor.stale || editor.snapshot.is_none(),
             move || {
                 save.edit(|w| {
-                    w.registry.save_server();
+                    if w.registry.save_server() {
+                        w.prune_health();
+                    }
                 })
             },
         ));

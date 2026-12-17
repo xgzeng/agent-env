@@ -34,7 +34,7 @@ impl Kind {
 /// Members and registry identity for a unified [`Kind::Preset`] row.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PresetData {
-    /// Registry table key (`[presets.<id>]`) when defined in `registry.toml`.
+    /// Registry table key (`[presets.<name>]`) when defined in `presets.toml`.
     pub registry_id: Option<String>,
     /// Skill names included in this preset.
     pub skills: BTreeSet<String>,
@@ -601,10 +601,7 @@ mod tests {
                 mcps: BTreeSet::from(["docs".into()]),
             },
         );
-        let mut registry = Registry::default();
-        registry.servers = servers;
-        registry.presets = presets;
-        registry
+        Registry { servers, presets }
     }
 
     #[test]

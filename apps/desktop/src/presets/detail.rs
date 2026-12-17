@@ -26,7 +26,7 @@ fn apply_preset_commit(ui: &Ui) {
             && workspace.registry.preset_dirty()
     };
     if should_commit {
-        ui.edit(|workspace| workspace.registry.commit_preset_fields());
+        ui.edit(|workspace| workspace.commit_preset_fields());
     }
 }
 

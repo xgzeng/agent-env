@@ -734,26 +734,28 @@ mod capability_tests {
     #[test]
     fn one_target_can_render_stdio_and_block_unverified_bearer() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("registry.toml");
+        let dir = tmp.path().join("agent-env");
+        std::fs::create_dir_all(registry::mcps_dir(&dir)).unwrap();
         std::fs::write(
-            &path,
+            registry::server_path(&dir, "local"),
             r#"
 version = 1
-[servers.local]
-name = "local"
-[servers.local.connection]
 transport = "stdio"
 command = "fixture"
-[servers.remote]
-name = "remote"
-[servers.remote.connection]
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            registry::server_path(&dir, "remote"),
+            r#"
+version = 1
 transport = "http"
 url = "http://127.0.0.1:3000"
 bearer_token_env_var = "FIXTURE_TOKEN"
 "#,
         )
         .unwrap();
-        let registry = registry::RegistryLoad::read(&path);
+        let registry = registry::RegistryLoad::read(&dir);
         let catalog = Catalog {
             installed_agents: ["codex".into()].into(),
             ..Catalog::default()
@@ -770,7 +772,7 @@ bearer_token_env_var = "FIXTURE_TOKEN"
             }
             let result = plan_scoped_from(
                 PlanContext {
-                    registry_path: &path,
+                    registry_path: &dir,
                     load: &registry,
                     manifest: &manifest,
                     scope: None,
@@ -796,31 +798,28 @@ bearer_token_env_var = "FIXTURE_TOKEN"
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn uuid_server_uses_name_in_native_configs_and_tracks_renames() {
+    fn renamed_server_updates_native_configs_and_ownership_atomically() {
         use crate::fs_ops::{LockOutcome, ProjectLock};
         use crate::mcp::exec::{Approval, apply_locked};
 
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("project");
         std::fs::create_dir(&project).unwrap();
-        let reg_path = tmp.path().join("registry.toml");
-        let uuid = "41470d05-2664-46ec-acff-768e89aeec08";
+        let reg_dir = tmp.path().join("agent-env");
         let write_reg = |name: &str| {
+            let mcps = registry::mcps_dir(&reg_dir);
+            if mcps.exists() {
+                std::fs::remove_dir_all(&mcps).unwrap();
+            }
+            std::fs::create_dir_all(&mcps).unwrap();
             std::fs::write(
-                &reg_path,
-                format!(
-                    r#"
-version = 1
-[presets.p1]
-name = "Core"
-mcps = ["{uuid}"]
-[servers.{uuid}]
-name = "{name}"
-[servers.{uuid}.connection]
-transport = "stdio"
-command = "mail-server"
-"#
-                ),
+                registry::presets_path(&reg_dir),
+                format!("version = 1\n[presets.Core]\nmcps = [\"{name}\"]\n"),
+            )
+            .unwrap();
+            std::fs::write(
+                registry::server_path(&reg_dir, name),
+                "version = 1\ntransport = \"stdio\"\ncommand = \"mail-server\"\n",
             )
             .unwrap();
         };
@@ -838,7 +837,7 @@ command = "mail-server"
             LockOutcome::Blocked(b) => panic!("unexpected lock blocker: {b}"),
         };
 
-        let initial = plan(&project, &reg_path, &manifest, &catalog, &[]);
+        let initial = plan(&project, &reg_dir, &manifest, &catalog, &[]);
         assert!(initial.blockers.is_empty(), "{:?}", initial.blockers);
         assert!(
             apply_locked(&project, &[], &initial, Approval::None, &lock)
@@ -849,16 +848,13 @@ command = "mail-server"
         let codex = std::fs::read_to_string(project.join(".codex/config.toml")).unwrap();
         let claude = std::fs::read_to_string(project.join(".mcp.json")).unwrap();
         assert!(codex.contains("[mcp_servers.agent-mail]"), "{codex}");
-        assert!(!codex.contains(uuid), "UUID leaked into Codex config");
         assert!(claude.contains("\"agent-mail\""), "{claude}");
-        assert!(!claude.contains(uuid), "UUID leaked into Claude config");
         let state = State::load(&project, &[]).unwrap();
         assert!(state.owned["codex"].contains_key("agent-mail"));
-        assert!(!state.owned["codex"].contains_key(uuid));
 
         // Rename server in registry -> next sync atomically removes old entry and writes new one.
         write_reg("mail-hub");
-        let rename = plan(&project, &reg_path, &manifest, &catalog, &[]);
+        let rename = plan(&project, &reg_dir, &manifest, &catalog, &[]);
         assert!(rename.blockers.is_empty(), "{:?}", rename.blockers);
         for file in &rename.files {
             assert!(

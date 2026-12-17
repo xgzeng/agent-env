@@ -239,7 +239,7 @@ pub fn plan_mutation(
     let protected = catalog.default_protected_paths();
     let registry = intent_registry_path(intent)
         .map(Path::to_path_buf)
-        .or_else(|| commands::registry_path().ok());
+        .or_else(|| commands::registry_dir().ok());
     plan_mutation_with_registry_and_protected(
         project_root,
         catalog,
@@ -1451,13 +1451,14 @@ mod tests {
     }
 
     fn write_rust_registry(root: &Path) -> std::path::PathBuf {
-        let path = root.join("registry.toml");
+        let dir = root.join("agent-env");
+        fs::create_dir_all(&dir).unwrap();
         fs::write(
-            &path,
-            "version = 1\n[presets.rust]\nname = \"Rust\"\nskills = [\"rust-best\", \"rust-review\"]\n",
+            crate::mcp::registry::presets_path(&dir),
+            "version = 1\n[presets.Rust]\nskills = [\"rust-best\", \"rust-review\"]\n",
         )
         .unwrap();
-        path
+        dir
     }
 
     #[test]

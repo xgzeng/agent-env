@@ -79,7 +79,7 @@ pub struct SkillInfo {
     pub deployed_to: Vec<String>,
 }
 
-/// Preset definition read on-demand from Skills Manager for import into `registry.toml`.
+/// Preset definition read on-demand from Skills Manager for import into `presets.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedPreset {
     pub name: String,
@@ -223,7 +223,7 @@ pub fn load_catalog_with_paths(home: &Path, cli_path: &Path) -> Result<Catalog> 
 }
 
 /// On-demand reader that queries Skills Manager presets and joins their member skills
-/// for explicit import into `agent-env`'s `registry.toml`.
+/// for explicit import into `agent-env`'s `presets.toml`.
 pub fn load_skills_manager_presets(cli_override: Option<&Path>) -> Result<Vec<ImportedPreset>> {
     load_skills_manager_presets_with_home(&catalog_home()?, cli_override)
 }

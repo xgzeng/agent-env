@@ -154,10 +154,14 @@ pub(crate) fn registry_prompt(ui: &Ui, prompt: &RegistryPrompt) -> impl IntoElem
                         if let Some(RegistryPrompt::Discard(destination)) = w.registry_prompt.take()
                         {
                             let saved = if w.is_preset() {
-                                w.registry.commit_preset_fields();
+                                w.commit_preset_fields();
                                 !w.registry.preset_dirty()
                             } else {
-                                w.registry.save_server()
+                                let ok = w.registry.save_server();
+                                if ok {
+                                    w.prune_health();
+                                }
+                                ok
                             };
                             if saved {
                                 w.navigate(destination);

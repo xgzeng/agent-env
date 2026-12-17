@@ -58,23 +58,22 @@ fn assert_preset_status_count(app: &AppState, label: &str, count: &str) {
 fn folds_presets_without_regrouping_their_hidden_members() {
     let project = TempDir::new().unwrap();
     let root = project.path();
-    let registry = root.join("registry.toml");
+    let registry = root.join("agent-env");
+    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
     fs::write(
-        &registry,
+        agent_env::mcp::registry::presets_path(&registry),
         r#"version = 1
-[presets.core]
-name = "Core"
+[presets.Core]
 skills = ["skill-000", "skill-001", "skill-002", "skill-003"]
 mcps = ["tool"]
 [presets.overlap]
-name = "overlap"
 mcps = ["tool"]
-[servers.tool]
-name = "tool"
-[servers.tool.connection]
-transport = "stdio"
-command = "fixture"
 "#,
+    )
+    .unwrap();
+    fs::write(
+        agent_env::mcp::registry::server_path(&registry, "tool"),
+        "version = 1\ntransport = \"stdio\"\ncommand = \"fixture\"\n",
     )
     .unwrap();
     let catalog = build_large_catalog(&root.join("lib"), &["codex"], 4);
@@ -353,16 +352,17 @@ fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
 
 fn write_core_registry(dir: &Path, count: usize) -> std::path::PathBuf {
     let skills: Vec<String> = (0..count).map(|i| format!("\"skill-{i:03}\"")).collect();
-    let path = dir.join("registry.toml");
+    let reg_dir = dir.join("agent-env");
+    fs::create_dir_all(&reg_dir).unwrap();
     fs::write(
-        &path,
+        agent_env::mcp::registry::presets_path(&reg_dir),
         format!(
-            "version = 1\n[presets.core]\nname = \"Core\"\ndescription = \"Core preset\"\nskills = [{}]\n",
+            "version = 1\n[presets.Core]\ndescription = \"Core preset\"\nskills = [{}]\n",
             skills.join(", ")
         ),
     )
     .unwrap();
-    path
+    reg_dir
 }
 
 fn build_large_catalog(lib: &Path, agents: &[&str], num_skills: usize) -> Catalog {
@@ -412,27 +412,24 @@ fn tui_mcp_reviews_staged_and_registry_only_actions_and_rechecks_changed_review(
     let tmp = TempDir::new().unwrap();
     let project = tmp.path().join("project");
     fs::create_dir(&project).unwrap();
-    let registry = tmp.path().join("registry.toml");
+    let registry = tmp.path().join("agent-env");
     let write_registry = |command: &str| {
+        fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
         fs::write(
-            &registry,
-            format!(
-                r#"
+            agent_env::mcp::registry::presets_path(&registry),
+            r#"
 version = 1
-[presets.core]
-name = "Core"
+[presets.Core]
 skills = ["skill-000"]
-mcps = ["tool"]
+mcps = ["skill-000"]
 [presets.overlap]
-name = "overlap"
-mcps = ["tool"]
-[servers.tool]
-name = "skill-000"
-[servers.tool.connection]
-transport = "stdio"
-command = "{command}"
-"#
-            ),
+mcps = ["skill-000"]
+"#,
+        )
+        .unwrap();
+        fs::write(
+            agent_env::mcp::registry::server_path(&registry, "skill-000"),
+            format!("version = 1\ntransport = \"stdio\"\ncommand = \"{command}\"\n"),
         )
         .unwrap();
     };
@@ -459,7 +456,7 @@ command = "{command}"
     assert_eq!(
         app.filtered_items
             .iter()
-            .filter(|item| matches!(item, ListItem::McpServer { id, .. } if id == "tool"))
+            .filter(|item| matches!(item, ListItem::McpServer { id, .. } if id == "skill-000"))
             .count(),
         2
     );
@@ -612,8 +609,13 @@ fn tui_with_bad_registry_still_saves_skills_in_legacy_projects() {
     let tmp = TempDir::new().unwrap();
     let project = tmp.path().join("project");
     fs::create_dir(&project).unwrap();
-    let registry = tmp.path().join("registry.toml");
-    fs::write(&registry, "invalid private registry").unwrap();
+    let registry = tmp.path().join("agent-env");
+    fs::create_dir_all(&registry).unwrap();
+    fs::write(
+        agent_env::mcp::registry::presets_path(&registry),
+        "invalid private registry",
+    )
+    .unwrap();
     let catalog = build_large_catalog(&tmp.path().join("lib"), &["codex"], 1);
     let mut app = AppState::new_with_protected(&project, catalog, None, Vec::new()).unwrap();
     app.set_mcp_registry_path(registry);
@@ -634,10 +636,11 @@ fn tui_partial_result_loads_saved_selection_and_keeps_pending_deployment() {
     let tmp = TempDir::new().unwrap();
     let project = tmp.path().join("project");
     fs::create_dir(&project).unwrap();
-    let registry = tmp.path().join("registry.toml");
+    let registry = tmp.path().join("agent-env");
+    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
     fs::write(
-        &registry,
-        "version = 1\n[servers.tool]\nname = 'tool'\n[servers.tool.connection]\ntransport = 'stdio'\ncommand = 'fixture-tool'\n",
+        agent_env::mcp::registry::server_path(&registry, "tool"),
+        "version = 1\ntransport = 'stdio'\ncommand = 'fixture-tool'\n",
     )
     .unwrap();
     let catalog = build_large_catalog(&tmp.path().join("library"), &["codex"], 1);
@@ -674,16 +677,22 @@ fn empty_sync_reads_registry_again_and_detects_manifest_edit() {
     let root = tmp.path().join("project");
     fs::create_dir(&root).unwrap();
     let registry = tmp.path().join("registry");
-    fs::write(&registry, "version=1").unwrap();
+    fs::create_dir_all(&registry).unwrap();
+    fs::write(
+        agent_env::mcp::registry::presets_path(&registry),
+        "version = 1\n",
+    )
+    .unwrap();
     let catalog = build_large_catalog(&tmp.path().join("library"), &["codex"], 1);
     let mut manifest = Manifest::default();
     manifest.mcps.enable("new");
     manifest.save(&root, &[]).unwrap();
     let mut app = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(registry.clone());
+    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
     fs::write(
-        &registry,
-        "version=1\n[servers.new]\nname='new'\n[servers.new.connection]\ntransport='stdio'\ncommand='fixture'",
+        agent_env::mcp::registry::server_path(&registry, "new"),
+        "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     )
     .unwrap();
     app.refresh_local().unwrap();
@@ -1351,44 +1360,40 @@ fn mcp_items_render_like_skill_items_merge_presets_and_hide_uids() {
     let lib = tmp.path().join("lib");
     fs::create_dir_all(&proj).unwrap();
 
-    let core_uid = "11111111-2222-3333-4444-555555555555";
-    let search_uid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-    let docs_uid = "99999999-8888-7777-6666-555555555555";
-    let cli_uid = "12345678-1234-1234-1234-123456789abc";
-
-    let registry = tmp.path().join("registry.toml");
+    let registry = tmp.path().join("agent-env");
+    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
     fs::write(
-        &registry,
-        format!(
-            r#"version = 1
-[presets.{core_uid}]
-name = "Core"
+        agent_env::mcp::registry::presets_path(&registry),
+        r#"version = 1
+[presets.Core]
 description = "Core preset"
 skills = ["skill-000"]
-mcps = ["{docs_uid}"]
+mcps = ["docs-api"]
 
-[presets.{search_uid}]
-name = "Search Kit"
+[presets."Search Kit"]
 description = "Curated search servers"
-mcps = ["{docs_uid}"]
-
-[servers.{docs_uid}]
-name = "docs-api"
+mcps = ["docs-api"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        agent_env::mcp::registry::server_path(&registry, "docs-api"),
+        r#"version = 1
 description = "Query online docs"
-[servers.{docs_uid}.connection]
 transport = "http"
 url = "https://docs.example.test/mcp"
 bearer_token_env_var = "DOCS_TOKEN"
-
-[servers.{cli_uid}]
-name = "local-cli"
-[servers.{cli_uid}.connection]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        agent_env::mcp::registry::server_path(&registry, "local-cli"),
+        r#"version = 1
 transport = "stdio"
 command = "mcp-cli"
 args = ["--stdio"]
-env = {{ CLI_KEY = "HOST_CLI_KEY" }}
-"#
-        ),
+env = { CLI_KEY = "HOST_CLI_KEY" }
+"#,
     )
     .unwrap();
 
@@ -1414,7 +1419,7 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
                 preset: Some("Core".into()),
             },
             ListItem::McpServer {
-                id: docs_uid.into(),
+                id: "docs-api".into(),
                 preset: Some("Core".into()),
             },
             ListItem::Preset {
@@ -1422,7 +1427,7 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
                 missing: false,
             },
             ListItem::McpServer {
-                id: docs_uid.into(),
+                id: "docs-api".into(),
                 preset: Some("Search Kit".into()),
             },
             ListItem::VirtualGroup {
@@ -1433,7 +1438,7 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
                 preset: None,
             },
             ListItem::McpServer {
-                id: cli_uid.into(),
+                id: "local-cli".into(),
                 preset: None,
             },
         ]
@@ -1449,10 +1454,6 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
     assert!(text.contains("  |- M docs-api"));
     assert!(text.contains("  |- M local-cli"));
     assert!(text.contains("stdio: mcp-cli --stdio"));
-    // Ensure zero UIDs leak into rendered TUI table or status panel
-    for uid in [core_uid, search_uid, docs_uid, cli_uid] {
-        assert!(!text.contains(uid), "UID {uid} leaked into TUI list view");
-    }
 
     // Verify preset enabled dot is Green.
     let mut found_green_dot = false;
@@ -1479,12 +1480,6 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
     assert!(core_text.contains("  - S skill-000:"));
     assert!(core_text.contains("Member servers (M):"));
     assert!(core_text.contains("  - M docs-api:"));
-    for uid in [core_uid, search_uid, docs_uid, cli_uid] {
-        assert!(
-            !core_text.contains(uid),
-            "UID {uid} leaked into unified preset preview"
-        );
-    }
     handle_key_event(&mut app, key(KeyCode::Esc));
 
     // Toggling Core preset enables both its skills and MCP servers under one name!
@@ -1494,8 +1489,6 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
         saved_manifest.presets.enabled_keys().collect::<Vec<_>>(),
         ["Core", "Search Kit"]
     );
-    assert!(!saved_manifest.presets.contains(core_uid));
-    assert!(!saved_manifest.presets.contains(search_uid));
 
     // Select MCP-only Search Kit preset and inspect Preview
     app.selected_idx = 3;
@@ -1507,12 +1500,6 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
     assert!(preview_text.contains("Enabled in project: true"));
     assert!(preview_text.contains("Member servers (M):"));
     assert!(preview_text.contains("  - M docs-api:"));
-    for uid in [core_uid, search_uid, docs_uid, cli_uid] {
-        assert!(
-            !preview_text.contains(uid),
-            "UID {uid} leaked into MCP preset preview"
-        );
-    }
     handle_key_event(&mut app, key(KeyCode::Esc));
 
     // Select standalone MCP server under Other and inspect Preview + Status
@@ -1525,12 +1512,6 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
     assert!(server_text.contains("Transport: stdio"));
     assert!(server_text.contains("Command: stdio: mcp-cli --stdio"));
     assert!(server_text.contains("Environment mappings: CLI_KEY <- $HOST_CLI_KEY"));
-    for uid in [core_uid, search_uid, docs_uid, cli_uid] {
-        assert!(
-            !server_text.contains(uid),
-            "UID {uid} leaked into MCP server preview"
-        );
-    }
     handle_key_event(&mut app, key(KeyCode::Esc));
 
     // Fuzzy search matches MCP description
@@ -1539,7 +1520,7 @@ env = {{ CLI_KEY = "HOST_CLI_KEY" }}
     assert!(
         app.filtered_items
             .iter()
-            .any(|item| matches!(item, ListItem::McpServer { id, .. } if id == docs_uid))
+            .any(|item| matches!(item, ListItem::McpServer { id, .. } if id == "docs-api"))
     );
 }
 
@@ -1555,21 +1536,21 @@ fn tui_background_mcp_health_checks_enabled_servers_and_supports_manual_c_rechec
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("repo");
     fs::create_dir_all(&project).unwrap();
-    let registry_path = tmp.path().join("registry.toml");
+    let registry_path = tmp.path().join("agent-env");
+    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry_path)).unwrap();
     fs::write(
-        &registry_path,
+        agent_env::mcp::registry::server_path(&registry_path, "live_srv"),
         r#"version = 1
-[servers.live_srv]
-name = "live-server"
 description = "Healthy MCP"
-[servers.live_srv.connection]
 transport = "stdio"
 command = "ok-bin"
-
-[servers.down_srv]
-name = "down-server"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        agent_env::mcp::registry::server_path(&registry_path, "down_srv"),
+        r#"version = 1
 description = "Broken MCP"
-[servers.down_srv.connection]
 transport = "stdio"
 command = "broken-bin"
 "#,

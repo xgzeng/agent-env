@@ -237,7 +237,7 @@ impl ServerForm {
 
 impl Default for Editor {
     fn default() -> Self {
-        Self::with_path(commands::registry_path().map_err(|e| format!("{e:#}")))
+        Self::with_path(commands::registry_dir().map_err(|e| format!("{e:#}")))
     }
 }
 
@@ -386,10 +386,12 @@ impl Editor {
         }
     }
 
-    /// Persist valid metadata edits for the active preset.
-    pub(crate) fn commit_preset_fields(&mut self) {
+    /// Persist valid metadata edits for the active preset, returning the updated preset key when renamed.
+    pub(crate) fn commit_preset_fields(&mut self) -> Option<String> {
         if !self.stale && self.preset_dirty() {
-            self.save_preset();
+            self.save_preset()
+        } else {
+            None
         }
     }
 
@@ -478,23 +480,34 @@ impl Editor {
         Ok(summary)
     }
 
-    fn save_preset(&mut self) {
-        let Some((id, form)) = self.preset_draft.clone() else {
-            return;
-        };
+    fn save_preset(&mut self) -> Option<String> {
+        let (id, form) = self.preset_draft.clone()?;
+        let new_name = form.name.trim().to_owned();
         match self.save(Edit::PresetDetails {
             id: &id,
             name: form.name,
             description: optional(&form.description),
         }) {
             Ok(_) => {
+                let active_key = if self
+                    .registry()
+                    .is_some_and(|registry| registry.presets.contains_key(&new_name))
+                {
+                    new_name
+                } else {
+                    id.clone()
+                };
                 self.preset_draft = self
                     .registry()
-                    .and_then(|registry| registry.presets.get(&id))
-                    .map(|preset| (id.clone(), PresetForm::from(preset)));
+                    .and_then(|registry| registry.presets.get(&active_key))
+                    .map(|preset| (active_key.clone(), PresetForm::from(preset)));
                 self.error = None;
+                (active_key != id).then_some(active_key)
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => {
+                self.error = Some(error);
+                None
+            }
         }
     }
 
@@ -580,21 +593,23 @@ mod tests {
     #[test]
     fn add_preset_waits_for_dirty_draft_confirmation() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("registry.toml");
+        let dir = home.path().join("agent-env");
         let mut workspace = Workspace {
-            registry: Editor::with_path(Ok(path.clone())),
+            registry: Editor::with_path(Ok(dir.clone())),
             ..Workspace::default()
         };
         workspace.request(Destination::Registry(Page::Library));
         workspace.registry.add_server(Transport::Stdio);
-        let before = std::fs::read(&path).unwrap();
+        let server_file = agent_env::mcp::registry::server_path(&dir, "new-server");
+        let before = std::fs::read(&server_file).unwrap();
         workspace.registry.draft.as_mut().unwrap().name = "Unsaved server".into();
         workspace.request(Destination::AddPreset);
         assert!(matches!(
             workspace.registry_prompt.take(),
             Some(RegistryPrompt::Discard(_))
         ));
-        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&server_file).unwrap(), before);
+        assert!(!agent_env::mcp::registry::presets_path(&dir).exists());
         assert_eq!(
             workspace.registry.draft.as_ref().unwrap().name,
             "Unsaved server"
@@ -611,28 +626,31 @@ mod tests {
     #[test]
     fn registry_errors_keep_the_config_path_private() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("registry.toml");
-        std::fs::write(&path, "malformed = [").unwrap();
-        let mut editor = Editor::with_path(Ok(path.clone()));
+        let dir = home.path().join("agent-env-secret-dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let presets = agent_env::mcp::registry::presets_path(&dir);
+        std::fs::write(&presets, "malformed = [").unwrap();
+        let mut editor = Editor::with_path(Ok(dir));
         let message = editor.error().unwrap();
         assert!(message.contains("malformed TOML"));
-        assert!(!message.contains("registry.toml"));
+        assert!(!message.contains("agent-env-secret-dir"));
+        assert!(!message.contains("presets.toml"));
 
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(presets).unwrap();
         editor.reload();
         editor.add_server(Transport::Http);
         editor.draft.as_mut().unwrap().endpoint = "invalid endpoint".into();
         editor.save_server();
         let message = editor.error().unwrap();
         assert!(message.contains("invalid HTTP endpoint"));
-        assert!(!message.contains("registry.toml"));
+        assert!(!message.contains("agent-env-secret-dir"));
     }
 
     #[test]
     fn mapping_tables_require_an_explicit_add_before_saving() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("registry.toml");
-        let mut editor = Editor::with_path(Ok(path.clone()));
+        let dir = home.path().join("agent-env");
+        let mut editor = Editor::with_path(Ok(dir.clone()));
 
         for (transport, destination) in [
             (Transport::Stdio, "CHILD_TOKEN"),
@@ -643,7 +661,8 @@ mod tests {
             let Page::Server(id) = editor.page.clone() else {
                 panic!("expected the newly created server editor");
             };
-            let before = std::fs::read(&path).unwrap();
+            let server_file = agent_env::mcp::registry::server_path(&dir, &id);
+            let before = std::fs::read(&server_file).unwrap();
             let form = editor.draft.as_mut().unwrap();
             assert_eq!(
                 form.mapping_rows_mut(http).as_slice(),
@@ -659,10 +678,10 @@ mod tests {
             assert_eq!(form.mapping_rows_mut(http).len(), 2);
             assert!(form.update_mapping(http, 0, |row| &mut row.1, "NEW_TOKEN".into()));
             assert_eq!(form.mapping_rows_mut(http).len(), 2);
-            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(std::fs::read(&server_file).unwrap(), before);
 
             editor.save_server();
-            let saved = Snapshot::read(&path).unwrap();
+            let saved = Snapshot::read(&dir).unwrap();
             let mappings = match &saved.registry().servers[&id].connection {
                 Connection::Stdio { env, .. } => env,
                 Connection::Http { header_env, .. } => header_env,
@@ -701,13 +720,14 @@ mod tests {
     #[test]
     fn adding_a_server_saves_defaults_and_opens_its_editor() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("registry.toml");
-        let mut editor = Editor::with_path(Ok(path.clone()));
+        let dir = home.path().join("agent-env");
+        let mut editor = Editor::with_path(Ok(dir.clone()));
         editor.add_server(Transport::Stdio);
         let Page::Server(id) = editor.page.clone() else {
             panic!("expected the newly saved server editor");
         };
-        let saved = Snapshot::read(&path).unwrap();
+        assert_eq!(id, "new-server");
+        let saved = Snapshot::read(&dir).unwrap();
         let server = &saved.registry().servers[&id];
         assert_eq!(server.name, "new-server");
         assert!(
@@ -725,26 +745,29 @@ mod tests {
             "new-server-2"
         );
         editor.open(Page::Server(id.clone()));
-        let saved = std::fs::read(&path).unwrap();
+        let first_file = agent_env::mcp::registry::server_path(&dir, &id);
+        let saved = std::fs::read(&first_file).unwrap();
         editor.draft.as_mut().unwrap().name = "Discarded".into();
         editor.commit_preset_fields();
-        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert_eq!(std::fs::read(&first_file).unwrap(), saved);
         editor.open(Page::Library);
-        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        assert_eq!(std::fs::read(&first_file).unwrap(), saved);
 
         editor.open(Page::Server(id.clone()));
         editor.draft.as_mut().unwrap().name = "Research".into();
         editor.save_server();
         assert!(matches!(editor.page, Page::Library));
-        let saved = Snapshot::read(&path).unwrap();
+        assert!(!first_file.exists());
+        assert!(agent_env::mcp::registry::server_path(&dir, "Research").is_file());
+        let saved = Snapshot::read(&dir).unwrap();
         assert_eq!(saved.registry().servers.len(), 2);
-        assert_eq!(saved.registry().servers[&id].name, "Research");
+        assert_eq!(saved.registry().servers["Research"].name, "Research");
 
         editor.add_server(Transport::Http);
         let Page::Server(http) = editor.page.clone() else {
             panic!("expected the HTTP server editor");
         };
-        let saved = Snapshot::read(&path).unwrap();
+        let saved = Snapshot::read(&dir).unwrap();
         assert_eq!(
             saved.registry().servers[&http].connection.transport(),
             Transport::Http
@@ -752,7 +775,7 @@ mod tests {
         editor.draft.as_mut().unwrap().endpoint = "https://example.invalid/mcp".into();
         editor.save_server();
         assert!(matches!(
-            &Snapshot::read(&path).unwrap().registry().servers[&http].connection,
+            &Snapshot::read(&dir).unwrap().registry().servers[&http].connection,
             Connection::Http { url, .. } if url == "https://example.invalid/mcp"
         ));
         assert!(!editor.dirty());
@@ -761,8 +784,8 @@ mod tests {
     #[test]
     fn membership_saves_preserve_preset_metadata_draft() {
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("registry.toml");
-        let mut editor = Editor::with_path(Ok(path.clone()));
+        let dir = home.path().join("agent-env");
+        let mut editor = Editor::with_path(Ok(dir.clone()));
         editor.add_server(Transport::Stdio);
         let server = editor.draft.as_mut().unwrap();
         server.name = "Search".into();
@@ -776,27 +799,33 @@ mod tests {
             .next()
             .unwrap()
             .clone();
+        assert_eq!(server, "Search");
         let preset = editor.add_preset().expect("preset created");
         editor.preset_draft.as_mut().unwrap().1.name = "Research".into();
         editor.set_preset_member(&preset, PresetMember::Mcp(&server), true);
         editor.set_preset_member(&preset, PresetMember::Skill("rust-best"), true);
         assert_eq!(editor.preset_draft.as_ref().unwrap().1.name, "Research");
-        let saved_snapshot = Snapshot::read(&path).unwrap();
+        let saved_snapshot = Snapshot::read(&dir).unwrap();
         let saved_preset = &saved_snapshot.registry().presets[&preset];
         assert!(saved_preset.mcps.contains(&server));
         assert!(saved_preset.skills.contains("rust-best"));
-        editor.commit_preset_fields();
-        assert_eq!(editor.registry().unwrap().presets[&preset].name, "Research");
+        let renamed = editor.commit_preset_fields();
+        assert_eq!(renamed.as_deref(), Some("Research"));
+        assert_eq!(
+            editor.registry().unwrap().presets["Research"].name,
+            "Research"
+        );
+        assert_eq!(
+            editor.preset_draft.as_ref().map(|(id, _)| id.as_str()),
+            Some("Research")
+        );
 
-        Snapshot::read(&path)
-            .unwrap()
-            .save(Edit::AddPreset)
-            .unwrap();
-        editor.set_preset_member(&preset, PresetMember::Mcp(&server), false);
+        Snapshot::read(&dir).unwrap().save(Edit::AddPreset).unwrap();
+        editor.set_preset_member("Research", PresetMember::Mcp(&server), false);
         assert!(editor.stale);
         assert!(editor.member_error.is_some());
         assert!(
-            editor.registry().unwrap().presets[&preset]
+            editor.registry().unwrap().presets["Research"]
                 .mcps
                 .contains(&server)
         );
@@ -807,19 +836,21 @@ mod tests {
         use agent_env::skills_manager::Catalog;
 
         let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("registry.toml");
-        let mut editor = Editor::with_path(Ok(path));
-        let preset_id = editor.add_preset().expect("preset created");
+        let dir = home.path().join("agent-env");
+        let mut editor = Editor::with_path(Ok(dir));
+        let _preset_id = editor.add_preset().expect("preset created");
         editor.preset_draft.as_mut().unwrap().1.name = "Research".into();
-        editor.commit_preset_fields();
+        let preset_id = editor.commit_preset_fields().unwrap();
+        assert_eq!(preset_id, "Research");
 
         // Duplicate preset name is rejected.
-        let second_id = editor.add_preset().expect("second preset created");
+        let _second_id = editor.add_preset().expect("second preset created");
         editor.preset_draft.as_mut().unwrap().1.name = "Research".into();
-        editor.commit_preset_fields();
+        assert!(editor.commit_preset_fields().is_none());
         assert!(editor.error().unwrap().contains("already in use"));
         editor.preset_draft.as_mut().unwrap().1.name = "Writing".into();
-        editor.commit_preset_fields();
+        let second_id = editor.commit_preset_fields().unwrap();
+        assert_eq!(second_id, "Writing");
         assert!(editor.error().is_none());
 
         // Unsaved MCP server edits prompt before navigating to Skill Library or a Preset.

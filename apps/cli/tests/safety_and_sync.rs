@@ -121,13 +121,11 @@ fn acceptance_2_missing_preset_safeguards() {
         skills: vec![s_best.clone(), s_review.clone(), s_jeffrey.clone()],
     };
     ws.write_catalog_cli(&catalog);
-    ws.write_registry(
+    ws.write_presets(
         r#"version = 1
-[presets.rust]
-name = "Rust"
+[presets.Rust]
 skills = ["rust-best-practices", "rust-review"]
-[presets.jeffrey]
-name = "Jeffrey"
+[presets.Jeffrey]
 skills = ["jeff-skill"]
 "#,
     );
@@ -156,10 +154,9 @@ skills = ["jeff-skill"]
         skills: vec![s_jeffrey],
     };
     ws.write_catalog_cli(&catalog_missing_rust);
-    ws.write_registry(
+    ws.write_presets(
         r#"version = 1
-[presets.jeffrey]
-name = "Jeffrey"
+[presets.Jeffrey]
 skills = ["jeff-skill"]
 "#,
     );
@@ -234,10 +231,9 @@ skills = ["jeff-skill"]
         skills: vec![s_best, s_review, s_extra],
     };
     ws.write_catalog_cli(&restored);
-    let reg_path = ws.write_registry(
+    let reg_path = ws.write_presets(
         r#"version = 1
-[presets.rust]
-name = "Rust"
+[presets.Rust]
 skills = ["rust-best-practices", "rust-review", "rust-extra"]
 "#,
     );
@@ -276,10 +272,9 @@ skills = ["rust-best-practices", "rust-review", "rust-extra"]
         skills: vec![ws.add_central_skill("rust-best-practices", "# Best\n")],
     };
     ws.write_catalog_cli(&dropped);
-    ws.write_registry(
+    ws.write_presets(
         r#"version = 1
-[presets.rust]
-name = "Rust"
+[presets.Rust]
 skills = ["rust-best-practices"]
 "#,
     );
@@ -443,7 +438,7 @@ fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() 
         skills: vec![s],
     };
     ws.write_catalog_cli(&catalog);
-    ws.write_registry("version = 1\n[presets.p]\nname = \"P\"\nskills = [\"s\"]\n");
+    ws.write_presets("version = 1\n[presets.P]\nskills = [\"s\"]\n");
 
     // (a) Enable P, then `enable s` leaves manifest without s in [skills] enabled
     assert!(ws.run_cli(&["preset", "enable", "P"]).status.success());
@@ -459,7 +454,7 @@ fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() 
     assert!(ws.run_cli(&["disable", "s"]).status.success());
     assert!(Manifest::load(&ws.project).unwrap().skills.is_disabled("s"));
 
-    ws.write_registry("version = 1\n[presets.p]\nname = \"P\"\n");
+    ws.write_presets("version = 1\n[presets.P]\n");
 
     assert!(ws.run_cli(&["enable", "s"]).status.success());
     let m2 = Manifest::load(&ws.project).unwrap();
@@ -478,8 +473,7 @@ fn acceptance_11_all_or_nothing_preflight_and_tui_cancel() {
         skills: vec![s1, s2],
     };
     ws.write_catalog_cli(&catalog);
-    let reg_path =
-        ws.write_registry("version = 1\n[presets.p]\nname = \"P\"\nskills = [\"s1\", \"s2\"]\n");
+    let reg_path = ws.write_presets("version = 1\n[presets.P]\nskills = [\"s1\", \"s2\"]\n");
 
     // Conflict on 2nd skill s2
     let conflict = ws.project.join(".agents/skills/s2");

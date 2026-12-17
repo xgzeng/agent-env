@@ -44,7 +44,7 @@ impl Project {
         Self::with_catalog(
             path,
             catalog,
-            commands::registry_path().map_err(|e| e.to_string())?,
+            commands::registry_dir().map_err(|e| e.to_string())?,
         )
     }
 

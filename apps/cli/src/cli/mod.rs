@@ -264,7 +264,7 @@ fn dispatch(ctx: &CliContext<'_>, command: Command) -> anyhow::Result<()> {
             action: AgentsCommand::List,
         } => {
             let manifest = Manifest::load(ctx.root)?;
-            let reg_path = mcp_commands::registry_path()?;
+            let reg_path = mcp_commands::registry_dir()?;
             let loaded = registry::load(&reg_path).ok().flatten();
             let state = ctx.evaluate_with_registry(&manifest, loaded.as_ref())?;
             print!("{}", render::format_agents_list(&state));
@@ -300,7 +300,7 @@ fn dispatch(ctx: &CliContext<'_>, command: Command) -> anyhow::Result<()> {
 
 fn cmd_status(ctx: &CliContext<'_>) -> anyhow::Result<()> {
     let manifest = Manifest::load(ctx.root)?;
-    let reg_path = mcp_commands::registry_path()?;
+    let reg_path = mcp_commands::registry_dir()?;
     let loaded = registry::load(&reg_path).ok().flatten();
     let state = ctx.evaluate_with_registry(&manifest, loaded.as_ref())?;
     print!(
@@ -316,7 +316,7 @@ fn cmd_status(ctx: &CliContext<'_>) -> anyhow::Result<()> {
 
 fn cmd_list(ctx: &CliContext<'_>, filter: render::SkillListFilter<'_>) -> anyhow::Result<()> {
     let manifest = Manifest::load(ctx.root)?;
-    let reg_path = mcp_commands::registry_path()?;
+    let reg_path = mcp_commands::registry_dir()?;
     let loaded = registry::load(&reg_path).ok().flatten();
     let state = ctx.evaluate_with_registry(&manifest, loaded.as_ref())?;
     let filtered = filter.is_active();
@@ -358,7 +358,7 @@ fn cmd_sync_dry_run(ctx: &CliContext<'_>, update: bool) -> anyhow::Result<()> {
 fn sync_intent(update: bool) -> anyhow::Result<MutationIntent> {
     Ok(MutationIntent::Combined {
         skills: Box::new(MutationIntent::Sync { update }),
-        registry_path: mcp_commands::registry_path()?,
+        registry_path: mcp_commands::registry_dir()?,
     })
 }
 
@@ -391,7 +391,7 @@ fn render_mcp_status(
 
 fn list_presets(ctx: &CliContext<'_>) -> anyhow::Result<()> {
     let manifest = Manifest::load(ctx.root)?;
-    let reg_path = mcp_commands::registry_path()?;
+    let reg_path = mcp_commands::registry_dir()?;
     let loaded = registry::load(&reg_path)?;
     let state = ctx.evaluate_with_registry(&manifest, loaded.as_ref())?;
     print!(
@@ -406,7 +406,7 @@ fn select_and_print(
     action: SelectionAction,
     names: Vec<String>,
 ) -> anyhow::Result<()> {
-    let registry_path = mcp_commands::registry_path()?;
+    let registry_path = mcp_commands::registry_dir()?;
     let loaded = registry::load(&registry_path).ok().flatten();
     let intent = MutationIntent::Select {
         names,
@@ -436,7 +436,7 @@ fn check_mcp(
     all: bool,
     timeout: std::time::Duration,
 ) -> anyhow::Result<()> {
-    let path = mcp_commands::registry_path()?;
+    let path = mcp_commands::registry_dir()?;
     let Some(reg) = registry::load(&path)? else {
         return Err(anyhow!("MCP registry is missing at '{}'", path.display()));
     };
@@ -520,7 +520,7 @@ fn exec_and_print(
     let outcome = run_mutation(ctx.root, ctx.catalog, &intent, ctx.force)?;
     let state_after = if include_agent_notes && matches!(outcome, CommitOutcome::Applied(_)) {
         let manifest = Manifest::load(ctx.root)?;
-        let reg_path = mcp_commands::registry_path()?;
+        let reg_path = mcp_commands::registry_dir()?;
         let loaded = registry::load(&reg_path).ok().flatten();
         Some(ctx.evaluate_with_registry(&manifest, loaded.as_ref())?)
     } else {

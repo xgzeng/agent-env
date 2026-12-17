@@ -1,40 +1,35 @@
-//! Per-user MCP registry and transport validation.
+//! Per-user MCP registry directory (`mcps/<name>.toml` + `presets.toml`) and transport validation.
 
 pub mod editor;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
+use rustix::fs::{Dir, Mode, OFlags, open, openat};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-const REGISTRY_VERSION: u32 = 1;
+pub(super) const REGISTRY_VERSION: u32 = 1;
+
+/// Filename of the unified presets document inside the per-user registry directory.
+pub const PRESETS_FILE: &str = "presets.toml";
+
+/// Subdirectory holding one `<name>.toml` file per MCP server inside the registry directory.
+pub const MCPS_DIR: &str = "mcps";
 
 /// Server definitions and preset membership shared by the user's projects.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Registry {
-    version: u32,
-    /// Definitions by stable server ID.
-    #[serde(default)]
+    /// MCP server definitions keyed by their unique name (matching `mcps/<name>.toml`).
     pub servers: BTreeMap<String, Server>,
-    /// Preset member IDs by stable preset ID.
-    #[serde(default)]
+    /// Unified presets keyed by their unique trimmed display name (matching `[presets.<name>]`).
     pub presets: BTreeMap<String, Preset>,
-}
-
-fn resolve_id<'a, T>(
-    map: &'a BTreeMap<String, T>,
-    key: &str,
-    name: fn(&T) -> &str,
-) -> Option<&'a str> {
-    map.iter()
-        .find(|(_, item)| name(item).trim() == key)
-        .map(|(id, _)| id.as_str())
-        .or_else(|| map.get_key_value(key).map(|(id, _)| id.as_str()))
 }
 
 fn looks_like_uuid(word: &str) -> bool {
@@ -70,23 +65,39 @@ impl Registry {
             .collect()
     }
 
-    /// Resolves a preset reference (either its unique display name or registry ID) to its registry ID.
+    /// Resolves a preset reference to its registry key (its unique trimmed display name).
     #[must_use]
     pub fn resolve_preset_id<'a>(&'a self, key: &str) -> Option<&'a str> {
-        resolve_id(&self.presets, key, |preset| preset.name.as_str())
+        self.presets
+            .get_key_value(key)
+            .map(|(id, _)| id.as_str())
+            .or_else(|| {
+                self.presets
+                    .iter()
+                    .find(|(_, preset)| preset.name.trim() == key)
+                    .map(|(id, _)| id.as_str())
+            })
     }
 
-    /// Resolves a preset reference (name or registry ID) to `(id, &Preset)`.
+    /// Resolves a preset reference to `(name, &Preset)`.
     #[must_use]
     pub fn find_preset<'a>(&'a self, key: &str) -> Option<(&'a str, &'a Preset)> {
         let id = self.resolve_preset_id(key)?;
         self.presets.get(id).map(|preset| (id, preset))
     }
 
-    /// Resolves a server reference (either its unique `name` or registry ID) to its registry ID.
+    /// Resolves a server reference to its registry key (matching `mcps/<name>.toml`).
     #[must_use]
     pub fn resolve_server_id<'a>(&'a self, key: &str) -> Option<&'a str> {
-        resolve_id(&self.servers, key, |server| server.name.as_str())
+        self.servers
+            .get_key_value(key)
+            .map(|(id, _)| id.as_str())
+            .or_else(|| {
+                self.servers
+                    .iter()
+                    .find(|(_, server)| server.name.trim() == key)
+                    .map(|(id, _)| id.as_str())
+            })
     }
 
     /// Replaces any UUID-shaped tokens in `message` with matching server or preset display names.
@@ -129,7 +140,6 @@ impl Registry {
         for (id, preset) in &self.presets {
             let key = preset.name.trim().to_owned();
             presets.insert(key, preset.mcps.clone());
-            // Also recognize legacy manifest keys written with the internal registry ID.
             presets
                 .entry(id.clone())
                 .or_insert_with(|| preset.mcps.clone());
@@ -150,6 +160,7 @@ impl Registry {
     }
 
     /// Enabled selections of the requested kind with no registry definition.
+    #[must_use]
     pub fn missing_enabled(
         &self,
         manifest: &crate::config::Manifest,
@@ -168,42 +179,28 @@ impl Registry {
     }
 }
 
-impl Default for Registry {
-    fn default() -> Self {
-        Self {
-            version: REGISTRY_VERSION,
-            servers: BTreeMap::new(),
-            presets: BTreeMap::new(),
-        }
-    }
-}
-
 /// A named unified preset holding both central skill names and MCP server references.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preset {
-    /// Required unique display name.
+    /// Required unique trimmed display name (matches its `[presets.<name>]` table key).
     pub name: String,
     /// Optional summary for display in the Library.
-    #[serde(default)]
     pub description: Option<String>,
     /// Central skill names (from Skills Manager) included in this preset.
-    #[serde(default)]
     pub skills: BTreeSet<String>,
-    /// MCP server IDs (from `[servers]`) included in this preset.
-    #[serde(default)]
+    /// MCP server names (matching `mcps/<name>.toml`) included in this preset.
     pub mcps: BTreeSet<String>,
 }
 
-/// A centrally defined MCP server.
-#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+/// A centrally defined MCP server loaded from `mcps/<name>.toml`.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Server {
-    /// Required unique identifier (`[A-Za-z0-9_-]+`) used verbatim as the native MCP entry key.
+    /// Required unique identifier (`[A-Za-z0-9_-]+`), matching the `mcps/<name>.toml` file stem
+    /// and used verbatim as the native MCP entry key.
     pub name: String,
     /// Optional summary for display in the Library.
     pub description: Option<String>,
-    /// Process or endpoint and its credential references.
+    /// Default transport configuration and credential references.
     pub connection: Connection,
 }
 
@@ -288,6 +285,79 @@ impl std::fmt::Debug for Connection {
     }
 }
 
+/// On-disk `[presets.<name>]` body inside `presets.toml` (name is the table key).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PresetEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    skills: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    mcps: BTreeSet<String>,
+}
+
+/// On-disk document for `presets.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PresetsFile {
+    version: u32,
+    #[serde(default)]
+    presets: BTreeMap<String, PresetEntry>,
+}
+
+/// On-disk flat schema for `mcps/<name>.toml` (top-level default MCP configuration).
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
+enum ServerFile {
+    Stdio {
+        version: u32,
+        #[serde(default)]
+        description: Option<String>,
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+    },
+    Http {
+        version: u32,
+        #[serde(default)]
+        description: Option<String>,
+        url: String,
+        #[serde(default)]
+        bearer_token_env_var: Option<String>,
+        #[serde(default)]
+        header_env: BTreeMap<String, String>,
+    },
+}
+
+#[derive(Serialize)]
+struct StdioServerOut<'a> {
+    version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
+    transport: &'static str,
+    command: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    args: &'a Vec<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    env: &'a BTreeMap<String, String>,
+}
+
+#[derive(Serialize)]
+struct HttpServerOut<'a> {
+    version: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<&'a str>,
+    transport: &'static str,
+    url: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bearer_token_env_var: Option<&'a str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    header_env: &'a BTreeMap<String, String>,
+}
+
 /// Registry observation shared by interactive planning and display.
 #[derive(Clone)]
 pub enum RegistryLoad {
@@ -297,14 +367,16 @@ pub enum RegistryLoad {
 }
 
 impl RegistryLoad {
-    pub fn read(path: &Path) -> Self {
-        match load(path) {
+    #[must_use]
+    pub fn read(dir: &Path) -> Self {
+        match load(dir) {
             Ok(Some(registry)) => Self::Loaded(registry),
             Ok(None) => Self::Absent,
             Err(error) => Self::Failed(format!("{error:#}")),
         }
     }
 
+    #[must_use]
     pub fn registry(&self) -> Option<&Registry> {
         match self {
             Self::Loaded(registry) => Some(registry),
@@ -313,110 +385,389 @@ impl RegistryLoad {
     }
 }
 
-/// Locates the per-user registry (`registry.toml`) for the current home and absolute XDG config directory.
+/// Locates the per-user registry directory (`agent-env/`) for the current home and absolute XDG config directory.
 #[must_use]
-pub fn registry_path(home: &Path, xdg_config_home: Option<&Path>) -> PathBuf {
+pub fn registry_dir(home: &Path, xdg_config_home: Option<&Path>) -> PathBuf {
     let settings = xdg_config_home
         .filter(|path| path.is_absolute())
         .map_or_else(|| home.join(".config"), Path::to_path_buf);
-    settings.join("agent-env/registry.toml")
+    settings.join("agent-env")
 }
 
-/// Loads the registry, preserving absence separately from unreadable or malformed input.
+/// Locates `presets.toml` inside a registry directory.
+#[must_use]
+pub fn presets_path(dir: &Path) -> PathBuf {
+    dir.join(PRESETS_FILE)
+}
+
+/// Locates the `mcps/` subdirectory inside a registry directory.
+#[must_use]
+pub fn mcps_dir(dir: &Path) -> PathBuf {
+    dir.join(MCPS_DIR)
+}
+
+/// Locates the `mcps/<name>.toml` file for a server inside a registry directory.
+#[must_use]
+pub fn server_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(MCPS_DIR).join(format!("{name}.toml"))
+}
+
+/// Loads the per-user registry directory (`presets.toml` and `mcps/*.toml`), preserving absence
+/// separately from unreadable or malformed input.
 ///
 /// # Errors
 ///
-/// Reports unsafe input shapes and I/O failures with the registry path.
-pub fn load(path: &Path) -> Result<Option<Registry>> {
-    use rustix::fs::{Mode, OFlags, open};
-
-    let unreadable = |source: std::io::Error| {
+/// Reports unsafe input shapes, case-insensitive server name conflicts, malformed TOML,
+/// and I/O failures with the offending path.
+pub fn load(dir: &Path) -> Result<Option<Registry>> {
+    let unreadable = |path: &Path, source: std::io::Error| {
         anyhow::Error::new(source).context(format!("cannot read MCP registry '{}'", path.display()))
     };
-    let mut file = match open(
-        path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+
+    let root_fd = match open(
+        dir,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY,
         Mode::empty(),
-    )
-    .map(fs::File::from)
-    .map_err(std::io::Error::from)
-    {
-        Ok(file) => file,
-        Err(source) if source.kind() == ErrorKind::NotFound => {
-            // A dangling registry symlink names an unavailable file, not an empty catalog.
-            return if fs::symlink_metadata(path).is_ok() {
-                Err(unreadable(source))
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => {
+            return if fs::symlink_metadata(dir).is_ok() {
+                Err(unreadable(dir, std::io::Error::from(Errno::NOENT)))
             } else {
                 Ok(None)
             };
         }
-        Err(source) => return Err(unreadable(source)),
+        Err(Errno::NOTDIR) => {
+            return Err(unreadable(
+                dir,
+                std::io::Error::new(ErrorKind::InvalidInput, "expected a registry directory"),
+            ));
+        }
+        Err(err) => return Err(unreadable(dir, std::io::Error::from(err))),
     };
-    if !file.metadata().map_err(unreadable)?.is_file() {
-        return Err(unreadable(std::io::Error::new(
-            ErrorKind::InvalidInput,
-            "expected a regular registry file",
-        )));
+
+    let mut registry = Registry::default();
+    let mut presets_present = false;
+    let mut mcps_present = false;
+
+    // 1. Read optional `presets.toml`.
+    let presets_file_path = presets_path(dir);
+    match openat(
+        &root_fd,
+        PRESETS_FILE,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    ) {
+        Ok(fd) => {
+            let mut file = fs::File::from(fd);
+            if !file
+                .metadata()
+                .map_err(|err| unreadable(&presets_file_path, err))?
+                .is_file()
+            {
+                return Err(unreadable(
+                    &presets_file_path,
+                    std::io::Error::new(ErrorKind::InvalidInput, "expected a regular presets file"),
+                ));
+            }
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)
+                .map_err(|err| unreadable(&presets_file_path, err))?;
+            registry.presets = parse_presets_bytes(&bytes).map_err(|reason| {
+                anyhow!(
+                    "invalid MCP registry '{}': {reason}",
+                    presets_file_path.display()
+                )
+            })?;
+            presets_present = true;
+        }
+        Err(Errno::NOENT) => {
+            if fs::symlink_metadata(&presets_file_path).is_ok() {
+                return Err(unreadable(
+                    &presets_file_path,
+                    std::io::Error::from(Errno::NOENT),
+                ));
+            }
+        }
+        Err(err) => {
+            return Err(unreadable(&presets_file_path, std::io::Error::from(err)));
+        }
     }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(unreadable)?;
-    parse_bytes(&bytes)
-        .map(Some)
-        .map_err(|reason| anyhow!("invalid MCP registry '{}': {reason}", path.display()))
+
+    // 2. Read optional `mcps/` directory containing `<name>.toml` files.
+    let mcps_path = mcps_dir(dir);
+    match openat(
+        &root_fd,
+        MCPS_DIR,
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY,
+        Mode::empty(),
+    ) {
+        Ok(mcps_fd) => {
+            mcps_present = true;
+            let entries =
+                list_toml_filenames(&mcps_fd).map_err(|err| unreadable(&mcps_path, err))?;
+            let mut seen_lower = BTreeSet::new();
+            for filename in entries {
+                let entry_path = mcps_path.join(&filename);
+                let Some(file_str) = filename.to_str() else {
+                    return Err(anyhow!(
+                        "invalid MCP registry '{}': invalid server filename",
+                        entry_path.display()
+                    ));
+                };
+                let stem = file_str.strip_suffix(".toml").unwrap_or(file_str);
+                if !valid_id(stem) {
+                    return Err(anyhow!(
+                        "invalid MCP registry '{}': invalid server name",
+                        entry_path.display()
+                    ));
+                }
+                if !seen_lower.insert(stem.to_ascii_lowercase()) {
+                    return Err(anyhow!(
+                        "invalid MCP registry '{}': duplicate server name",
+                        entry_path.display()
+                    ));
+                }
+                let fd = openat(
+                    &mcps_fd,
+                    &filename,
+                    OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                    Mode::empty(),
+                )
+                .map_err(|err| unreadable(&entry_path, std::io::Error::from(err)))?;
+                let mut file = fs::File::from(fd);
+                if !file
+                    .metadata()
+                    .map_err(|err| unreadable(&entry_path, err))?
+                    .is_file()
+                {
+                    return Err(unreadable(
+                        &entry_path,
+                        std::io::Error::new(
+                            ErrorKind::InvalidInput,
+                            "expected a regular MCP server file",
+                        ),
+                    ));
+                }
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)
+                    .map_err(|err| unreadable(&entry_path, err))?;
+                let server = parse_server_bytes(stem, &bytes).map_err(|reason| {
+                    anyhow!("invalid MCP registry '{}': {reason}", entry_path.display())
+                })?;
+                registry.servers.insert(stem.to_owned(), server);
+            }
+        }
+        Err(Errno::NOENT) => {
+            if fs::symlink_metadata(&mcps_path).is_ok() {
+                return Err(unreadable(&mcps_path, std::io::Error::from(Errno::NOENT)));
+            }
+        }
+        Err(Errno::NOTDIR) => {
+            return Err(unreadable(
+                &mcps_path,
+                std::io::Error::new(ErrorKind::InvalidInput, "expected a directory"),
+            ));
+        }
+        Err(err) => {
+            return Err(unreadable(&mcps_path, std::io::Error::from(err)));
+        }
+    }
+
+    if !presets_present && !mcps_present {
+        return Ok(None);
+    }
+
+    Ok(Some(registry))
 }
 
-pub(super) fn parse_bytes(bytes: &[u8]) -> std::result::Result<Registry, &'static str> {
+/// Lists sorted non-hidden `*.toml` filenames inside an already-opened directory fd.
+pub(super) fn list_toml_filenames(dir_fd: &rustix::fd::OwnedFd) -> std::io::Result<Vec<OsString>> {
+    let dup = openat(
+        dir_fd,
+        ".",
+        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::DIRECTORY,
+        Mode::empty(),
+    )
+    .map_err(std::io::Error::from)?;
+    let reader = Dir::read_from(dup).map_err(std::io::Error::from)?;
+    let mut names = Vec::new();
+    for entry in reader {
+        let entry = entry.map_err(std::io::Error::from)?;
+        let raw = entry.file_name().to_bytes();
+        if raw.starts_with(b".") || !raw.ends_with(b".toml") {
+            continue;
+        }
+        names.push(std::ffi::OsStr::from_bytes(raw).to_os_string());
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn has_unsupported_version(text: &str) -> bool {
+    toml::from_str::<toml::Table>(text)
+        .ok()
+        .and_then(|table| table.get("version").and_then(toml::Value::as_integer))
+        .is_some_and(|version| version != i64::from(REGISTRY_VERSION))
+}
+
+pub(super) fn parse_presets_bytes(
+    bytes: &[u8],
+) -> std::result::Result<BTreeMap<String, Preset>, &'static str> {
     let text = std::str::from_utf8(bytes).map_err(|_| "registry must be UTF-8")?;
-    let registry: Registry =
-        toml::from_str(text).map_err(|_| "malformed TOML or invalid fields")?;
-    if registry.version != REGISTRY_VERSION {
+    let file: PresetsFile = match toml::from_str(text) {
+        Ok(file) => file,
+        Err(_) if has_unsupported_version(text) => return Err("unsupported registry version"),
+        Err(_) => return Err("malformed TOML or invalid fields"),
+    };
+    if file.version != REGISTRY_VERSION {
         return Err("unsupported registry version");
     }
-    if registry.servers.keys().any(|id| !valid_id(id))
-        || registry.presets.iter().any(|(id, preset)| {
-            !valid_id(id)
-                || preset.mcps.iter().any(|member| !valid_id(member))
-                || preset
-                    .skills
-                    .iter()
-                    .any(|skill| crate::fs_ops::validate_skill_name(skill).is_err())
-        })
-    {
-        return Err("invalid server, skill, or preset ID");
-    }
-    let mut seen_preset_names = BTreeSet::new();
-    for preset in registry.presets.values() {
-        let trimmed = preset.name.trim();
-        if trimmed.is_empty() {
+    let mut presets = BTreeMap::new();
+    for (key, entry) in file.presets {
+        if key.trim().is_empty() {
             return Err("preset name cannot be empty");
         }
-        if !seen_preset_names.insert(trimmed) {
-            return Err("duplicate preset name");
+        if !valid_preset_name(&key) {
+            return Err("invalid preset name");
         }
+        if entry.mcps.iter().any(|member| !valid_id(member))
+            || entry
+                .skills
+                .iter()
+                .any(|skill| crate::fs_ops::validate_skill_name(skill).is_err())
+        {
+            return Err("invalid server or skill name in preset");
+        }
+        presets.insert(
+            key.clone(),
+            Preset {
+                name: key,
+                description: entry.description,
+                skills: entry.skills,
+                mcps: entry.mcps,
+            },
+        );
     }
-    let mut seen_server_names = BTreeSet::new();
-    for server in registry.servers.values() {
-        let trimmed = server.name.trim();
-        if !valid_id(trimmed) {
-            return Err("invalid server name");
-        }
-        if !seen_server_names.insert(trimmed) {
-            return Err("duplicate server name");
-        }
-        if let Some(reason) = invalid_connection(&server.connection) {
-            return Err(reason);
-        }
-    }
-    Ok(registry)
+    Ok(presets)
 }
 
-/// Tests the portable native key syntax used by registry and project selections.
+pub(super) fn encode_presets(
+    presets: &BTreeMap<String, Preset>,
+) -> std::result::Result<Vec<u8>, toml::ser::Error> {
+    let entries = presets
+        .iter()
+        .map(|(name, preset)| {
+            (
+                name.clone(),
+                PresetEntry {
+                    description: preset.description.clone(),
+                    skills: preset.skills.clone(),
+                    mcps: preset.mcps.clone(),
+                },
+            )
+        })
+        .collect();
+    let file = PresetsFile {
+        version: REGISTRY_VERSION,
+        presets: entries,
+    };
+    toml::to_string(&file).map(String::into_bytes)
+}
+
+pub(super) fn parse_server_bytes(
+    name: &str,
+    bytes: &[u8],
+) -> std::result::Result<Server, &'static str> {
+    if !valid_id(name) {
+        return Err("invalid server name");
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "registry must be UTF-8")?;
+    let file: ServerFile = match toml::from_str(text) {
+        Ok(file) => file,
+        Err(_) if has_unsupported_version(text) => return Err("unsupported registry version"),
+        Err(_) => return Err("malformed TOML or invalid fields"),
+    };
+    let (version, description, connection) = match file {
+        ServerFile::Stdio {
+            version,
+            description,
+            command,
+            args,
+            env,
+        } => (
+            version,
+            description,
+            Connection::Stdio { command, args, env },
+        ),
+        ServerFile::Http {
+            version,
+            description,
+            url,
+            bearer_token_env_var,
+            header_env,
+        } => (
+            version,
+            description,
+            Connection::Http {
+                url,
+                bearer_token_env_var,
+                header_env,
+            },
+        ),
+    };
+    if version != REGISTRY_VERSION {
+        return Err("unsupported registry version");
+    }
+    if let Some(reason) = invalid_connection(&connection) {
+        return Err(reason);
+    }
+    Ok(Server {
+        name: name.to_owned(),
+        description,
+        connection,
+    })
+}
+
+pub(super) fn encode_server(server: &Server) -> std::result::Result<Vec<u8>, toml::ser::Error> {
+    let rendered = match &server.connection {
+        Connection::Stdio { command, args, env } => toml::to_string(&StdioServerOut {
+            version: REGISTRY_VERSION,
+            description: server.description.as_deref(),
+            transport: "stdio",
+            command,
+            args,
+            env,
+        })?,
+        Connection::Http {
+            url,
+            bearer_token_env_var,
+            header_env,
+        } => toml::to_string(&HttpServerOut {
+            version: REGISTRY_VERSION,
+            description: server.description.as_deref(),
+            transport: "http",
+            url,
+            bearer_token_env_var: bearer_token_env_var.as_deref(),
+            header_env,
+        })?,
+    };
+    Ok(rendered.into_bytes())
+}
+
+/// Tests the portable native key syntax used by MCP server filenames and project selections.
 #[must_use]
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+/// Tests whether a preset table key is non-empty, already trimmed, and free of control characters.
+#[must_use]
+pub fn valid_preset_name(name: &str) -> bool {
+    !name.is_empty() && name.trim() == name && !name.chars().any(char::is_control)
 }
 
 fn invalid_connection(connection: &Connection) -> Option<&'static str> {
@@ -495,41 +846,61 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{Connection, load, registry_path};
+    use super::{Connection, load, mcps_dir, presets_path, registry_dir, server_path};
 
     #[test]
-    fn loads_registry_without_resolving_credentials_or_missing_preset_members() {
+    fn loads_registry_from_per_server_files_and_presets_toml() {
         let home = TempDir::new().unwrap();
-        let path = registry_path(home.path(), None);
-        assert!(load(&path).unwrap().is_none());
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let dir = registry_dir(home.path(), None);
+        assert!(load(&dir).unwrap().is_none());
+
+        fs::create_dir_all(mcps_dir(&dir)).unwrap();
         fs::write(
-            &path,
+            presets_path(&dir),
             r#"
 version = 1
-[presets.work]
-name = "Work"
+
+[presets.Work]
 skills = ["rust-review"]
 mcps = ["local", "retired"]
-[servers.local]
-name = "local"
-[servers.local.connection]
+"#,
+        )
+        .unwrap();
+        fs::write(
+            server_path(&dir, "local"),
+            r#"
+version = 1
+description = "Local tool"
 transport = "stdio"
 command = "example-server"
 env = { TOKEN = "WORK_TOKEN" }
-[servers.remote]
-name = "remote"
-[servers.remote.connection]
+"#,
+        )
+        .unwrap();
+        fs::write(
+            server_path(&dir, "remote"),
+            r#"
+version = 1
 transport = "http"
 url = "https://example.test/mcp"
 bearer_token_env_var = "REMOTE_TOKEN"
 "#,
         )
         .unwrap();
-        let registry = load(&path).unwrap().unwrap();
-        assert_eq!(registry.presets["work"].name, "Work");
-        assert!(registry.presets["work"].skills.contains("rust-review"));
-        assert!(registry.presets["work"].mcps.contains("retired"));
+        // Hidden files and non-TOML files in mcps/ are ignored.
+        fs::write(mcps_dir(&dir).join(".DS_Store"), b"\x00\x01").unwrap();
+        fs::write(mcps_dir(&dir).join(".hidden.toml"), "broken = [").unwrap();
+        fs::write(mcps_dir(&dir).join("README.md"), "# notes\n").unwrap();
+
+        let registry = load(&dir).unwrap().unwrap();
+        assert_eq!(registry.presets["Work"].name, "Work");
+        assert!(registry.presets["Work"].skills.contains("rust-review"));
+        assert!(registry.presets["Work"].mcps.contains("retired"));
+        assert_eq!(registry.servers["local"].name, "local");
+        assert_eq!(
+            registry.servers["local"].description.as_deref(),
+            Some("Local tool")
+        );
         assert!(matches!(
             registry.servers["remote"].connection,
             Connection::Http { .. }
@@ -538,83 +909,155 @@ bearer_token_env_var = "REMOTE_TOKEN"
     }
 
     #[test]
-    fn rejects_duplicate_definitions_and_credential_values_without_echoing_them() {
-        let home = TempDir::new().unwrap();
-        let path = home.path().join("registry.toml");
+    fn loads_servers_only_or_presets_only_and_treats_empty_dir_as_absent() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join("agent-env");
+        fs::create_dir_all(&dir).unwrap();
+        // Empty registry dir with neither presets.toml nor mcps/ is Absent.
+        assert!(load(&dir).unwrap().is_none());
+
+        // Servers-only (no presets.toml).
+        fs::create_dir_all(mcps_dir(&dir)).unwrap();
+        fs::write(
+            server_path(&dir, "solo"),
+            "version = 1\ntransport = 'stdio'\ncommand = 'solo-bin'\n",
+        )
+        .unwrap();
+        let loaded = load(&dir).unwrap().unwrap();
+        assert!(loaded.presets.is_empty());
+        assert_eq!(loaded.servers.len(), 1);
+        assert_eq!(loaded.servers["solo"].name, "solo");
+
+        // Presets-only (no mcps/).
+        fs::remove_dir_all(mcps_dir(&dir)).unwrap();
+        fs::write(
+            presets_path(&dir),
+            "version = 1\n[presets.\"My Preset\"]\nskills = ['idea-wizard']\n",
+        )
+        .unwrap();
+        let loaded = load(&dir).unwrap().unwrap();
+        assert!(loaded.servers.is_empty());
+        assert_eq!(loaded.presets["My Preset"].name, "My Preset");
+    }
+
+    #[test]
+    fn rejects_invalid_presets_and_servers_without_echoing_credentials() {
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join("agent-env");
+        fs::create_dir_all(&dir).unwrap();
+
         for (input, expected) in [
+            ("version = 2\n[presets.A]\n", "unsupported registry version"),
             (
-                "version = 1\n[presets.dup]\nname = 'A'\n[presets.dup]\nname = 'B'",
+                "version = 1\n[presets.dup]\nskills = []\n[presets.dup]\nskills = []",
                 "malformed TOML",
             ),
             (
-                "version = 1\n[presets.unnamed]\nmcps = []",
-                "malformed TOML",
-            ),
-            (
-                "version = 1\n[presets.blank]\nname = '   '",
+                "version = 1\n[presets.\"   \"]\nmcps = []",
                 "preset name cannot be empty",
             ),
             (
-                "version = 1\n[presets.p1]\nname = 'Same'\n[presets.p2]\nname = ' Same '",
-                "duplicate preset name",
+                "version = 1\n[presets.\" padded \"]\nmcps = []",
+                "invalid preset name",
             ),
             (
-                "version = 1\n[presets.work]\nname = 'Work'\nmcps = ['../outside']",
-                "invalid server, skill, or preset ID",
-            ),
-            (
-                "version = 1\n[presets.work]\nname = 'Work'\nskills = ['../outside']",
-                "invalid server, skill, or preset ID",
-            ),
-            (
-                "version = 1\n[servers.unnamed.connection]\ntransport = 'stdio'\ncommand = 'program'",
+                "version = 1\n[presets.Work]\nname = 'Legacy'\n",
                 "malformed TOML",
             ),
             (
-                "version = 1\n[servers.bad]\nname = 'Has Space'\n[servers.bad.connection]\ntransport = 'stdio'\ncommand = 'program'",
-                "invalid server name",
+                "version = 1\n[presets.Work]\nmcps = ['../outside']",
+                "invalid server or skill name",
             ),
             (
-                "version = 1\n[servers.s1]\nname = 'dup'\n[servers.s1.connection]\ntransport = 'stdio'\ncommand = 'a'\n[servers.s2]\nname = ' dup '\n[servers.s2.connection]\ntransport = 'stdio'\ncommand = 'b'",
-                "duplicate server name",
+                "version = 1\n[presets.Work]\nskills = ['../outside']",
+                "invalid server or skill name",
+            ),
+        ] {
+            fs::write(presets_path(&dir), input).unwrap();
+            let error = load(&dir).unwrap_err();
+            let msg = format!("{error:#}");
+            assert!(msg.contains("invalid MCP registry"), "{msg}");
+            assert!(msg.contains(expected), "{msg}");
+        }
+        fs::remove_file(presets_path(&dir)).unwrap();
+
+        fs::create_dir_all(mcps_dir(&dir)).unwrap();
+        for (input, expected) in [
+            (
+                "version = 2\ntransport = 'stdio'\ncommand = 'program'\nfuture_key = true",
+                "unsupported registry version",
             ),
             (
-                "version = 1\n[servers.remote]\nname = 'remote'\n[servers.remote.connection]\ntransport = 'stdio'\ncommand = 'program'\nurl = 'https://example.org/mcp'",
+                "version = 1\ntransport = 'stdio'\ncommand = 'program'\nurl = 'https://example.org/mcp'",
                 "malformed TOML",
             ),
             (
-                "version = 1\n[servers.remote]\nname = 'remote'\n[servers.remote.connection]\ntransport = 'stdio'\ncommand = ''",
+                "version = 1\ntransport = 'stdio'\ncommand = ''",
                 "invalid stdio command",
             ),
             (
-                "version = 1\n[servers.remote]\nname = 'remote'\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://user:fixture-secret@example.org/mcp'",
+                "version = 1\ntransport = 'http'\nurl = 'https://user:fixture-secret@example.org/mcp'",
                 "embedded credentials",
             ),
             (
-                "version = 1\n[servers.remote]\nname = 'remote'\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://example.org/mcp'\nheaders = { Authorization = 'fixture-secret' }",
+                "version = 1\ntransport = 'http'\nurl = 'https://example.org/mcp'\nheaders = { Authorization = 'fixture-secret' }",
                 "malformed TOML",
             ),
             (
-                "version = 1\n[servers.remote]\nname = 'remote'\n[servers.remote.connection]\ntransport = 'http'\nurl = 'https://example.org/mcp'\nbearer_token_env_var = 'fixture-secret'",
+                "version = 1\ntransport = 'http'\nurl = 'https://example.org/mcp'\nbearer_token_env_var = 'fixture-secret'",
                 "invalid HTTP credential",
             ),
+            (
+                "version = 1\n[connection]\ntransport = 'stdio'\ncommand = 'program'",
+                "malformed TOML",
+            ),
         ] {
-            fs::write(&path, input).unwrap();
-            let error = load(&path).unwrap_err();
+            fs::write(server_path(&dir, "remote"), input).unwrap();
+            let error = load(&dir).unwrap_err();
             let msg = format!("{error:#}");
             assert!(msg.contains("invalid MCP registry"), "{msg}");
             assert!(msg.contains(expected), "{msg}");
             assert!(!msg.contains("fixture-secret"));
         }
+        fs::remove_file(server_path(&dir, "remote")).unwrap();
+
+        // Invalid filename stem is rejected strictly.
+        fs::write(
+            mcps_dir(&dir).join("has space.toml"),
+            "version = 1\ntransport = 'stdio'\ncommand = 'program'\n",
+        )
+        .unwrap();
+        let msg = format!("{:#}", load(&dir).unwrap_err());
+        assert!(msg.contains("invalid server name"), "{msg}");
     }
 
     #[test]
     fn distinguishes_absent_and_unreadable_registry() {
-        let home = TempDir::new().unwrap();
-        let path = home.path().join("registry.toml");
-        assert!(load(&path).unwrap().is_none());
-        symlink("missing", &path).unwrap();
-        let msg = format!("{:#}", load(&path).unwrap_err());
+        let temp = TempDir::new().unwrap();
+        let dir = temp.path().join("agent-env");
+        assert!(load(&dir).unwrap().is_none());
+
+        // Dangling symlink at registry root.
+        symlink("missing", &dir).unwrap();
+        let msg = format!("{:#}", load(&dir).unwrap_err());
+        assert!(msg.contains("cannot read MCP registry"), "{msg}");
+        fs::remove_file(&dir).unwrap();
+
+        // Regular file where registry directory is expected.
+        fs::write(&dir, "version = 1").unwrap();
+        let msg = format!("{:#}", load(&dir).unwrap_err());
+        assert!(msg.contains("expected a registry directory"), "{msg}");
+        fs::remove_file(&dir).unwrap();
+
+        // Dangling symlink at presets.toml or mcps/<name>.toml.
+        fs::create_dir_all(mcps_dir(&dir)).unwrap();
+        symlink("missing", presets_path(&dir)).unwrap();
+        let msg = format!("{:#}", load(&dir).unwrap_err());
+        assert!(msg.contains("cannot read MCP registry"), "{msg}");
+        fs::remove_file(presets_path(&dir)).unwrap();
+
+        symlink("missing", server_path(&dir, "broken")).unwrap();
+        let msg = format!("{:#}", load(&dir).unwrap_err());
         assert!(msg.contains("cannot read MCP registry"), "{msg}");
     }
 }

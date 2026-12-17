@@ -134,12 +134,20 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn commit_preset_fields(&mut self) {
+        if let Some(new_name) = self.registry.commit_preset_fields()
+            && matches!(self.route, ActiveRoute::Preset(_))
+        {
+            self.route = ActiveRoute::Preset(new_name);
+        }
+    }
+
     pub(crate) fn request(&mut self, destination: Destination) {
         if self.prompt.is_some() || self.registry_prompt.is_some() || self.preset_import.is_some() {
             return;
         }
         if self.is_preset() {
-            self.registry.commit_preset_fields();
+            self.commit_preset_fields();
         }
         if (self.is_registry() || self.is_preset()) && self.registry.dirty() {
             self.registry_prompt = Some(RegistryPrompt::Discard(destination));
@@ -849,23 +857,17 @@ mod tests {
     fn view_triggered_health_checks_match_active_route_scope() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("repo");
-        let registry_path = temp.path().join("registry.toml");
+        let registry_path = temp.path().join("agent-env");
         fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry_path)).unwrap();
         fs::write(
-            &registry_path,
-            r#"version = 1
-[servers.enabled_srv]
-name = "Enabled"
-[servers.enabled_srv.connection]
-transport = "stdio"
-command = "ok-cmd"
-
-[servers.disabled_srv]
-name = "Disabled"
-[servers.disabled_srv.connection]
-transport = "stdio"
-command = "fail-cmd"
-"#,
+            agent_env::mcp::registry::server_path(&registry_path, "enabled_srv"),
+            "version = 1\ntransport = \"stdio\"\ncommand = \"ok-cmd\"\n",
+        )
+        .unwrap();
+        fs::write(
+            agent_env::mcp::registry::server_path(&registry_path, "disabled_srv"),
+            "version = 1\ntransport = \"stdio\"\ncommand = \"fail-cmd\"\n",
         )
         .unwrap();
         fs::write(

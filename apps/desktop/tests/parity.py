@@ -44,18 +44,23 @@ def create_fixture(base):
     cli.write_text('#!/bin/sh\nexec /bin/cat "$LIBRARY_FIXTURE/$2.json"\n')
     cli.chmod(0o755)
     config = base / "config"
-    registry = config / "agent-env/registry.toml"
-    registry.parent.mkdir(parents=True)
-    registry.write_text('version = 1\n'
-                        '[presets.kit]\nname = "kit"\ndescription = "Preset description for kit"\n'
-                        'skills = ["lookup","keep","shared"]\n'
-                        '[presets.other]\nname = "other"\ndescription = "Preset description for other"\n'
-                        'skills = ["shared"]\n'
-                        '[presets.servers]\nname = "servers"\ndescription = "Use both MCP servers"\n'
-                        'mcps = ["lookup","extra"]\n' +
-                        ''.join(f'[servers.{id}]\nname = "{id}"\ndescription = "MCP description for {id}"\n'
-                                f'[servers.{id}.connection]\ntransport="stdio"\ncommand="noop"\n'
-                                for id in ["lookup", "extra", "loose-server"]))
+    registry = config / "agent-env"
+    mcps = registry / "mcps"
+    mcps.mkdir(parents=True)
+    (registry / "presets.toml").write_text(
+        'version = 1\n'
+        '[presets.kit]\ndescription = "Preset description for kit"\n'
+        'skills = ["lookup","keep","shared"]\n'
+        '[presets.other]\ndescription = "Preset description for other"\n'
+        'skills = ["shared"]\n'
+        '[presets.servers]\ndescription = "Use both MCP servers"\n'
+        'mcps = ["lookup","extra"]\n'
+    )
+    for id in ["lookup", "extra", "loose-server"]:
+        (mcps / f"{id}.toml").write_text(
+            f'version = 1\ndescription = "MCP description for {id}"\n'
+            f'transport = "stdio"\ncommand = "noop"\n'
+        )
     env = os.environ.copy()
     for name, default in [("CARGO_HOME",".cargo"), ("RUSTUP_HOME",".rustup")]:
         env.setdefault(name,str(Path.home() / default))
@@ -69,7 +74,7 @@ def create_fixture(base):
 
 def source_hashes(source, registry):
     return {p: hashlib.sha256(p.read_bytes()).digest()
-            for p in [registry, *source.rglob("*")] if p.is_file()}
+            for p in [*registry.rglob("*"), *source.rglob("*")] if p.is_file()}
 
 
 def terminal(repo, env, binary, keys):

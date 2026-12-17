@@ -80,11 +80,11 @@ esac
     );
     fs::write(&cli_path, script).unwrap();
     fs::set_permissions(&cli_path, fs::Permissions::from_mode(0o755)).unwrap();
-    let default_registry = home.join(".config/agent-env/registry.toml");
-    fs::create_dir_all(default_registry.parent().unwrap()).unwrap();
+    let default_registry = home.join(".config/agent-env");
+    fs::create_dir_all(&default_registry).unwrap();
     fs::write(
-        &default_registry,
-        "version = 1\n[presets.core]\nname = \"Core\"\ndescription = \"Core skills\"\nskills = [\"alpha\"]\n",
+        agent_env::mcp::registry::presets_path(&default_registry),
+        "version = 1\n[presets.Core]\ndescription = \"Core skills\"\nskills = [\"alpha\"]\n",
     )
     .unwrap();
     let env = FixtureEnv {
@@ -321,22 +321,19 @@ fn mcp_cli_stages_previews_adopts_and_reconciles_unified_workflows() {
     env.install_agents(&["codex"]);
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
-    let registry = settings.join("agent-env/registry.toml");
+    let registry = settings.join("agent-env");
     fs::create_dir(&project).unwrap();
-    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+    let presets_file = agent_env::mcp::registry::presets_path(&registry);
+    let example_file = agent_env::mcp::registry::server_path(&registry, "example");
     fs::write(
-        &registry,
-        r#"
-version = 1
-[presets.tools]
-name = "tools"
-mcps = ["example"]
-[servers.example]
-name = "example"
-[servers.example.connection]
-transport = "stdio"
-command = "fixture-command"
-"#,
+        &presets_file,
+        "version = 1\n[presets.tools]\nmcps = [\"example\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        &example_file,
+        "version = 1\ntransport = \"stdio\"\ncommand = \"fixture-command\"\n",
     )
     .unwrap();
 
@@ -417,7 +414,8 @@ command = "fixture-command"
     assert!(listing.contains("alpha"));
     assert_eq!(ok(&["preset", "list"]).trim(), preset);
 
-    let registry_bytes = fs::read(&registry).unwrap();
+    let presets_bytes = fs::read(&presets_file).unwrap();
+    let example_bytes = fs::read(&example_file).unwrap();
     let saved_ownership = fs::read(&ownership).unwrap();
     let saved_manifest = fs::read(Manifest::path_in(&project)).unwrap();
     let blocked_registry = |reason: &str| {
@@ -431,21 +429,23 @@ command = "fixture-command"
             saved_manifest
         );
     };
-    fs::remove_file(&registry).unwrap();
+    fs::remove_dir_all(&registry).unwrap();
     blocked_registry("required MCP registry is missing");
-    std::os::unix::fs::symlink("absent-registry.toml", &registry).unwrap();
+    std::os::unix::fs::symlink("absent-registry", &registry).unwrap();
     blocked_registry("cannot read MCP registry");
     fs::remove_file(&registry).unwrap();
-    fs::write(&registry, "invalid registry TOML").unwrap();
+    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+    fs::write(&presets_file, "invalid registry TOML").unwrap();
     blocked_registry("invalid MCP registry");
-    let duplicate = format!(
-        "{}\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'duplicate'\n",
-        String::from_utf8_lossy(&registry_bytes)
-    );
-    fs::write(&registry, duplicate).unwrap();
+    fs::write(&presets_file, &presets_bytes).unwrap();
+    fs::write(
+        &example_file,
+        "version = 1\ntransport = 'stdio'\ncommand = 'fixture-command'\nurl = 'https://bad.test'\n",
+    )
+    .unwrap();
     blocked_registry("invalid MCP registry");
 
-    fs::write(&registry, &registry_bytes).unwrap();
+    fs::write(&example_file, &example_bytes).unwrap();
     ok(&["agents", "disable", "codex"]);
     assert_eq!(fs::read(&native).unwrap(), entry);
     assert!(ok(&["sync", "--dry-run"]).contains("Remove MCP server 'example'"));
@@ -461,9 +461,9 @@ command = "fixture-command"
 
     let link = project.join(".codex/skills/alpha");
     fs::remove_file(&link).unwrap();
-    let changed_registry =
-        String::from_utf8_lossy(&registry_bytes).replace("fixture-command", "new-command");
-    fs::write(&registry, changed_registry).unwrap();
+    let changed_server =
+        String::from_utf8_lossy(&example_bytes).replace("fixture-command", "new-command");
+    fs::write(&example_file, changed_server).unwrap();
     let preview = ok(&["sync", "--dry-run"]);
     assert!(preview.contains("Create symlink: .codex/skills/alpha"));
     assert!(preview.contains("Update MCP server 'example'"));
@@ -490,28 +490,22 @@ fn selection_matches_both_catalogs_and_unifies_presets() {
     env.install_agents(&["codex"]);
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
-    let registry = settings.join("agent-env/registry.toml");
+    let registry = settings.join("agent-env");
     fs::create_dir(&project).unwrap();
-    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
     fs::write(
-        &registry,
-        r#"
-version = 1
-[presets.core]
-name = "Core"
-skills = ["alpha"]
-mcps = ["alpha"]
-[servers.alpha]
-name = "alpha"
-[servers.alpha.connection]
-transport = "stdio"
-command = "fixture-alpha"
-[servers.extra]
-name = "extra"
-[servers.extra.connection]
-transport = "stdio"
-command = "fixture-extra"
-"#,
+        agent_env::mcp::registry::presets_path(&registry),
+        "version = 1\n[presets.Core]\nskills = [\"alpha\"]\nmcps = [\"alpha\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        agent_env::mcp::registry::server_path(&registry, "alpha"),
+        "version = 1\ntransport = \"stdio\"\ncommand = \"fixture-alpha\"\n",
+    )
+    .unwrap();
+    fs::write(
+        agent_env::mcp::registry::server_path(&registry, "extra"),
+        "version = 1\ntransport = \"stdio\"\ncommand = \"fixture-extra\"\n",
     )
     .unwrap();
     let run = |args: &[&str]| {
@@ -575,7 +569,7 @@ command = "fixture-extra"
     ok(&["preset", "disable", "Core"]);
     assert!(load().presets.is_empty());
 
-    fs::remove_file(&registry).unwrap();
+    fs::remove_dir_all(&registry).unwrap();
     ok(&["disable", "extra"]);
     assert!(!load().mcps.has_enabled());
 }
@@ -589,27 +583,26 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
     let one = tmp.path().join("one");
     let two = tmp.path().join("two");
     let settings = tmp.path().join("settings");
-    let registry = settings.join("agent-env/registry.toml");
-    for path in [&one, &two, registry.parent().unwrap()] {
+    let registry = settings.join("agent-env");
+    let mcps = agent_env::mcp::registry::mcps_dir(&registry);
+    let presets_file = agent_env::mcp::registry::presets_path(&registry);
+    for path in [&one, &two, &mcps] {
         fs::create_dir_all(path).unwrap();
     }
-    let definitions = r#"
-[servers.search]
-name = "original-name"
-[servers.search.connection]
-transport = "http"
-url = "https://example.test/one"
-bearer_token_env_var = "SHARED_TOKEN"
-[servers.local]
-name = "local"
-[servers.local.connection]
-transport = "stdio"
-command = "local-tool"
-"#;
-    let original = format!(
-        "version = 1\n[presets.tools]\nname = 'tools'\nmcps = ['search', 'local']\n[presets.uncertain]\nname = 'uncertain'\nmcps = ['search']\n{definitions}"
-    );
-    fs::write(&registry, &original).unwrap();
+    let original_presets = "version = 1\n[presets.tools]\nmcps = ['original-name', 'local']\n[presets.uncertain]\nmcps = ['original-name']\n";
+    let original_search = "version = 1\ntransport = 'http'\nurl = 'https://example.test/one'\nbearer_token_env_var = 'SHARED_TOKEN'\n";
+    let local_def = "version = 1\ntransport = 'stdio'\ncommand = 'local-tool'\n";
+    fs::write(&presets_file, original_presets).unwrap();
+    fs::write(
+        agent_env::mcp::registry::server_path(&registry, "original-name"),
+        original_search,
+    )
+    .unwrap();
+    fs::write(
+        agent_env::mcp::registry::server_path(&registry, "local"),
+        local_def,
+    )
+    .unwrap();
     let run = |root: &Path, args: &[&str]| {
         let result = Command::new(bin())
             .env("HOME", &env.home)
@@ -634,7 +627,7 @@ command = "local-tool"
         stdout
     };
     run(&one, &["preset", "enable", "tools", "uncertain"]);
-    run(&two, &["enable", "search"]);
+    run(&two, &["enable", "original-name"]);
     let one_manifest = Manifest::load(&one).unwrap();
     assert_eq!(
         one_manifest.presets.enabled_keys().collect::<Vec<_>>(),
@@ -656,16 +649,22 @@ command = "local-tool"
     let second_bytes = fs::read(&two_native).unwrap();
     assert!(String::from_utf8_lossy(&second_bytes).contains("SHARED_TOKEN"));
     assert!(!String::from_utf8_lossy(&second_bytes).contains("local-secret-never-persisted"));
-    assert_eq!(fs::read_to_string(&registry).unwrap(), original);
+    assert_eq!(fs::read_to_string(&presets_file).unwrap(), original_presets);
 
-    let changed_definition = definitions
-        .replace("example.test/one", "example.test/two")
-        .replace("original-name", "updated-name");
-    fs::write(
+    // Rename server original-name -> updated-name (and update url) and drop preset uncertain & local from tools.
+    fs::remove_file(agent_env::mcp::registry::server_path(
         &registry,
-        format!(
-            "version = 1\n[presets.tools]\nname = 'tools'\nmcps = ['search']\n{changed_definition}"
-        ),
+        "original-name",
+    ))
+    .unwrap();
+    fs::write(
+        agent_env::mcp::registry::server_path(&registry, "updated-name"),
+        original_search.replace("example.test/one", "example.test/two"),
+    )
+    .unwrap();
+    fs::write(
+        &presets_file,
+        "version = 1\n[presets.tools]\nmcps = ['updated-name']\n",
     )
     .unwrap();
     let preview = run(&one, &["sync", "--dry-run"]);
@@ -692,20 +691,25 @@ command = "local-tool"
     assert_eq!(fs::read(&two_native).unwrap(), second_bytes);
 
     run(&one, &["disable", "local"]);
-    fs::write(&registry, format!("version = 1\n{changed_definition}")).unwrap();
+    fs::write(&presets_file, "version = 1\n").unwrap();
     assert!(run(&one, &["sync"]).contains("missing preset 'tools'"));
     assert_eq!(fs::read_to_string(&one_native).unwrap(), changed_native);
     assert!(Manifest::load(&one).unwrap().mcps.is_disabled("local"));
 
     // Removing a definition keeps the verified deployment until explicit disable.
-    fs::write(
+    fs::remove_file(agent_env::mcp::registry::server_path(
         &registry,
-        "version = 1\n[presets.tools]\nname = 'tools'\nmcps = ['search']\n",
+        "updated-name",
+    ))
+    .unwrap();
+    fs::write(
+        &presets_file,
+        "version = 1\n[presets.tools]\nmcps = ['updated-name']\n",
     )
     .unwrap();
-    assert!(run(&one, &["sync"]).contains("missing MCP server 'search'"));
+    assert!(run(&one, &["sync"]).contains("missing MCP server 'updated-name'"));
     assert_eq!(fs::read_to_string(&one_native).unwrap(), changed_native);
-    run(&one, &["disable", "search"]);
+    run(&one, &["disable", "updated-name"]);
     run(&one, &["sync"]);
     assert!(
         !fs::read_to_string(&one_native)
@@ -715,7 +719,7 @@ command = "local-tool"
     assert_eq!(fs::read(&two_native).unwrap(), second_bytes);
 
     let first_project = fs::read(&one_native).unwrap();
-    let registry_bytes = fs::read(&registry).unwrap();
+    let presets_snapshot = fs::read(&presets_file).unwrap();
     run(&two, &["disable", "original-name"]);
     run(&two, &["sync"]);
     assert!(
@@ -724,7 +728,7 @@ command = "local-tool"
             .contains("example.test/one")
     );
     assert_eq!(fs::read(&one_native).unwrap(), first_project);
-    assert_eq!(fs::read(&registry).unwrap(), registry_bytes);
+    assert_eq!(fs::read(&presets_file).unwrap(), presets_snapshot);
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -737,27 +741,22 @@ fn mcp_blocks_mixed_capabilities_and_shares_the_skill_project_lock() {
     env.install_agents(&["codex"]);
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
-    let registry = settings.join("agent-env/registry.toml");
+    let registry = settings.join("agent-env");
     fs::create_dir(&project).unwrap();
-    fs::create_dir_all(registry.parent().unwrap()).unwrap();
-    let initial = r#"
-version = 1
-[presets.pair]
-name = "pair"
-mcps = ["normal", "renamed"]
-[servers.normal]
-name = "normal"
-[servers.normal.connection]
-transport = "http"
-url = "https://example.test/mcp"
-[servers.renamed]
-name = "renamed"
-[servers.renamed.connection]
-transport = "stdio"
-command = "fixture-command"
-env = { CHILD_TOKEN = "SOURCE_TOKEN" }
-"#;
-    fs::write(&registry, initial).unwrap();
+    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+    fs::write(
+        agent_env::mcp::registry::presets_path(&registry),
+        "version = 1\n[presets.pair]\nmcps = [\"normal\", \"renamed\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        agent_env::mcp::registry::server_path(&registry, "normal"),
+        "version = 1\ntransport = \"http\"\nurl = \"https://example.test/mcp\"\n",
+    )
+    .unwrap();
+    let renamed_file = agent_env::mcp::registry::server_path(&registry, "renamed");
+    let renamed_def = "version = 1\ntransport = \"stdio\"\ncommand = \"fixture-command\"\nenv = { CHILD_TOKEN = \"SOURCE_TOKEN\" }\n";
+    fs::write(&renamed_file, renamed_def).unwrap();
     let run = |args: &[&str]| {
         Command::new(bin())
             .env("HOME", &env.home)
@@ -796,7 +795,11 @@ env = { CHILD_TOKEN = "SOURCE_TOKEN" }
         manifest_before
     );
 
-    fs::write(&registry, initial.replace("CHILD_TOKEN", "SOURCE_TOKEN")).unwrap();
+    fs::write(
+        &renamed_file,
+        renamed_def.replace("CHILD_TOKEN", "SOURCE_TOKEN"),
+    )
+    .unwrap();
     let lock = match ProjectLock::try_acquire(&project, &[]).unwrap() {
         agent_env::fs_ops::LockOutcome::Acquired(lock) => lock,
         agent_env::fs_ops::LockOutcome::Blocked(b) => panic!("unexpected lock blocker: {b}"),
@@ -818,10 +821,15 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
     let env = setup_fixture_cli(tmp.path());
     env.install_agents(&["codex"]);
     let settings = tmp.path().join("settings");
-    let registry = settings.join("agent-env/registry.toml");
-    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    let registry = settings.join("agent-env");
+    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+    let search_file = agent_env::mcp::registry::server_path(&registry, "search");
     let http = |url: &str| {
-        fs::write(&registry, format!("version = 1\n[servers.search]\nname = 'search'\n[servers.search.connection]\ntransport = 'http'\nurl = '{url}'\nbearer_token_env_var = 'SEARCH_TOKEN'\n")).unwrap();
+        fs::write(
+            &search_file,
+            format!("version = 1\ntransport = 'http'\nurl = '{url}'\nbearer_token_env_var = 'SEARCH_TOKEN'\n"),
+        )
+        .unwrap();
     };
     let literal = "fixture-secret-in-manually-added-header";
     for (directory, first_action) in [("new", "Create"), ("adopt", "Adopt")] {
@@ -884,7 +892,11 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
         let with_header =
             format!("{updated}\n[mcp_servers.search.http_headers]\nAuthorization = '{literal}'\n");
         fs::write(&native, &with_header).unwrap();
-        fs::write(&registry, "version = 1\n[servers.search]\nname = 'search'\n[servers.search.connection]\ntransport = 'stdio'\ncommand = 'new-stdio-tool'\n").unwrap();
+        fs::write(
+            &search_file,
+            "version = 1\ntransport = 'stdio'\ncommand = 'new-stdio-tool'\n",
+        )
+        .unwrap();
         assert!(run(&["sync", "--dry-run"], false).contains("confirm MCP Update"));
         run(&["sync"], false);
         assert_eq!(fs::read_to_string(&native).unwrap(), with_header);
@@ -919,10 +931,19 @@ fn canonical_agents_stage_mcp_removal_and_respect_host_installation() {
     env.install_agents(&["antigravity"]);
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
-    let registry = settings.join("agent-env/registry.toml");
+    let registry = settings.join("agent-env");
     fs::create_dir(&project).unwrap();
-    fs::create_dir_all(registry.parent().unwrap()).unwrap();
-    fs::write(&registry, "version = 1\n[servers.alpha]\nname = 'alpha'\n[servers.alpha.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n[presets.core]\nname = 'Core'\nskills = ['alpha']\nmcps = ['alpha']\n").unwrap();
+    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+    fs::write(
+        agent_env::mcp::registry::presets_path(&registry),
+        "version = 1\n[presets.Core]\nskills = ['alpha']\nmcps = ['alpha']\n",
+    )
+    .unwrap();
+    fs::write(
+        agent_env::mcp::registry::server_path(&registry, "alpha"),
+        "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
+    )
+    .unwrap();
     let run = |args: &[&str], expected| {
         let output = Command::new(bin())
             .env("HOME", &env.home)
@@ -944,7 +965,7 @@ fn canonical_agents_stage_mcp_removal_and_respect_host_installation() {
         assert_eq!(output.status.success(), expected, "{args:?}: {diagnostic}");
         diagnostic
     };
-    run(&["preset", "enable", "core"], true);
+    run(&["preset", "enable", "Core"], true);
     run(&["sync"], true);
     let copy = project.join(".agents/skills/alpha/SKILL.md");
     let native = project.join(".agents/mcp_config.json");
@@ -1002,11 +1023,12 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
     env.install_agents(&["codex", "claude_code"]);
     let project = tmp.path().join("project");
     let settings = tmp.path().join("settings");
-    let registry = settings.join("agent-env/registry.toml");
+    let registry = settings.join("agent-env");
     fs::create_dir_all(project.join(".agents")).unwrap();
-    fs::create_dir_all(registry.parent().unwrap()).unwrap();
-    let definition = "version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'stdio'\ncommand = 'fixture'\n";
-    fs::write(&registry, definition).unwrap();
+    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+    let example_file = agent_env::mcp::registry::server_path(&registry, "example");
+    let definition = "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n";
+    fs::write(&example_file, definition).unwrap();
 
     let antigravity_native = project.join(".agents/mcp_config.json");
     let user_config = br#"{"extra":true,"mcpServers":{"example":{"command":"fixture"},"user":{"command":"unmanaged"}}}"#;
@@ -1079,17 +1101,24 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
     fs::set_permissions(&agy, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(run(&["agents", "list"], true).contains("Antigravity"));
     for (unsupported, reason) in [
-        (format!("{definition}env = {{ TOKEN = 'TOKEN' }}\n"), "stdio environment references"),
-        ("version = 1\n[servers.example]\nname = 'example'\n[servers.example.connection]\ntransport = 'http'\nurl = 'https://example.test/mcp'\nbearer_token_env_var = 'TOKEN'\n".into(), "HTTP credential references"),
+        (
+            format!("{definition}env = {{ TOKEN = 'TOKEN' }}\n"),
+            "stdio environment references",
+        ),
+        (
+            "version = 1\ntransport = 'http'\nurl = 'https://example.test/mcp'\nbearer_token_env_var = 'TOKEN'\n"
+                .into(),
+            "HTTP credential references",
+        ),
     ] {
-        fs::write(&registry, unsupported).unwrap();
+        fs::write(&example_file, unsupported).unwrap();
         let blocked = run(&["--force", "sync"], false);
         assert!(blocked.contains("MCP server 'example' for antigravity"));
         assert!(blocked.contains(reason));
         assert_eq!(fs::read(&codex_native).unwrap(), codex_user_config);
         assert_eq!(fs::read(&claude_native).unwrap(), claude_user_config);
     }
-    fs::write(&registry, definition).unwrap();
+    fs::write(&example_file, definition).unwrap();
     run(&["sync"], true);
     assert_eq!(fs::read(&antigravity_native).unwrap(), user_config);
 
@@ -1171,26 +1200,20 @@ fn cli_check_probes_mcp_servers() {
     .unwrap();
     fs::set_permissions(&mock_script, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let registry_toml = format!(
-        r#"version = 1
-
-[servers.good]
-name = "good-server"
-[servers.good.connection]
-transport = "stdio"
-command = "{}"
-
-[servers.broken]
-name = "broken-server"
-[servers.broken.connection]
-transport = "stdio"
-command = "true"
-[servers.broken.connection.env]
-API_KEY = "AGENT_ENV_CLI_CHECK_MISSING_ENV_999"
-"#,
-        mock_script.display()
-    );
-    fs::write(config_dir.join("registry.toml"), registry_toml).unwrap();
+    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&config_dir)).unwrap();
+    fs::write(
+        agent_env::mcp::registry::server_path(&config_dir, "good"),
+        format!(
+            "version = 1\ntransport = \"stdio\"\ncommand = \"{}\"\n",
+            mock_script.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        agent_env::mcp::registry::server_path(&config_dir, "broken"),
+        "version = 1\ntransport = \"stdio\"\ncommand = \"true\"\n[env]\nAPI_KEY = \"AGENT_ENV_CLI_CHECK_MISSING_ENV_999\"\n",
+    )
+    .unwrap();
     fs::write(
         proj.join(".agent-env.toml"),
         "version = 1\n[mcps]\ngood = true\n",
@@ -1217,7 +1240,7 @@ API_KEY = "AGENT_ENV_CLI_CHECK_MISSING_ENV_999"
         String::from_utf8_lossy(&ok.stderr)
     );
     let ok_out = String::from_utf8_lossy(&ok.stdout);
-    assert!(ok_out.contains("OK   [good] good-server"), "{ok_out}");
+    assert!(ok_out.contains("OK   [good]:"), "{ok_out}");
     assert!(ok_out.contains("cli-mock 2.0.0"), "{ok_out}");
     assert!(ok_out.contains("1 tool"), "{ok_out}");
 
@@ -1229,8 +1252,8 @@ API_KEY = "AGENT_ENV_CLI_CHECK_MISSING_ENV_999"
     let all = run(&["check", "--all"]);
     assert!(!all.status.success());
     let all_out = String::from_utf8_lossy(&all.stdout);
-    assert!(all_out.contains("OK   [good] good-server"), "{all_out}");
-    assert!(all_out.contains("FAIL [broken] broken-server"), "{all_out}");
+    assert!(all_out.contains("OK   [good]:"), "{all_out}");
+    assert!(all_out.contains("FAIL [broken]:"), "{all_out}");
     assert!(
         all_out.contains("AGENT_ENV_CLI_CHECK_MISSING_ENV_999"),
         "{all_out}"

@@ -93,17 +93,17 @@ class HttpFixture(BaseHTTPRequestHandler):
 def check_config(project, target, env, url, marker, agent_env, mappings, lifecycle):
     config = project / (".codex/config.toml" if target == "codex" else ".mcp.json")
     native_entries = {}
-    registry_entries = []
+    server_files = {}
     for mapping in mappings:
         server_id = f"fixture_{mapping}"
         native = {}
-        registry_entries.append(f"[servers.{server_id}.connection]")
+        server_lines = ["version = 1"]
         if mapping in {"stdio", "identity", "rename"}:
             argv = [str(Path(__file__).resolve()), "--fixture-child", str(marker) + "_" + mapping,
                     "--child-mapping", mapping]
             native.update(command=sys.executable, args=argv)
-            registry_entries.extend(('transport = "stdio"', f"command = {json.dumps(sys.executable)}",
-                                     f"args = {json.dumps(argv)}"))
+            server_lines.extend(('transport = "stdio"', f"command = {json.dumps(sys.executable)}",
+                                 f"args = {json.dumps(argv)}"))
             if mapping != "stdio":
                 source = "FIXTURE_SOURCE_TOKEN" if mapping == "rename" else "FIXTURE_CHILD_TOKEN"
                 if target == "codex":
@@ -112,27 +112,28 @@ def check_config(project, target, env, url, marker, agent_env, mappings, lifecyc
                     native["env_vars"] = [source]
                 else:
                     native["env"] = {"FIXTURE_CHILD_TOKEN": "${" + source + "}"}
-                registry_entries.append(f'env = {{ FIXTURE_CHILD_TOKEN = "{source}" }}')
+                server_lines.append(f'env = {{ FIXTURE_CHILD_TOKEN = "{source}" }}')
         else:
             endpoint = f"{url}/{mapping}"
             native["url"] = endpoint
-            registry_entries.extend(('transport = "http"', f"url = {json.dumps(endpoint)}"))
+            server_lines.extend(('transport = "http"', f"url = {json.dumps(endpoint)}"))
             if target != "codex":
                 native["type"] = "http"
             if mapping in {"bearer", "combined"}:
-                registry_entries.append('bearer_token_env_var = "FIXTURE_HTTP_TOKEN"')
+                server_lines.append('bearer_token_env_var = "FIXTURE_HTTP_TOKEN"')
                 if target == "codex":
                     native["bearer_token_env_var"] = "FIXTURE_HTTP_TOKEN"
                 else:
                     native["headers"] = {"Authorization": "Bearer ${FIXTURE_HTTP_TOKEN}"}
             if mapping in {"header", "combined"}:
                 header = "Authorization" if mapping == "header" else "X-Fixture"
-                registry_entries.append(f'header_env = {{ {header} = "FIXTURE_HTTP_HEADER" }}')
+                server_lines.append(f'header_env = {{ {header} = "FIXTURE_HTTP_HEADER" }}')
                 if target == "codex":
                     native["env_http_headers"] = {header: "FIXTURE_HTTP_HEADER"}
                 else:
                     native.setdefault("headers", {})[header] = "${FIXTURE_HTTP_HEADER}"
         native_entries[server_id] = native
+        server_files[server_id] = "\n".join(server_lines) + "\n"
 
     if agent_env is None:
         config.parent.mkdir(parents=True, exist_ok=True)
@@ -151,10 +152,14 @@ def check_config(project, target, env, url, marker, agent_env, mappings, lifecyc
         return
 
     home = Path(env["HOME"])
-    registry = Path(env["XDG_CONFIG_HOME"]) / "agent-env" / "mcp.toml"
-    registry.parent.mkdir(parents=True)
-    registry.write_text("\n".join(["version = 1", "[presets.fixture]",
-                                  f"members = {json.dumps(list(native_entries))}", *registry_entries]))
+    registry_dir = Path(env["XDG_CONFIG_HOME"]) / "agent-env"
+    mcps_dir = registry_dir / "mcps"
+    mcps_dir.mkdir(parents=True)
+    (registry_dir / "presets.toml").write_text(
+        "\n".join(["version = 1", "[presets.fixture]", f"mcps = {json.dumps(list(native_entries))}"]) + "\n"
+    )
+    for server_id, content in server_files.items():
+        (mcps_dir / f"{server_id}.toml").write_text(content)
     manager = home / ".skills-manager"
     manager.mkdir()
     (manager / "skills-manager.db").write_text("fixture")

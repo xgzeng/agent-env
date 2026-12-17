@@ -30,6 +30,16 @@ fn save_registry(
     }
 }
 
+fn write_presets(reg_dir: &std::path::Path, toml: &str) {
+    std::fs::create_dir_all(reg_dir).unwrap();
+    std::fs::write(registry::presets_path(reg_dir), toml).unwrap();
+}
+
+fn write_server(reg_dir: &std::path::Path, name: &str, toml: &str) {
+    std::fs::create_dir_all(registry::mcps_dir(reg_dir)).unwrap();
+    std::fs::write(registry::server_path(reg_dir, name), toml).unwrap();
+}
+
 #[test]
 fn unified_preset_toggles_skills_and_mcps_together_and_preflights_both() {
     use agent_env::library::Kind;
@@ -38,22 +48,18 @@ fn unified_preset_toggles_skills_and_mcps_together_and_preflights_both() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
     let source = temp.path().join("fixture-skill");
-    let registry = temp.path().join("registry.toml");
+    let registry = temp.path().join("agent-env");
     fs::create_dir_all(root.join(".codex")).unwrap();
     fs::create_dir(&source).unwrap();
     fs::write(source.join("SKILL.md"), "Fixture").unwrap();
-    let definition = r#"version = 1
-[servers.lookup]
-name = "lookup"
-[servers.lookup.connection]
-transport = "stdio"
-command = "lookup"
-[presets.research]
-name = "Research"
-skills = ["fixture-skill"]
-mcps = ["lookup"]
-"#;
-    fs::write(&registry, definition).unwrap();
+    let presets_toml =
+        "version = 1\n[presets.Research]\nskills = [\"fixture-skill\"]\nmcps = [\"lookup\"]\n";
+    write_presets(&registry, presets_toml);
+    write_server(
+        &registry,
+        "lookup",
+        "version = 1\ntransport = \"stdio\"\ncommand = \"lookup\"\n",
+    );
     let catalog: Catalog = serde_json::from_value(serde_json::json!({
         "installed_agents": ["codex"],
         "skills": [{"name":"fixture-skill","path":source}],
@@ -89,12 +95,12 @@ mcps = ["lookup"]
     );
 
     project.stage(intent(&project, false)).unwrap();
-    fs::write(&registry, definition.replace("Research", "Renamed")).unwrap();
+    write_presets(&registry, &presets_toml.replace("Research", "Renamed"));
     assert!(project.save_with_reload(reload_fixture).is_err());
     assert_eq!(Manifest::load(&root).unwrap(), selected);
     project.discard();
 
-    fs::write(&registry, definition).unwrap();
+    write_presets(&registry, presets_toml);
     reload_fixture(&mut project).unwrap();
     project.stage(intent(&project, false)).unwrap();
     assert!(matches!(
@@ -127,9 +133,9 @@ fn refresh_preserves_edits_through_registry_and_agent_changes() {
         "skills":[{"name":"sample","path":source}]
     }))
     .unwrap();
-    let registry = temp.path().join("registry.toml");
-    let definition = "version=1\n[servers.lookup]\nname='lookup'\n[servers.lookup.connection]\ntransport='stdio'\ncommand='noop'";
-    fs::write(&registry, definition).unwrap();
+    let registry = temp.path().join("agent-env");
+    let definition = "version = 1\ntransport = 'stdio'\ncommand = 'noop'\n";
+    write_server(&registry, "lookup", definition);
     let mut desktop = Project::with_catalog(&root, catalog.clone(), registry.clone()).unwrap();
     let mut terminal = AppState::new_with_protected(&root, catalog.clone(), None, vec![]).unwrap();
     terminal.set_mcp_registry_path(registry.clone());
@@ -140,21 +146,29 @@ fn refresh_preserves_edits_through_registry_and_agent_changes() {
     ] {
         desktop.stage(edit).unwrap();
     }
-    for contents in ["credential=PRIVATE_TEST_VALUE", "version=1"] {
-        fs::write(&registry, contents).unwrap();
+    for (malformed, contents) in [
+        (true, "credential=PRIVATE_TEST_VALUE"),
+        (false, "version = 1\n"),
+    ] {
+        if malformed {
+            write_server(&registry, "lookup", contents);
+        } else {
+            fs::remove_file(registry::server_path(&registry, "lookup")).unwrap();
+            write_presets(&registry, contents);
+        }
         reload_fixture(&mut desktop).unwrap();
         terminal.refresh_local().unwrap();
         assert!(desktop.dirty());
         assert!(desktop.library()[&Kind::Skill]["sample"].pending);
         assert!(!desktop.plan.hard_blockers.is_empty());
-        if contents != "version=1" {
+        if malformed {
             assert!(terminal.toast.is_some());
         }
         let error = desktop.save_with_reload(reload_fixture).unwrap_err();
         assert!(!error.contains("PRIVATE_TEST_VALUE"));
         assert!(!Manifest::path_in(&root).exists());
     }
-    fs::write(&registry, definition).unwrap();
+    write_server(&registry, "lookup", definition);
     reload_fixture(&mut desktop).unwrap();
     terminal.refresh_local().unwrap();
     assert!(desktop.plan.hard_blockers.is_empty());
@@ -361,8 +375,8 @@ fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
         "skills":[{"name":"sample","path":source},{"name":"new","path":source}]
     }))
     .unwrap();
-    let registry = tmp.path().join("registry.toml");
-    fs::write(&registry, "invalid = [").unwrap();
+    let registry = tmp.path().join("agent-env");
+    write_presets(&registry, "invalid = [");
     let mut desktop = Project::with_catalog(&root, catalog.clone(), registry.clone()).unwrap();
     assert!(!desktop.plan.warnings.is_empty());
     desktop.select_item(Kind::Skill, "sample", true).unwrap();
@@ -385,7 +399,7 @@ fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
     assert!(desktop.save_with_reload(reload_fixture).is_err());
     desktop.select_item(Kind::Skill, "new", false).unwrap();
     assert!(!desktop.dirty());
-    fs::write(&registry, "version=1").unwrap();
+    write_presets(&registry, "version = 1\n");
     reload_fixture(&mut desktop).unwrap();
     let mut terminal = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
     terminal.set_mcp_registry_path(registry);
@@ -437,12 +451,12 @@ fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_save() {
     let root = tmp.path().join("project");
     let native = root.join(".codex/config.toml");
     fs::create_dir_all(native.parent().unwrap()).unwrap();
-    let registry = tmp.path().join("registry.toml");
-    fs::write(
+    let registry = tmp.path().join("agent-env");
+    write_server(
         &registry,
-        "version=1\n[servers.tool]\nname='tool'\n[servers.tool.connection]\ntransport='stdio'\ncommand='fixture'\n",
-    )
-    .unwrap();
+        "tool",
+        "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
+    );
     let catalog: Catalog = serde_json::from_value(serde_json::json!({
         "installed_agents": ["codex"],
         "skills": [],
@@ -501,22 +515,16 @@ fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_save() {
 #[test]
 fn project_edits_are_staged_and_saved_through_the_shared_engine() {
     let dir = tempfile::tempdir().unwrap();
-    let registry = dir.path().join("registry.toml");
-    std::fs::write(
+    let registry = dir.path().join("agent-env");
+    write_server(
         &registry,
-        r#"
-version = 1
-[servers.lookup]
-name = "lookup"
-[servers.lookup.connection]
-transport = "stdio"
-command = "lookup"
-[presets.research]
-name = "research"
-mcps = ["lookup"]
-"#,
-    )
-    .unwrap();
+        "lookup",
+        "version = 1\ntransport = \"stdio\"\ncommand = \"lookup\"\n",
+    );
+    write_presets(
+        &registry,
+        "version = 1\n[presets.research]\nmcps = [\"lookup\"]\n",
+    );
     let second = tempfile::tempdir().unwrap();
     let other = Project::with_catalog(second.path(), Catalog::default(), registry.clone()).unwrap();
     let mut p = Project::with_catalog(dir.path(), Catalog::default(), registry).unwrap();
@@ -584,33 +592,28 @@ fn desktop_and_terminal_share_library_contract() {
         "skills":[{"name":"lookup","path":source,"deployed_to":["global"]}]
     }))
     .unwrap();
-    let registry = temp.path().join("registry.toml");
-    fs::write(
+    let registry = temp.path().join("agent-env");
+    write_server(
         &registry,
-        r#"
-version = 1
-[servers.lookup-service]
-name = "lookup"
-[servers.lookup-service.connection]
-transport = "stdio"
-command = "lookup"
-[servers.inherited]
-name = "inherited"
-[servers.inherited.connection]
-transport = "stdio"
-command = "inherited"
+        "lookup-service",
+        "version = 1\ntransport = \"stdio\"\ncommand = \"lookup\"\n",
+    );
+    write_server(
+        &registry,
+        "inherited",
+        "version = 1\ntransport = \"stdio\"\ncommand = \"inherited\"\n",
+    );
+    write_presets(
+        &registry,
+        r#"version = 1
 [presets.first]
-name = "first"
 skills = ["lookup"]
 [presets.second]
-name = "second"
 skills = ["lookup"]
 [presets.work]
-name = "work"
 mcps = ["lookup-service", "inherited"]
 "#,
-    )
-    .unwrap();
+    );
     let mut manifest = Manifest::default();
     manifest.mcps.disable("missing");
     manifest.mcps.disable("lookup-service");
@@ -645,7 +648,7 @@ mcps = ["lookup-service", "inherited"]
         }
     }
     assert!(!rows[&Skill]["local"].editable);
-    assert_eq!(rows[&McpServer]["lookup-service"].label, "lookup");
+    assert_eq!(rows[&McpServer]["lookup-service"].label, "lookup-service");
     for id in ["first", "second"] {
         assert!(
             rows[&Preset][id]
@@ -706,7 +709,7 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
 
     let home = tempfile::tempdir().unwrap();
     let project_dir = tempfile::tempdir().unwrap();
-    let path = home.path().join("registry.toml");
+    let path = home.path().join("agent-env");
     let source = home.path().join("skill-source");
     fs::create_dir(&source).unwrap();
     fs::write(source.join("SKILL.md"), "fixture").unwrap();
@@ -741,8 +744,9 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
             enabled: true,
         },
     );
-    let original = fs::read(&path).unwrap();
-    let mut project = Project::with_catalog(project_dir.path(), catalog, path.clone()).unwrap();
+    let presets_file = registry::presets_path(&path);
+    let original = fs::read(&presets_file).unwrap();
+    let mut project = Project::with_catalog(project_dir.path(), catalog, path).unwrap();
     project
         .stage(project.item_intent(Kind::Preset, preset.clone(), true))
         .unwrap();
@@ -761,14 +765,14 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
     manifest.skills.enable("pending");
     manifest.save(project_dir.path(), &[]).unwrap();
     registry.save(Edit::DeletePreset(&preset)).unwrap();
-    let removed = fs::read(&path).unwrap();
+    let removed = fs::read(&presets_file).unwrap();
     reload_fixture(&mut project).unwrap();
     let ids = project.missing_enabled(Kind::Preset);
     assert_eq!(ids, ["New preset".to_owned()].into());
     project
         .stage(project.disable_missing(Kind::Preset, ids.clone()))
         .unwrap();
-    fs::write(&path, original).unwrap();
+    fs::write(&presets_file, original).unwrap();
     assert!(project.save_with_reload(reload_fixture).is_err());
     assert!(
         Manifest::load(project_dir.path())
@@ -777,7 +781,7 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
             .is_enabled("New preset")
     );
     project.discard();
-    fs::write(&path, removed).unwrap();
+    fs::write(&presets_file, removed).unwrap();
     reload_fixture(&mut project).unwrap();
     project
         .stage(project.disable_missing(Kind::Preset, ids))
@@ -787,8 +791,6 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
         SaveOutcome::Saved
     ));
     let native = fs::read_to_string(project_dir.path().join(".codex/config.toml")).unwrap();
-    assert!(!native.contains(&server));
-    assert!(!native.contains(&other));
     assert!(!native.contains("Research"));
     assert!(native.contains("[mcp_servers.Keep]"));
     assert!(!project_dir.path().join(".agents/skills/pending").exists());
@@ -808,12 +810,12 @@ fn server_status_counts_uninspected_targets_and_pending_recovery() {
     use agent_env::mcp::plan::{Action, ActionKind, DeploymentStatus, FilePlan, Plan};
 
     let tmp = tempfile::tempdir().unwrap();
-    let registry = tmp.path().join("registry.toml");
-    std::fs::write(
+    let registry = tmp.path().join("agent-env");
+    write_server(
         &registry,
-        "version=1\n[servers.lookup]\nname='lookup'\n[servers.lookup.connection]\ntransport='stdio'\ncommand='lookup'\n",
-    )
-    .unwrap();
+        "lookup",
+        "version = 1\ntransport = 'stdio'\ncommand = 'lookup'\n",
+    );
     let mut manifest = Manifest::default();
     manifest.mcps.enable("lookup");
     manifest.save(tmp.path(), &[]).unwrap();
@@ -881,18 +883,12 @@ fn repair_item_reconciles_drifted_skills_modified_copies_and_mcp_servers() {
     fs::create_dir(&source).unwrap();
     fs::write(source.join("SKILL.md"), "# Central\n").unwrap();
 
-    let registry = tmp.path().join("registry.toml");
-    fs::write(
+    let registry = tmp.path().join("agent-env");
+    write_server(
         &registry,
-        r#"version = 1
-[servers.srv_1]
-name = "lookup"
-[servers.srv_1.connection]
-transport = "stdio"
-command = "lookup-v1"
-"#,
-    )
-    .unwrap();
+        "lookup",
+        "version = 1\ntransport = \"stdio\"\ncommand = \"lookup-v1\"\n",
+    );
 
     let catalog: Catalog = serde_json::from_value(serde_json::json!({
         "installed_agents": ["codex"],
@@ -902,14 +898,16 @@ command = "lookup-v1"
 
     let mut project = Project::with_catalog(&root, catalog, registry.clone()).unwrap();
     project.select_item(Kind::Skill, "sample", true).unwrap();
-    project.select_item(Kind::McpServer, "srv_1", true).unwrap();
+    project
+        .select_item(Kind::McpServer, "lookup", true)
+        .unwrap();
     assert!(matches!(
         project.save_with_reload(reload_fixture).unwrap(),
         SaveOutcome::Saved
     ));
     let rows = project.library();
     assert!(!rows[&Kind::Skill]["sample"].repair);
-    assert!(!rows[&Kind::McpServer]["srv_1"].repair);
+    assert!(!rows[&Kind::McpServer]["lookup"].repair);
 
     // 1. Delete skill symlink -> repair restores it without confirmation.
     let link = root.join(".codex/skills/sample");
@@ -963,29 +961,23 @@ command = "lookup-v1"
     assert!(!project.library()[&Kind::Skill]["sample"].repair);
 
     // 3. Update MCP server command in registry -> repair reconciles native config.
-    fs::write(
+    write_server(
         &registry,
-        r#"version = 1
-[servers.srv_1]
-name = "lookup"
-[servers.srv_1.connection]
-transport = "stdio"
-command = "lookup-v2"
-"#,
-    )
-    .unwrap();
+        "lookup",
+        "version = 1\ntransport = \"stdio\"\ncommand = \"lookup-v2\"\n",
+    );
     reload_fixture(&mut project).unwrap();
     let rows = project.library();
-    assert!(rows[&Kind::McpServer]["srv_1"].repair);
-    assert!(rows[&Kind::McpServer]["srv_1"].can_sync());
+    assert!(rows[&Kind::McpServer]["lookup"].repair);
+    assert!(rows[&Kind::McpServer]["lookup"].can_sync());
     assert!(
         project
-            .repair_detail(Kind::McpServer, "srv_1", &rows)
+            .repair_detail(Kind::McpServer, "lookup", &rows)
             .unwrap()
             .contains("Codex: Update native entry")
     );
 
-    let intent = project.repair_item_intent(Kind::McpServer, "srv_1".into());
+    let intent = project.repair_item_intent(Kind::McpServer, "lookup".into());
     project.stage(intent).unwrap();
     assert!(matches!(
         project.save_with_reload(reload_fixture).unwrap(),
@@ -996,5 +988,5 @@ command = "lookup-v2"
             .unwrap()
             .contains("lookup-v2")
     );
-    assert!(!project.library()[&Kind::McpServer]["srv_1"].repair);
+    assert!(!project.library()[&Kind::McpServer]["lookup"].repair);
 }

@@ -33,14 +33,22 @@ Manager (`skills-manager-cli --json skills list` only; Skills Manager presets
 are ignored). Unified presets (each containing `skills` and/or `mcps`) and MCP
 servers come from the per-user registry.
 
-The registry path is
-`$XDG_CONFIG_HOME/agent-env/registry.toml` when `XDG_CONFIG_HOME` is absolute,
-or `$HOME/.config/agent-env/registry.toml` otherwise (with sibling lockfile
-`registry.toml.lock`). Every preset in `registry.toml` requires a non-empty,
-unique trimmed `name`. The desktop app assigns stable UUIDs to newly created
-servers and presets while project manifests and CLI commands match by
-human-readable name (or registry ID). Renaming an entry in the desktop app
-preserves its ID.
+The per-user registry directory is
+`$XDG_CONFIG_HOME/agent-env/` when `XDG_CONFIG_HOME` is absolute,
+or `$HOME/.config/agent-env/` otherwise (with sibling advisory lockfile
+`registry.lock`). Inside it:
+
+- `mcps/<name>.toml` stores one flat versioned TOML file per MCP server, where
+  the filename stem `<name>` (`[A-Za-z0-9_-]+`, unique case-insensitively) IS
+  the server name and native MCP entry key. Top-level fields define the default
+  MCP configuration (`version = 1`, optional `description`, `transport`, and
+  stdio/HTTP fields).
+- `presets.toml` stores unified presets keyed directly by unique trimmed name
+  (`[presets.<name>]`) with optional `description`, `skills`, and `mcps`.
+
+Renaming a server in the desktop app renames `mcps/<old>.toml` to
+`mcps/<new>.toml` and updates referencing presets atomically; renaming a preset
+re-keys `[presets.<name>]` in `presets.toml`.
 
 The project stores local deployment records and recovery metadata as TOML in
 `.agent-env.lock` at the project root. The same file holds the advisory
@@ -76,7 +84,7 @@ condition to match.
 | `--enabled` | Skills selected for the project, including those enabled through a preset. |
 | `--global` | Skills with a global deployment in Skills Manager. |
 | `--drifted` | Skills with stale or outdated copies, local edits, unmanaged conflicts, missing library entries, or repairs pending. |
-| `--preset <NAME>` | Skills in the named `agent-env` preset from `registry.toml`. |
+| `--preset <NAME>` | Skills in the named `agent-env` preset from `presets.toml`. |
 | `--tag <TAG>` | Skills with the specified Skills Manager tag. |
 
 ### enable and disable
@@ -113,9 +121,9 @@ agent-env preset enable <PRESET>...
 agent-env preset disable <PRESET>...
 ```
 
-`preset list` shows all unified presets from `registry.toml` and their project
+`preset list` shows all unified presets from `presets.toml` and their project
 skill and MCP member counts. `preset enable` and `preset disable` match presets
-in `registry.toml` by exact name or registry ID.
+in `presets.toml` by exact name.
 
 Enabling or disabling a preset reconciles its member skills immediately (with
 per-skill disable overrides taking precedence) and updates `[presets]` so its
@@ -135,8 +143,8 @@ selections, no managed MCP entries, and no pending MCP recovery skip MCP
 reconciliation cleanly.
 
 `--update` refreshes eligible outdated skill copies from Skills Manager. Every
-`sync` uses the current `registry.toml` definitions for MCP servers and preset
-membership.
+`sync` uses the current `mcps/<name>.toml` and `presets.toml` definitions for
+MCP servers and preset membership.
 
 `--dry-run` reports planned actions, warnings, and blockers. It performs zero
 project writes and takes no project lock. A hard blocker makes the preview
