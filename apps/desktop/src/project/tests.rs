@@ -337,7 +337,7 @@ fn partial_and_stale_actions_reload_and_require_an_explicit_retry() {
 }
 
 #[test]
-fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
+fn focused_skill_edit_repairs_links_and_preserves_deferred_native_edits() {
     use agent_env::project::mcp::journal::{Fingerprint, State};
     use agent_env_cli::tui::app::AppState;
     use std::fs;
@@ -384,14 +384,20 @@ fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
     );
 
     write_presets(&registry, "version = 1\n");
+    write_server(
+        &registry,
+        "retired",
+        "version = 1\ntransport = 'stdio'\ncommand = 'desired'\n",
+    );
     reload_fixture(&mut desktop).unwrap();
     let mut terminal = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
     terminal.set_mcp_registry_path(registry);
-    let snapshot = desktop.status().mcp.as_ref().unwrap().files[0]
-        .snapshot
-        .unwrap();
-    let saved = fs::read(Manifest::path_in(&root)).unwrap();
-    let ledger = fs::read(agent_env::project::StateLedger::path_in(&root)).unwrap();
+    let before = |project: &Project| {
+        project.status().mcp.as_ref().unwrap().files[0].actions[0]
+            .write
+            .before
+    };
+    let observed = before(&desktop);
     let link = root.join(".claude/skills/sample");
     fs::remove_file(&link).unwrap();
     fs::write(&native, "[mcp_servers.retired]\ncommand='changed'").unwrap();
@@ -399,30 +405,31 @@ fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
     let edit = Request::enable_skills(["new"]);
     assert!(!desktop.items()[&ResourceKind::Skill]["sample"].repair);
 
-    assert_eq!(
-        desktop.status().mcp.as_ref().unwrap().files[0].snapshot,
-        Some(snapshot)
-    );
-    let err = desktop.apply(edit).unwrap_err();
-    assert!(err.contains("changed on disk"), "{err}");
-    terminal.refresh_local().unwrap();
-    assert!(terminal.items[&ResourceKind::Skill]["sample"].repair);
-    assert!(desktop.items()[&ResourceKind::Skill]["sample"].repair);
+    assert_eq!(before(&desktop), observed);
+    // The edited server needs approval, but is outside the focused skill edit.
+    // Its new fingerprint alone must not prevent the independent skill repair.
+    assert!(matches!(
+        desktop.apply(edit).unwrap(),
+        ApplyOutcome::Applied
+    ));
     assert!(
-        !desktop.items()[&ResourceKind::Skill]["new"]
+        desktop
+            .status()
+            .warnings
+            .iter()
+            .any(|w| w.contains("retired"))
+    );
+    terminal.refresh_local().unwrap();
+    assert_eq!(desktop.items(), terminal.items);
+    assert!(!desktop.items()[&ResourceKind::Skill]["sample"].repair);
+    assert!(
+        desktop.items()[&ResourceKind::Skill]["new"]
             .selection
             .enabled
     );
-    assert_ne!(
-        desktop.status().mcp.as_ref().unwrap().files[0].snapshot,
-        Some(snapshot)
-    );
-    assert_eq!(fs::read(Manifest::path_in(&root)).unwrap(), saved);
-    assert_eq!(
-        fs::read(agent_env::project::StateLedger::path_in(&root)).unwrap(),
-        ledger
-    );
-    assert!(!link.exists() && !root.join(".agents/skills/new").exists());
+    assert_ne!(before(&desktop), observed);
+    assert!(Manifest::load(&root).unwrap().skills.is_enabled("new"));
+    assert!(link.is_symlink() && root.join(".agents/skills/new").is_dir());
     assert_eq!(
         fs::read_to_string(native).unwrap(),
         "[mcp_servers.retired]\ncommand='changed'"
@@ -477,6 +484,15 @@ fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_action() {
     let ApplyOutcome::Confirm(confirmation) = project.apply(sync.clone()).unwrap() else {
         panic!("restoring an edited native command should request approval");
     };
+    write_native("second-local-edit");
+    let ApplyOutcome::Confirm(confirmation) = project.confirm(confirmation).unwrap() else {
+        panic!("a changed connection requires a fresh review");
+    };
+    assert!(
+        fs::read_to_string(&native)
+            .unwrap()
+            .contains("second-local-edit")
+    );
     write_native("fixture");
     let original = fs::read(&native).unwrap();
     let message = project.confirm(confirmation).unwrap_err();
@@ -484,9 +500,26 @@ fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_action() {
 
     assert_eq!(fs::read(&native).unwrap(), original);
     assert!(matches!(
-        project.apply(sync).unwrap(),
+        project.apply(sync.clone()).unwrap(),
         ApplyOutcome::Applied
     ));
+
+    // Unrelated configuration changes do not invalidate the reviewed entry.
+    write_native("third-local-edit");
+    reload_fixture(&mut project).unwrap();
+    let ApplyOutcome::Confirm(confirmation) = project.apply(sync).unwrap() else {
+        panic!("expected a review of the manual connection edit");
+    };
+    let latest = fs::read_to_string(&native)
+        .unwrap()
+        .replace("fixture-model", "new-model");
+    fs::write(&native, latest).unwrap();
+    assert!(matches!(
+        project.confirm(confirmation).unwrap(),
+        ApplyOutcome::Applied
+    ));
+    let saved = fs::read_to_string(&native).unwrap();
+    assert!(saved.contains("new-model") && !saved.contains("third-local-edit"));
 }
 
 #[test]
@@ -774,7 +807,6 @@ fn server_status_counts_uninspected_targets_and_pending_recovery() {
     let mut plan = Plan::default();
     let file = |agent, status| FilePlan {
         agent,
-        snapshot: None,
 
         actions: vec![],
         statuses: [("lookup".into(), status)].into(),

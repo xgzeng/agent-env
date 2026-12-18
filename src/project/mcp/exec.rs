@@ -46,8 +46,8 @@ pub enum FaultPoint {
 /// Executes a plan already refreshed while holding the shared project lock.
 ///
 /// The caller must hold the lock from revalidation through execution. Manifest writes
-/// must be durable before calling this function. All project snapshots are checked
-/// before the first native change, then each agent is rechecked just before replacement.
+/// must be durable before calling this function. Each adapter reads the latest
+/// native document once when applying its batch of changes.
 #[must_use]
 pub fn apply_locked(
     root: &Path,
@@ -126,10 +126,6 @@ fn apply_files(
     {
         bail!("MCP apply stopped: confirmation required for MCP actions");
     }
-    for file in &plan.files {
-        let adapter = adapter_for(file.agent)?;
-        check_snapshot(root, adapter, file, protected)?;
-    }
     for adapter in agent::mcp_agents().filter(|a| a.mcp_capabilities().recovery) {
         adapter.cleanup_mcp_staging(root, protected)?;
     }
@@ -185,7 +181,6 @@ fn apply_agent(
 ) -> Result<()> {
     let root = lock.project_root();
     let adapter = adapter_for(file.agent)?;
-    check_snapshot(root, adapter, file, protected)?;
     for action in file
         .actions
         .iter()
@@ -202,20 +197,9 @@ fn apply_agent(
             }
         }
         state.save(lock, protected)?;
-        let changes: Vec<(&str, Option<&crate::mcp::McpServer>)> = file
-            .changes
-            .iter()
-            .map(|(id, server)| (id.as_str(), server.as_ref()))
-            .collect();
-        let agent_key = file.agent;
-        let mut on_fault = |point| hook(point, agent_key);
-        adapter.apply_mcp_changes_with_hook(
-            root,
-            protected,
-            file.snapshot,
-            &changes,
-            &mut on_fault,
-        )?;
+        adapter.apply_mcp_changes_with_hook(root, protected, &file.changes, &mut |point| {
+            hook(point, file.agent)
+        })?;
     }
 
     hook(FaultPoint::BeforeFinalize, file.agent)?;
@@ -230,22 +214,6 @@ fn adapter_for(key: &str) -> Result<&'static dyn AgentAdapter> {
     agent::find(key)
         .filter(|a| a.supports_mcp())
         .ok_or_else(|| anyhow!("unknown MCP target agent '{key}'"))
-}
-
-fn check_snapshot(
-    root: &Path,
-    adapter: &dyn AgentAdapter,
-    file: &FilePlan,
-    protected: &[PathBuf],
-) -> Result<()> {
-    let (live_snapshot, _) = adapter.inspect_mcp(root, protected)?;
-    if live_snapshot != file.snapshot {
-        bail!(
-            "project state changed on disk since planning ('{}'); re-run to refresh",
-            adapter.display_name()
-        );
-    }
-    Ok(())
 }
 
 fn record_ownership(state: &mut State, agent: &str, action: &Action) {

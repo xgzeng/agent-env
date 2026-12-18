@@ -111,12 +111,12 @@ pub trait AgentAdapter: Send + Sync {
         !self.mcp_capabilities().mappings.is_empty()
     }
 
-    /// Inspects the agent's current project MCP servers (state fingerprint + entries).
+    /// Inspects the agent's current project MCP server entries.
     fn inspect_mcp(
         &self,
         _root: &Path,
         _protected: &[PathBuf],
-    ) -> Result<(Option<Fingerprint>, BTreeMap<String, McpEntry>)> {
+    ) -> Result<BTreeMap<String, McpEntry>> {
         bail!(
             "agent '{}' does not support MCP servers",
             self.display_name()
@@ -145,12 +145,9 @@ pub trait AgentAdapter: Send + Sync {
         &self,
         root: &Path,
         protected: &[PathBuf],
-        expected_snapshot: Option<Fingerprint>,
-        changes: &[(&str, Option<&McpServer>)],
+        changes: &BTreeMap<String, Option<McpServer>>,
     ) -> Result<()> {
-        self.apply_mcp_changes_with_hook(root, protected, expected_snapshot, changes, &mut |_| {
-            Ok(())
-        })
+        self.apply_mcp_changes_with_hook(root, protected, changes, &mut |_| Ok(()))
     }
 
     /// Internal test-hooked variant of [`Self::apply_mcp_changes`] for crash-recovery tests.
@@ -159,8 +156,7 @@ pub trait AgentAdapter: Send + Sync {
         &self,
         _root: &Path,
         _protected: &[PathBuf],
-        _expected_snapshot: Option<Fingerprint>,
-        _changes: &[(&str, Option<&McpServer>)],
+        _changes: &BTreeMap<String, Option<McpServer>>,
         _on_fault: &mut dyn FnMut(FaultPoint) -> Result<()>,
     ) -> Result<()> {
         bail!(

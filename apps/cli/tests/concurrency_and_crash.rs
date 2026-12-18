@@ -738,11 +738,9 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
+fn mcp_merges_unrelated_changes_made_before_the_second_file_write() {
     use agent_env::project::manifest::Manifest;
-    use agent_env::project::mcp::exec::{
-        Approval, FaultPoint, apply_locked, apply_locked_with_hook,
-    };
+    use agent_env::project::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
     use agent_env::project::mcp::journal::State;
     use agent_env::project::mcp::plan::plan;
 
@@ -761,7 +759,7 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
     let second_path = ws.project.join(".mcp.json");
     let unrelated = br#"{"unrelated":true}"#;
     let lock = acquire_lock(&ws.project);
-    let partial = apply_locked_with_hook(
+    let completed = apply_locked_with_hook(
         &ws.project,
         &[],
         &first_plan,
@@ -774,17 +772,13 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
             Ok(())
         },
     );
-    assert!(partial.failure.is_some());
-    assert_eq!(partial.completed[0].0, "codex");
-    assert_eq!(partial.pending[0].0, "claude_code");
-    assert_eq!(std::fs::read(&second_path).unwrap(), unrelated);
-    let state = State::load(&ws.project, &[]).unwrap();
-    assert!(state.owned.contains_key("codex"));
-    assert!(!state.owned.contains_key("claude_code"));
-
-    let retry = plan(&ws.project, &registry, &manifest, &[]);
-    let completed = apply_locked(&ws.project, &[], &retry, Approval::None, &lock);
     assert!(completed.failure.is_none(), "{:?}", completed.failure);
+    assert!(completed.pending.is_empty());
+    let state = State::load(&ws.project, &[]).unwrap();
+    for key in ["codex", "claude_code"] {
+        assert!(state.owned[key]["example"].deployed.is_some());
+        assert!(state.owned[key]["example"].pending.is_none());
+    }
     let updated: serde_json::Value =
         serde_json::from_slice(&std::fs::read(second_path).unwrap()).unwrap();
     assert_eq!(updated["unrelated"], true);
@@ -836,23 +830,14 @@ fn mcp_retry_requires_fresh_approval_without_persisting_native_credentials() {
         &lock,
         |boundary, _| {
             if boundary == FaultPoint::BeforeRename {
-                std::fs::write(&native, format!("model = 'external-edit'\n{modified}")).unwrap();
+                return Err(anyhow::Error::new(InjectedFault("before removal".into())));
             }
             Ok(())
         },
     );
-    assert!(
-        interrupted
-            .failure
-            .unwrap()
-            .to_string()
-            .contains("changed on disk")
-    );
-    assert!(
-        std::fs::read_to_string(&native)
-            .unwrap()
-            .contains("external-edit")
-    );
+    assert!(interrupted.failure.unwrap().is::<InjectedFault>());
+    assert_eq!(std::fs::read_to_string(&native).unwrap(), modified);
+    std::fs::write(&native, format!("model = 'external-edit'\n{modified}")).unwrap();
     let journal = std::fs::read_to_string(ws.project.join(STATE_PATH)).unwrap();
     assert!(!journal.contains(literal));
     assert!(
@@ -935,38 +920,8 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
         assert!(result.failure.is_some());
         assert!(fs::read_to_string(&native).unwrap().contains(command));
     };
-    set_definition("second");
-    {
-        let lock = acquire_lock(&ws.project);
-        let update = plan(&ws.project, &registry, &manifest, &[]);
-        let initial_bytes = fs::read_to_string(&native).unwrap();
-        let obsolete = apply_locked_with_hook(
-            &ws.project,
-            &[],
-            &update,
-            Approval::None,
-            &lock,
-            |point, _| {
-                if point == FaultPoint::BeforeRename {
-                    fs::write(
-                        &native,
-                        format!("model = 'concurrent-edit'\n{initial_bytes}"),
-                    )
-                    .unwrap();
-                }
-                Ok(())
-            },
-        );
-        assert!(
-            obsolete
-                .failure
-                .unwrap()
-                .to_string()
-                .contains("changed on disk")
-        );
-        let live = fs::read_to_string(&native).unwrap();
-        assert!(live.contains("concurrent-edit") && live.contains("first"));
-    }
+    let initial = fs::read_to_string(&native).unwrap();
+    fs::write(&native, format!("model = 'concurrent-edit'\n{initial}")).unwrap();
     interrupted_update("second");
     assert!(
         fs::read_to_string(&native)
@@ -1478,7 +1433,6 @@ fn focused_mcp_repair_defers_unrelated_conflicts() {
             .unwrap()
             .inspect_mcp(&ws.project, &[])
             .unwrap()
-            .1
     };
     let second = read_entries()["second"].clone();
 

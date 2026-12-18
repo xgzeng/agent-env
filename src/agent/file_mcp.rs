@@ -58,15 +58,14 @@ impl FileMcpSpec {
         &self,
         root: &Path,
         protected: &[PathBuf],
-    ) -> Result<(Option<Fingerprint>, BTreeMap<String, McpEntry>)> {
+    ) -> Result<BTreeMap<String, McpEntry>> {
         let raw = read_project_file(root, Path::new(self.relative_path), protected)?;
-        let snapshot = raw.as_deref().map(Fingerprint::from_bytes);
         let doc = NativeConfig::parse(self, raw.as_deref())?;
         let mut entries = BTreeMap::new();
         for (id, entry) in doc.entries()? {
             entries.insert(id, self.to_mcp_entry(&entry)?);
         }
-        Ok((snapshot, entries))
+        Ok(entries)
     }
 
     pub(super) fn preview(
@@ -174,18 +173,15 @@ impl FileMcpSpec {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_changes(
         &self,
         root: &Path,
         protected: &[PathBuf],
-        expected_snapshot: Option<Fingerprint>,
-        changes: &[(&str, Option<&McpServer>)],
+        changes: &BTreeMap<String, Option<McpServer>>,
         capabilities: Capabilities,
         on_fault: &mut dyn FnMut(FaultPoint) -> Result<()>,
     ) -> Result<()> {
         let relative = Path::new(self.relative_path);
-        self.check_snapshot(root, expected_snapshot, protected)?;
         if changes.is_empty() {
             return Ok(());
         }
@@ -244,7 +240,6 @@ impl FileMcpSpec {
                 stage.display()
             );
         }
-        self.check_snapshot(root, expected_snapshot, protected)?;
         let current_directory = open_parent(root, relative, protected)?;
         replace_private(&directory, &current_directory, &stage, &path)?;
         on_fault(FaultPoint::AfterRename)?;
@@ -294,22 +289,6 @@ impl FileMcpSpec {
         } else {
             vec![format!("/{parent}/{prefix}*")]
         }
-    }
-
-    fn check_snapshot(
-        &self,
-        root: &Path,
-        expected: Option<Fingerprint>,
-        protected: &[PathBuf],
-    ) -> Result<()> {
-        let live = read_project_file(root, Path::new(self.relative_path), protected)?;
-        if live.as_deref().map(Fingerprint::from_bytes) != expected {
-            bail!(
-                "project state changed on disk since planning ('{}'); re-run to refresh",
-                self.relative_path
-            );
-        }
-        Ok(())
     }
 
     fn invalid(&self, reason: &'static str) -> anyhow::Error {

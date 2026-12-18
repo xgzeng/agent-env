@@ -60,13 +60,11 @@ pub struct Action {
     pub discarded_fields: Vec<String>,
 }
 
-/// One agent snapshot and the combined MCP operations for that agent.
+/// Combined MCP operations for one agent.
 #[derive(Clone, PartialEq, Eq)]
 pub struct FilePlan {
     /// Stable agent key (matching [`AgentAdapter::key`]).
     pub agent: &'static str,
-    /// Complete source byte fingerprint, or absence.
-    pub snapshot: Option<Fingerprint>,
     /// All native and ownership actions for this agent.
     pub actions: Vec<Action>,
     /// Current state of entries with no executable action.
@@ -79,7 +77,6 @@ impl fmt::Debug for FilePlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FilePlan")
             .field("agent", &self.agent)
-            .field("snapshot", &self.snapshot)
             .field("actions", &self.actions)
             .field("statuses", &self.statuses)
             .finish_non_exhaustive()
@@ -196,7 +193,7 @@ pub fn plan(root: &Path, registry_path: &Path, manifest: &Manifest, protected: &
     )
 }
 
-type InspectedAgent = (Option<Fingerprint>, BTreeMap<String, McpEntry>);
+type InspectedAgent = BTreeMap<String, McpEntry>;
 
 /// Native inputs captured when the project opens or refreshes.
 pub(crate) struct Snapshot {
@@ -529,7 +526,7 @@ fn plan_removed_server(
 
 fn plan_agent(
     inputs: AgentPlanInputs<'_>,
-    (snapshot, entries): InspectedAgent,
+    entries: InspectedAgent,
     blockers: &mut Vec<String>,
     warnings: &mut Vec<String>,
 ) -> Result<FilePlan> {
@@ -539,7 +536,6 @@ fn plan_agent(
     }
     let mut file = FilePlan {
         agent: adapter.key(),
-        snapshot,
         actions: Vec::new(),
         statuses: BTreeMap::new(),
         changes: BTreeMap::new(),
@@ -706,7 +702,7 @@ bearer_token_env_var = "FIXTURE_TOKEN"
                     removal: false,
                     recovery: false,
                 },
-                |_| Ok((None, BTreeMap::new())),
+                |_| Ok(BTreeMap::new()),
             );
             let file = &result.files[0];
             assert_eq!(!file.changes.is_empty(), creates);

@@ -335,7 +335,7 @@ Any violation is a **Class A unconditional hard blocker** — never bypassed by 
    no-op in a workspace without lock or state may return after a second
    read-only plan, avoiding creation of the lock.
 3. Return fresh hard blockers immediately. Compare skill operations, MCP
-   file plans (including source byte fingerprints), manifest write intent
+   file plans (including entry fingerprints), manifest write intent
    and changed keys, and the Git ignore operation. Independent manifest
    changes and ledger timestamps alone do not invalidate the plan. If work
    changes, return the revised plan. New unapproved guards require renewed
@@ -501,36 +501,42 @@ Check containment before reading or replacing MCP native config and private
 state. Reject symlinked components below the resolved project root, including
 dangling final symlinks. Accept an absent file or a regular file at the
 destination. Recheck path type and containment under the lock and again before
-replacement. For each target file, take one snapshot and combine all its
-server actions into one replacement. Each adapter owns its path, parser,
+replacement. For each target file, combine all its server actions into
+one replacement. Each adapter owns its path, parser,
 connection key set, capability checks, and renderer.
 Patch the Codex TOML document in place in memory to preserve unrelated
 comments and formatting. Keep credential references opaque.
 
-Use three comparisons for different decisions. Compare complete parsed
-entries for adoption and for recognizing a previously observed edit. Compare canonical
-connection fields, including absent optional keys, for ordinary drift.
-Compare the complete file bytes and existence for write concurrency.
+Compare complete parsed entries for adoption and for recognizing a previously
+observed edit. Compare canonical connection fields, including absent optional
+keys, for ordinary drift. An unrelated native setting or formatting change
+alone does not invalidate a plan or require renewed approval.
 Report actions and field names in the review model. Keep native values and
 parser excerpts out of diagnostics. Interactive actions bind confirmation to the proposed MCP actions when
 a destructive change requires approval.
 
 ### 9.3 Commit and recovery
 
-For each agent, check the complete native file snapshot. Before replacement,
-save pending writes for changing entries in `mcp.owned[agent][server]`. An
-`OwnedEntry` has an optional `deployed` connection fingerprint (absent for
-a new creation) and an optional `pending` write. Its `before` field captures
+Before writing an agent's native file, record each pending change in
+`mcp.owned[agent][server]`. An `OwnedEntry` has an optional `deployed`
+connection fingerprint (absent for a new creation) and an optional
+`pending` write. Its `before` field captures
 the observed whole entry and `after` captures the intended connection. Each
 uses a SHA-256 fingerprint or an explicit absence marker. A pending removal
 has `after = "absent"`. Ownership-only adoption needs no native rewrite.
 
-Create a private sibling named `.agent-env-mcp-stage.<nonce>`, preserve
-native access restrictions, write and sync it. Verify that the open staging
-file still matches the directory entry, recheck the full native file and
-parent, atomically replace the file and sync the directory. Finalize each
-deployed fingerprint or remove ownership and clear completed pending work
-in one state update. No inode or approval is persisted.
+After locked replay, the writer reads the current native file once and
+applies the batch in memory. Create a private sibling named
+`.agent-env-mcp-stage.<nonce>`, preserve native access restrictions, write
+and sync it. Verify the staging file identity, destination path safety and
+parent directory identity, atomically replace the file and sync the directory.
+There is no whole-file hash or final content reread. External writes to a
+targeted entry after locked replay or to any part of the file after the
+writer's read can be overwritten.
+
+In one state update, record the deployed fingerprints, remove ownership
+for deleted entries and clear completed pending writes. No inode or
+approval is persisted.
 
 | Live observation on retry | Result |
 | --- | --- |

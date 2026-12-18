@@ -79,6 +79,11 @@ items. Unsafe paths, malformed target files and missing required registry
 data still block the operation. If the work changes during locked replay,
 review the refreshed plan and retry.
 
+MCP changes are applied to the latest native configuration read by the writer.
+Unrelated settings are preserved. Avoid editing the same file during deployment.
+The project lock coordinates agent-env commands, and an external editor can
+lose changes made during the write.
+
 ## Commands
 
 ### status

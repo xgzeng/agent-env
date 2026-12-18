@@ -1043,8 +1043,7 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
     let owned = agent::find("antigravity")
         .unwrap()
         .inspect_mcp(&project, &[])
-        .unwrap()
-        .1["example"]
+        .unwrap()["example"]
         .connection;
     let mut state = State::default();
     state.owned.entry("antigravity".into()).or_default().insert(
@@ -1143,8 +1142,7 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
     let restored = agent::find("antigravity")
         .unwrap()
         .inspect_mcp(&project, &[])
-        .unwrap()
-        .1;
+        .unwrap();
     assert!(restored.contains_key("example") && restored.contains_key("user"));
     assert!(!env.bin_dir.join("agy.launched").exists());
     assert_eq!(fs::read(&codex_native).unwrap(), codex);
@@ -1160,8 +1158,7 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
         let entries = agent::find(key)
             .unwrap()
             .inspect_mcp(&project, &[])
-            .unwrap()
-            .1;
+            .unwrap();
         assert!(!entries.contains_key("example"));
         if key != "codex" {
             assert!(entries.contains_key("user"));

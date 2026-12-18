@@ -132,7 +132,7 @@ fn live_entry(
     adapter: &dyn AgentAdapter,
     id: &str,
 ) -> Result<(EntryState, Option<Fingerprint>)> {
-    let (_, entries) = adapter.inspect_mcp(root, protected)?;
+    let entries = adapter.inspect_mcp(root, protected)?;
     Ok(entries.get(id).map_or((EntryState::Absent, None), |e| {
         (EntryState::Present(e.full), Some(e.connection))
     }))
