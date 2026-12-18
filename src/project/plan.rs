@@ -12,7 +12,6 @@ use crate::fs_ops::{
     canonicalize_project_root, check_containment, is_managed_symlink, validate_relative_path,
     validate_skill_name,
 };
-use crate::hash::hash_skill_dir;
 use crate::project::edit::{Edit, EditContext, EditOutcome, Refresh, Request, apply_request};
 use crate::project::git::has_managed_gitignore_block;
 use crate::project::ledger::StateLedger;
@@ -22,6 +21,7 @@ use crate::project::state::{
 };
 use crate::registry;
 use crate::registry::Registry;
+use crate::skill::hash::hash_skill_dir;
 
 /// Concrete per-skill operation to execute in Phase 3c.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -773,10 +773,7 @@ pub fn fingerprint_foreign_entry(path: &Path) -> Result<String> {
             fs::read(path).with_context(|| format!("reading foreign file '{}'", path.display()))?;
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(&bytes);
-        Ok(format!(
-            "file:sha256:{}",
-            crate::hash::to_lower_hex(&digest)
-        ))
+        Ok(format!("file:sha256:{}", crate::to_lower_hex(&digest)))
     }
 }
 
@@ -804,10 +801,10 @@ mod tests {
         }
     }
     use crate::fs_ops::relative_symlink_target;
-    use crate::hash::hash_skill_dir;
     use crate::project::ledger::{DeployedSkill, StateLedger};
     use crate::registry::Registry;
     use crate::skill::Skill;
+    use crate::skill::hash::hash_skill_dir;
 
     use crate::project::edit::Request;
 

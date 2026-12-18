@@ -1,4 +1,9 @@
-//! Shared skill definition.
+//! Skill definitions, documentation, and directory hashing.
+
+mod doc;
+pub mod hash;
+
+pub use doc::{SkillDoc, parse_skill_md, parse_skill_md_str};
 
 use std::path::PathBuf;
 

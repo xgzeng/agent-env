@@ -8,12 +8,12 @@ use anyhow::{Context, Result};
 
 use crate::agent::{self, SkillInstallDir};
 use crate::fs_ops::is_managed_symlink;
-use crate::hash::{find_embedded_git, hash_skill_dir};
 use crate::project::git::{GitAwareness, inspect_git_awareness};
 use crate::project::ledger::StateLedger;
 use crate::project::manifest::Manifest;
 use crate::registry::Registry;
 use crate::skill::Skill;
+use crate::skill::hash::{find_embedded_git, hash_skill_dir};
 
 /// Specific repair reasons for [`SkillStatus::EnabledNeedRepair`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -622,12 +622,12 @@ mod tests {
     use tempfile::TempDir;
 
     use crate::fs_ops::relative_symlink_target;
-    use crate::hash::hash_skill_dir;
     use crate::preset::Preset;
     use crate::project::ledger::{DeployedSkill, StateLedger};
     use crate::project::manifest::Manifest;
     use crate::registry::Registry;
     use crate::skill::Skill;
+    use crate::skill::hash::hash_skill_dir;
 
     use super::{RepairReason, SkillProvenance, SkillStatus, evaluate_project};
 

@@ -1,10 +1,9 @@
 //! Shared Skill Detail page used from Skill Library, Presets, and Project Library.
 
 use agent_env::ResourceKind;
-use agent_env::hash::{SkillDoc, parse_skill_md};
 use agent_env::project::items::{ProjectItem, ProjectItems};
 use agent_env::registry::Registry;
-use agent_env::skill::Skill;
+use agent_env::skill::{Skill, SkillDoc, parse_skill_md};
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 

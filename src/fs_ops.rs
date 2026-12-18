@@ -134,7 +134,7 @@ pub fn generate_nonce_hex16() -> String {
     hasher.update(seq.to_le_bytes());
     let digest = hasher.finalize();
 
-    crate::hash::to_lower_hex(&digest[..8])
+    crate::to_lower_hex(&digest[..8])
 }
 
 fn invalid_segment_blocker(value: impl std::fmt::Display, reason: &str) -> HardBlocker {

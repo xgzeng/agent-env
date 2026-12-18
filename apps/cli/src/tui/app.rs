@@ -8,7 +8,6 @@ use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
 use agent_env::ResourceKind;
 use agent_env::blocker::{ConfirmableBlocker, HardBlocker};
-use agent_env::hash::{SkillDoc, parse_skill_md};
 use agent_env::mcp::health::{HealthEntry, HealthMonitor};
 use agent_env::project::ExecutionSummary;
 use agent_env::project::Project;
@@ -19,6 +18,7 @@ use agent_env::project::items::{ProjectItem, ProjectItems};
 use agent_env::project::plan::PlannedMutation;
 use agent_env::registry::Registry;
 use agent_env::registry::load_skills;
+use agent_env::skill::{SkillDoc, parse_skill_md};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
