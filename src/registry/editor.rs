@@ -16,10 +16,11 @@ use rustix::io::Errno;
 use uuid::Uuid;
 
 use super::{
-    Connection, MCPS_DIR, McpServer, McpTransportType, PRESETS_FILE, Preset, Registry,
-    encode_presets, encode_server, list_toml_filenames, parse_presets_bytes, parse_server_bytes,
-    valid_id, valid_preset_name,
+    MCPS_DIR, PRESETS_FILE, Registry, encode_presets, encode_server, list_toml_filenames,
+    parse_presets_bytes, parse_server_bytes,
 };
+use crate::mcp::{Connection, McpServer, McpTransportType, valid_id};
+use crate::preset::{Preset, valid_preset_name};
 use crate::registry::ImportedPreset;
 
 const LOCK_FILE: &str = "registry.lock";

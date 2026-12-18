@@ -1,15 +1,13 @@
 //! Shared skills, MCP servers and presets, with independent source loading.
 
 pub mod editor;
-mod mcp_server;
-mod preset;
-pub use mcp_server::{Connection, McpServer, McpTransportType};
-pub use preset::Preset;
-mod skill;
 mod skills_manager;
 
-pub use skill::{ImportedPreset, Skill};
-pub use skills_manager::{importable_presets, load_skills, load_skills_with_home};
+use crate::mcp::{Connection, McpServer, valid_id};
+use crate::preset::{Preset, valid_preset_name};
+use crate::skill::Skill;
+
+pub use skills_manager::{ImportedPreset, importable_presets, load_skills, load_skills_with_home};
 use std::env;
 use std::sync::Arc;
 
@@ -24,7 +22,6 @@ use anyhow::{Result, anyhow};
 use rustix::fs::{Dir, Mode, OFlags, open, openat};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
-use url::Url;
 
 pub(super) const REGISTRY_VERSION: u32 = 1;
 
@@ -35,26 +32,14 @@ pub const PRESETS_FILE: &str = "presets.toml";
 pub const MCPS_DIR: &str = "mcps";
 
 /// Shared skills, server definitions and preset membership.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Registry {
-    #[serde(default)]
     pub installed_agents: crate::agent::InstalledAgents,
-    #[serde(deserialize_with = "deserialize_skills")]
     pub skills: BTreeMap<String, Skill>,
-    #[serde(skip)]
     /// MCP server definitions keyed by their unique name (matching `mcps/<name>.toml`).
     pub mcp_servers: BTreeMap<String, McpServer>,
     /// Unified presets keyed by their unique trimmed display name (matching `[presets.<name>]`).
-    #[serde(skip)]
     pub presets: BTreeMap<String, Preset>,
-}
-
-fn deserialize_skills<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<BTreeMap<String, Skill>, D::Error> {
-    Ok(Registry::index_skills(Vec::<Skill>::deserialize(
-        deserializer,
-    )?))
 }
 
 impl Registry {
@@ -678,7 +663,7 @@ pub(super) fn parse_server_bytes(
     if version != REGISTRY_VERSION {
         return Err("unsupported registry version");
     }
-    if let Some(reason) = invalid_connection(&connection) {
+    if let Some(reason) = connection.validation_error() {
         return Err(reason);
     }
     Ok(McpServer {
@@ -712,90 +697,6 @@ pub(super) fn encode_server(server: &McpServer) -> std::result::Result<Vec<u8>, 
         })?,
     };
     Ok(rendered.into_bytes())
-}
-
-/// Tests the portable native key syntax used by MCP server filenames and project selections.
-#[must_use]
-pub fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-}
-
-/// Tests whether a preset table key is non-empty, already trimmed, and free of control characters.
-#[must_use]
-pub fn valid_preset_name(name: &str) -> bool {
-    !name.is_empty() && name.trim() == name && !name.chars().any(char::is_control)
-}
-
-fn invalid_connection(connection: &Connection) -> Option<&'static str> {
-    match connection {
-        Connection::Stdio { command, args, env } => {
-            if command.trim().is_empty()
-                || command.contains('\0')
-                || args.iter().any(|arg| arg.contains('\0'))
-            {
-                return Some("invalid stdio command or argument");
-            }
-            if env
-                .iter()
-                .any(|(target, source)| !valid_env_name(target) || !valid_env_name(source))
-            {
-                return Some("invalid stdio environment reference");
-            }
-        }
-        Connection::Http {
-            url,
-            bearer_token_env_var,
-            header_env,
-        } => {
-            let valid_url = Url::parse(url).is_ok_and(|parsed| {
-                matches!(parsed.scheme(), "http" | "https")
-                    && parsed.host().is_some()
-                    && parsed.username().is_empty()
-                    && parsed.password().is_none()
-                    && parsed.fragment().is_none()
-            });
-            if !valid_url || url.chars().any(char::is_whitespace) {
-                return Some("invalid HTTP endpoint or embedded credentials");
-            }
-            if bearer_token_env_var
-                .as_deref()
-                .is_some_and(|name| !valid_env_name(name))
-                || header_env
-                    .iter()
-                    .any(|(header, source)| !valid_header_name(header) || !valid_env_name(source))
-            {
-                return Some("invalid HTTP credential reference");
-            }
-            let headers: BTreeSet<_> = header_env
-                .keys()
-                .map(|header| header.to_ascii_lowercase())
-                .collect();
-            if headers.len() != header_env.len()
-                || (bearer_token_env_var.is_some() && headers.contains("authorization"))
-            {
-                return Some("conflicting HTTP credential references");
-            }
-        }
-    }
-    None
-}
-
-fn valid_env_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    bytes
-        .next()
-        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
-fn valid_header_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
 }
 
 #[cfg(test)]

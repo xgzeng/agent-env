@@ -618,9 +618,10 @@ pub(crate) fn dialog_view(
 
 #[cfg(test)]
 mod tests {
+    use agent_env::preset::Preset;
     use agent_env::registry::ImportedPreset;
+    use agent_env::registry::Registry;
     use agent_env::registry::editor::ImportConflict;
-    use agent_env::registry::{Preset, Registry};
 
     use super::*;
 

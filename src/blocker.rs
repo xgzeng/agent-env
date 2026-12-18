@@ -93,8 +93,8 @@ pub enum ConfirmableBlocker {
     McpEdit {
         server: String,
         agent: &'static str,
-        action: crate::mcp::plan::ActionKind,
-        transition: crate::mcp::journal::Transition,
+        action: crate::project::mcp::plan::ActionKind,
+        transition: crate::project::mcp::journal::Transition,
         fields: String,
     },
 }

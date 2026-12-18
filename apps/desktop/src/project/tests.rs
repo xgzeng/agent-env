@@ -1,8 +1,29 @@
-use agent_env::mcp::commands;
 use agent_env::project::manifest::Manifest;
+use agent_env::project::mcp::commands;
 use agent_env::project::{ApplyOutcome, MutationIntent, Project, exec::FaultHook};
 use agent_env::registry::{self, Registry};
+use agent_env::skill::Skill;
 use commands::SelectionChange::{DisableServer, EnablePreset, EnableServer};
+
+fn fixture_skill(name: &str, path: &std::path::Path) -> Skill {
+    Skill {
+        name: name.to_owned(),
+        path: path.to_owned(),
+        description: None,
+        tags: vec![],
+        source_type: None,
+        source_ref: None,
+        deployed_to: vec![],
+    }
+}
+
+fn fixture_registry(agents: &[&str], skills: impl IntoIterator<Item = Skill>) -> Registry {
+    Registry {
+        installed_agents: agents.iter().map(|agent| (*agent).to_owned()).collect(),
+        skills: Registry::index_skills(skills),
+        ..Registry::default()
+    }
+}
 
 fn reload_fixture(project: &mut Project) -> Result<(), String> {
     project.refresh()
@@ -75,11 +96,7 @@ fn unified_preset_toggles_skills_and_mcps_together_and_preflights_both() {
         "lookup",
         "version = 1\ntransport = \"stdio\"\ncommand = \"lookup\"\n",
     );
-    let catalog: Registry = serde_json::from_value(serde_json::json!({
-        "installed_agents": ["codex"],
-        "skills": [{"name":"fixture-skill","path":source}],
-    }))
-    .unwrap();
+    let catalog = fixture_registry(&["codex"], [fixture_skill("fixture-skill", &source)]);
     let native = root.join(".codex/config.toml");
     fs::write(&native, "[mcp_servers.lookup]\ncommand = 'unmanaged'\n").unwrap();
     let mut project = Project::with_registry(&root, catalog, registry.clone()).unwrap();
@@ -140,11 +157,7 @@ fn refresh_reloads_current_state_and_revalidates_confirmations() {
     fs::create_dir(&root).unwrap();
     fs::create_dir(&source).unwrap();
     fs::write(source.join("SKILL.md"), "initial").unwrap();
-    let catalog: Registry = serde_json::from_value(serde_json::json!({
-        "installed_agents":["claude_code"],
-        "skills":[{"name":"sample","path":source}]
-    }))
-    .unwrap();
+    let catalog = fixture_registry(&["claude_code"], [fixture_skill("sample", &source)]);
     let registry = temp.path().join("agent-env");
     let definition = "version = 1\ntransport = 'stdio'\ncommand = 'noop'\n";
     write_server(&registry, "lookup", definition);
@@ -259,14 +272,13 @@ fn partial_and_stale_actions_reload_and_require_an_explicit_retry() {
         fs::create_dir_all(&path).unwrap();
         fs::write(path.join("SKILL.md"), "one").unwrap();
     }
-    let catalog: Registry = serde_json::from_value(serde_json::json!({
-        "skills": [
-            {"name": "first", "path": source.join("first")},
-            {"name": "last", "path": source.join("last")}
+    let catalog = fixture_registry(
+        &[],
+        [
+            fixture_skill("first", &source.join("first")),
+            fixture_skill("last", &source.join("last")),
         ],
-        "installed_agents": []
-    }))
-    .unwrap();
+    );
     let mut p = Project::with_registry(&root, catalog, dir.path().join("registry")).unwrap();
     p.apply(p.item_intent(ItemKind::Skill, "last".into(), true))
         .unwrap();
@@ -367,8 +379,8 @@ fn partial_and_stale_actions_reload_and_require_an_explicit_retry() {
 fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
     use agent_env::{
         fs_ops::ProjectLock,
-        mcp::journal::{Fingerprint, State},
         project::items::ItemKind,
+        project::mcp::journal::{Fingerprint, State},
     };
     use agent_env_cli::tui::app::AppState;
     use std::fs;
@@ -378,11 +390,13 @@ fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
     fs::create_dir(&root).unwrap();
     fs::create_dir(&source).unwrap();
     fs::write(source.join("SKILL.md"), "fixture").unwrap();
-    let catalog: Registry = serde_json::from_value(serde_json::json!({
-        "installed_agents": ["claude_code", "codex"],
-        "skills":[{"name":"sample","path":source},{"name":"new","path":source}]
-    }))
-    .unwrap();
+    let catalog = fixture_registry(
+        &["claude_code", "codex"],
+        [
+            fixture_skill("sample", &source),
+            fixture_skill("new", &source),
+        ],
+    );
     let registry = tmp.path().join("agent-env");
     write_presets(&registry, "invalid = [");
     let mut desktop = Project::with_registry(&root, catalog.clone(), registry.clone()).unwrap();
@@ -454,7 +468,7 @@ fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
 #[cfg(target_os = "macos")]
 #[test]
 fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_action() {
-    use agent_env::{mcp::plan::DeploymentStatus, project::items::ItemKind};
+    use agent_env::{project::items::ItemKind, project::mcp::plan::DeploymentStatus};
     use std::fs;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -467,11 +481,7 @@ fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_action() {
         "tool",
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     );
-    let catalog: Registry = serde_json::from_value(serde_json::json!({
-        "installed_agents": ["codex"],
-        "skills": [],
-    }))
-    .unwrap();
+    let catalog = fixture_registry(&["codex"], []);
     let write_native = |command: &str| {
         fs::write(
             &native,
@@ -596,11 +606,13 @@ fn desktop_and_terminal_share_library_contract() {
     let local = root.join(".agents/skills/local");
     fs::create_dir_all(&local).unwrap();
     fs::write(local.join("SKILL.md"), "personal").unwrap();
-    let catalog: Registry = serde_json::from_value(serde_json::json!({
-        "installed_agents": [],
-        "skills":[{"name":"lookup","path":source,"deployed_to":["global"]}]
-    }))
-    .unwrap();
+    let catalog = fixture_registry(
+        &[],
+        [agent_env::skill::Skill {
+            deployed_to: vec!["global".into()],
+            ..fixture_skill("lookup", &source)
+        }],
+    );
     let registry = temp.path().join("agent-env");
     write_server(
         &registry,
@@ -704,11 +716,9 @@ mcps = ["lookup-service", "inherited"]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
+    use agent_env::mcp::{Connection, McpServer};
     use agent_env::project::items::ItemKind;
-    use agent_env::registry::{
-        Connection, McpServer,
-        editor::{Edit, PresetMember, Snapshot},
-    };
+    use agent_env::registry::editor::{Edit, PresetMember, Snapshot};
     use std::fs;
 
     let home = tempfile::tempdir().unwrap();
@@ -717,11 +727,7 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
     let source = home.path().join("skill-source");
     fs::create_dir(&source).unwrap();
     fs::write(source.join("SKILL.md"), "fixture").unwrap();
-    let catalog: Registry = serde_json::from_value(serde_json::json!({
-        "installed_agents": ["codex"],
-        "skills": [{"name":"pending","path":source}],
-    }))
-    .unwrap();
+    let catalog = fixture_registry(&["codex"], [fixture_skill("pending", &source)]);
     let server_def = |name: &str| McpServer {
         name: name.into(),
         description: None,
@@ -815,9 +821,9 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
 
 #[test]
 fn server_status_counts_uninspected_targets_and_pending_recovery() {
-    use agent_env::mcp::journal::{EntryState, Ownership, Transition};
-    use agent_env::mcp::plan::{Action, ActionKind, DeploymentStatus, FilePlan, Plan};
     use agent_env::project::items::{ItemKind, StatusFilter};
+    use agent_env::project::mcp::journal::{EntryState, Ownership, Transition};
+    use agent_env::project::mcp::plan::{Action, ActionKind, DeploymentStatus, FilePlan, Plan};
 
     let tmp = tempfile::tempdir().unwrap();
     let registry = tmp.path().join("agent-env");
@@ -906,11 +912,7 @@ fn repair_item_reconciles_drifted_skills_modified_copies_and_mcp_servers() {
         "version = 1\ntransport = \"stdio\"\ncommand = \"lookup-v1\"\n",
     );
 
-    let catalog: Registry = serde_json::from_value(serde_json::json!({
-        "installed_agents": ["codex"],
-        "skills": [{"name": "sample", "path": source}],
-    }))
-    .unwrap();
+    let catalog = fixture_registry(&["codex"], [fixture_skill("sample", &source)]);
 
     let mut project = Project::with_registry(&root, catalog, registry.clone()).unwrap();
     project

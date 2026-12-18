@@ -1,7 +1,7 @@
 //! Skill Library grid view and filtering controls.
 
 use agent_env::registry::Registry;
-use agent_env::registry::Skill;
+use agent_env::skill::Skill;
 use nsh_base::{SelectItem, button, theme};
 use nsh_core::prelude::*;
 

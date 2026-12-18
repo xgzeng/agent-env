@@ -1,8 +1,8 @@
 //! Shared reusable desktop UI primitives and form controls.
 
+use agent_env::mcp::McpTransportType;
 use agent_env::mcp::health::{Availability, HealthEntry};
 use agent_env::project::items::ItemKind;
-use agent_env::registry::McpTransportType;
 use nsh_base::{SelectEntry, SelectItem, button, input, select, switch, theme, tooltip};
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;

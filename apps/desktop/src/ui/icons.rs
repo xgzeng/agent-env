@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use agent_env::registry::McpTransportType;
+use agent_env::mcp::McpTransportType;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nsh_base::{button, checkbox, theme};
 use nsh_core::element::ImageSrc;

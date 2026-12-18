@@ -3,7 +3,7 @@
 use agent_env::hash::{SkillDoc, parse_skill_md};
 use agent_env::project::items::{ItemKind, ProjectItem, ProjectItems};
 use agent_env::registry::Registry;
-use agent_env::registry::Skill;
+use agent_env::skill::Skill;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 

@@ -16,12 +16,16 @@ use serde_json::{Map, Value, json};
 use toml_edit::{DocumentMut, Item, Table};
 
 use crate::agent::RenderOutcome;
+use crate::agent::mcp_capabilities::{Capabilities, Mapping};
 use crate::fs_ops::{canonicalize_project_root, generate_nonce_hex16, sync_directory};
-use crate::mcp::capabilities::{Capabilities, Mapping};
-use crate::mcp::exec::FaultPoint;
-use crate::mcp::journal::{FileIdentity, Fingerprint, STAGING_PREFIX, STATE_PATH, Staging};
-use crate::mcp::paths::{checked_file_path, open_parent, open_parent_if_exists, read_project_file};
-use crate::registry::{Connection, McpServer, valid_id};
+use crate::mcp::{Connection, McpServer, valid_id};
+use crate::project::mcp::exec::FaultPoint;
+use crate::project::mcp::journal::{
+    FileIdentity, Fingerprint, STAGING_PREFIX, STATE_PATH, Staging,
+};
+use crate::project::paths::{
+    checked_file_path, open_parent, open_parent_if_exists, read_project_file,
+};
 
 use super::McpEntry;
 
@@ -377,7 +381,7 @@ impl<'a> NativeConfig<'a> {
             Format::Json { section } => {
                 let parsed = match bytes {
                     None => Map::new(),
-                    Some(bytes) => match crate::mcp::strict_json::parse(bytes) {
+                    Some(bytes) => match super::strict_json::parse(bytes) {
                         Ok(Value::Object(object)) => object,
                         _ => return Err(spec.invalid("expected a JSON object with unique keys")),
                     },

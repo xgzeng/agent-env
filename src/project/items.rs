@@ -1,8 +1,8 @@
 //! Project item facts shared by the interactive project views.
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::mcp::plan::{DeploymentStatus, Plan};
 use crate::project::manifest::Manifest;
+use crate::project::mcp::plan::{DeploymentStatus, Plan};
 use crate::project::{ProjectState, SkillStatus};
 use crate::registry::{Registry, RegistryLoad};
 
@@ -490,11 +490,13 @@ mod tests {
 
     use tempfile::TempDir;
 
+    use crate::mcp::{Connection, McpServer};
+    use crate::preset::Preset;
     use crate::project::evaluate_project;
     use crate::project::ledger::StateLedger;
     use crate::project::manifest::Manifest;
-    use crate::registry::Skill;
-    use crate::registry::{Connection, McpServer, Preset, Registry, RegistryLoad};
+    use crate::registry::{Registry, RegistryLoad};
+    use crate::skill::Skill;
 
     use super::{ItemKind, Snapshot, items};
 
@@ -544,11 +546,9 @@ mod tests {
             installed_agents: BTreeSet::from(["codex".into()]),
             skills: Registry::index_skills(["rust-best", "rust-review"].into_iter().map(|name| {
                 Skill {
-                    id: format!("id-{name}"),
                     name: name.into(),
                     description: None,
                     path: lib.join(name),
-                    enabled: true,
                     tags: vec![],
                     source_type: None,
                     source_ref: None,

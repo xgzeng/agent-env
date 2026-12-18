@@ -11,7 +11,7 @@ use crate::agent::AgentAdapter;
 use crate::fs_ops::ProjectLock;
 use crate::project::storage::{self, Section};
 
-use crate::registry::valid_id;
+use crate::mcp::valid_id;
 
 /// Project-relative path to private MCP state.
 pub const STATE_PATH: &str = ProjectLock::REL_PATH;

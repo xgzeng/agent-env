@@ -1,7 +1,7 @@
 //! Overview tab for the live MCP server inspector.
 
 use agent_env::mcp::probe::{InspectedCapabilities, InspectionReport};
-use agent_env::registry::{Connection, McpServer};
+use agent_env::mcp::{Connection, McpServer};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 

@@ -214,7 +214,7 @@ fn apply_agent(
                 entries.insert(action.server.clone(), transition);
             }
         }
-        let changes: Vec<(&str, Option<&crate::registry::McpServer>)> = file
+        let changes: Vec<(&str, Option<&crate::mcp::McpServer>)> = file
             .changes
             .iter()
             .map(|(id, server)| (id.as_str(), server.as_ref()))

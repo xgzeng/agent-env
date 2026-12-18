@@ -1,8 +1,8 @@
 //! Project detail router and card-based Project MCP Server detail view.
 
 use agent_env::mcp::health::{Availability, HealthEntry, HealthMonitor};
+use agent_env::mcp::{Connection, McpServer};
 use agent_env::project::items::{ItemKind, ProjectItem, ProjectItems};
-use agent_env::registry::{Connection, McpServer};
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 

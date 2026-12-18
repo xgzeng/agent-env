@@ -5,10 +5,10 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use agent_env::mcp::journal::State as McpState;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use agent_env::project::ledger::StateLedger;
 use agent_env::project::manifest::Manifest;
+use agent_env::project::mcp::journal::State as McpState;
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_agent-env")
@@ -1008,7 +1008,7 @@ fn canonical_agents_stage_mcp_removal_and_respect_host_installation() {
 fn antigravity_cli_respects_installation_mapping_and_ownership() {
     use agent_env::agent;
     use agent_env::fs_ops::ProjectLock;
-    use agent_env::mcp::journal::State;
+    use agent_env::project::mcp::journal::State;
 
     let tmp = TempDir::new().unwrap();
     let env = setup_fixture_cli(tmp.path());

@@ -30,7 +30,7 @@ pub struct Confirmation {
 pub struct ProjectStatus {
     pub warnings: Vec<String>,
     pub hard_blockers: Vec<crate::blocker::HardBlocker>,
-    pub mcp: Option<crate::mcp::plan::Plan>,
+    pub mcp: Option<crate::project::mcp::plan::Plan>,
 }
 
 /// A loaded project. Each action is planned against the last successful refresh.
@@ -248,7 +248,7 @@ impl Project {
     }
 
     /// Returns all defined registry MCP servers currently enabled in this project.
-    pub fn enabled_mcp_servers(&self) -> Vec<(&str, &registry::McpServer)> {
+    pub fn enabled_mcp_servers(&self) -> Vec<(&str, &crate::mcp::McpServer)> {
         let Some(registry) = self.definitions() else {
             return Vec::new();
         };
@@ -317,7 +317,7 @@ impl Project {
         }
     }
 
-    pub fn mcp_plan(&self) -> Option<&crate::mcp::plan::Plan> {
+    pub fn mcp_plan(&self) -> Option<&crate::project::mcp::plan::Plan> {
         self.status.mcp.as_ref()
     }
 
@@ -328,7 +328,7 @@ impl Project {
         id: &str,
         rows: &ProjectItems,
     ) -> Option<String> {
-        use crate::mcp::plan::{ActionKind, DeploymentStatus};
+        use crate::project::mcp::plan::{ActionKind, DeploymentStatus};
         use crate::project::{RepairReason, SkillStatus};
 
         let row = rows.get(&kind)?.get(id)?;

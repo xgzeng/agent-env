@@ -188,7 +188,7 @@ pub fn format_preset_list(
     let mut out = String::new();
     if let Some(reg) = registry {
         let mcp_selection = manifest.mcp_selection(reg);
-        let mut presets: Vec<(&str, &agent_env::registry::Preset)> = reg
+        let mut presets: Vec<(&str, &agent_env::preset::Preset)> = reg
             .presets
             .iter()
             .map(|(id, preset)| (id.as_str(), preset))
@@ -343,7 +343,7 @@ pub(super) fn format_sync_preview(plan: &PlannedMutation) -> String {
 /// Formats MCP actions and execution summaries after a successful commit.
 pub use agent_env::project::{format_mcp_action, format_summary};
 
-pub(super) fn format_mcp_plan(plan: &agent_env::mcp::plan::Plan) -> String {
+pub(super) fn format_mcp_plan(plan: &agent_env::project::mcp::plan::Plan) -> String {
     let mut output = String::new();
     for file in &plan.files {
         let name = agent_env::agent::display_name(file.agent);
@@ -366,7 +366,7 @@ pub(super) fn format_mcp_plan(plan: &agent_env::mcp::plan::Plan) -> String {
     output
 }
 
-pub(super) fn format_mcp_status(plan: &agent_env::mcp::plan::Plan) -> String {
+pub(super) fn format_mcp_status(plan: &agent_env::project::mcp::plan::Plan) -> String {
     let mut output = String::new();
     if !plan.eligible_targets.is_empty() {
         let keys: Vec<_> = plan.eligible_targets.iter().copied().collect();
@@ -448,7 +448,7 @@ pub fn render_outcome(
 
 fn preset_active_counts(
     state: &ProjectState,
-    preset: &agent_env::registry::Preset,
+    preset: &agent_env::preset::Preset,
     mcp_selection: Option<&agent_env::project::McpSelection>,
 ) -> (usize, usize) {
     let active_skills = preset
@@ -509,4 +509,21 @@ fn format_git_awareness(git: &GitAwareness) -> String {
             format!("untracked/mixed ({untracked} untracked, {tracked} tracked)")
         }
     }
+}
+
+/// Formats registry servers and their effective project status.
+pub(super) fn format_mcp_listing(registry: &Registry, manifest: &Manifest) -> String {
+    let selection = manifest.mcp_selection(registry);
+    let mut text = String::new();
+    for (id, server) in &registry.mcp_servers {
+        let status = if selection.disabled_servers.contains(id) {
+            "Disabled override"
+        } else if selection.enabled_servers.contains(id) {
+            "Enabled"
+        } else {
+            "Available"
+        };
+        let _ = writeln!(text, "MCP server [{}] {}: {status}", id, server.name);
+    }
+    text
 }

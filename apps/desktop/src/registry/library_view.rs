@@ -1,7 +1,8 @@
 //! MCP Library browse page and server summary cards.
 
 use agent_env::mcp::health::{HealthEntry, HealthMonitor};
-use agent_env::registry::{Connection, McpServer, McpTransportType, Registry};
+use agent_env::mcp::{Connection, McpServer, McpTransportType};
+use agent_env::registry::Registry;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 

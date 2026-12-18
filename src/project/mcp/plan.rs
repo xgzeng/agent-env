@@ -10,12 +10,13 @@ use crate::agent::{self, AgentAdapter, McpEntry, RenderOutcome};
 use crate::blocker::ConfirmableBlocker;
 use crate::project::manifest::Manifest;
 
-use super::capabilities::Capabilities;
 use super::journal::{
     EntryState, Fingerprint, Ownership, PendingFile, Recovery, State, Transition,
 };
+use crate::agent::mcp_capabilities::Capabilities;
+use crate::mcp::McpServer;
 use crate::project::selection::eligible_agents;
-use crate::registry::{self, McpServer, Registry};
+use crate::registry::{self, Registry};
 
 /// Native MCP or ownership action shown to users during preview and review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -728,7 +729,7 @@ fn entry_error(adapter: &dyn AgentAdapter, id: &str, message: &str) -> String {
 #[cfg(test)]
 mod capability_tests {
     use super::*;
-    use crate::mcp::capabilities::Mapping;
+    use crate::agent::mcp_capabilities::Mapping;
 
     #[test]
     fn one_target_can_render_stdio_and_block_unverified_bearer() {
@@ -799,7 +800,7 @@ bearer_token_env_var = "FIXTURE_TOKEN"
     #[test]
     fn renamed_server_updates_native_configs_and_ownership_atomically() {
         use crate::fs_ops::{LockOutcome, ProjectLock};
-        use crate::mcp::exec::{Approval, apply_locked};
+        use crate::project::mcp::exec::{Approval, apply_locked};
 
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("project");

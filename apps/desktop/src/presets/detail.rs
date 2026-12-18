@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use agent_env::project::items::{ItemKind, PresetData, ProjectItem, ProjectItems};
+use agent_env::registry::Registry;
 use agent_env::registry::editor::PresetMember;
-use agent_env::registry::{Registry, Skill};
+use agent_env::skill::Skill;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 

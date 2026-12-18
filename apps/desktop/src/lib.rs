@@ -322,7 +322,7 @@ impl Workspace {
     pub(crate) fn sync_view_health_checks(&mut self) -> bool {
         match &self.route {
             ActiveRoute::Project { project, .. } => {
-                let targets: Vec<(String, agent_env::registry::McpServer)> = project
+                let targets: Vec<(String, agent_env::mcp::McpServer)> = project
                     .enabled_mcp_servers()
                     .into_iter()
                     .map(|(id, srv)| (id.to_owned(), srv.clone()))
@@ -864,17 +864,13 @@ mod tests {
         .unwrap();
 
         let prober: ProberFn = Arc::new(|server, _| match &server.connection {
-            agent_env::registry::Connection::Stdio { command, .. } if command == "ok-cmd" => {
+            agent_env::mcp::Connection::Stdio { command, .. } if command == "ok-cmd" => {
                 ProbeOutcome::connected(Some(server.name), None, Some(1), Duration::from_millis(2))
             }
             _ => ProbeOutcome::failed("unreachable", Duration::from_millis(2)),
         });
 
-        let catalog: Registry = serde_json::from_value(serde_json::json!({
-            "installed_agents": [],
-            "skills": []
-        }))
-        .unwrap();
+        let catalog = Registry::default();
         let project = Project::with_registry(&root, catalog, registry_path.clone()).unwrap();
         assert_eq!(
             project

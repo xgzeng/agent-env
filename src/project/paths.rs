@@ -1,4 +1,4 @@
-//! Native project MCP paths and checks shared by preview and apply.
+//! Checked project file access shared by locking, state storage, and native deployment.
 
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};

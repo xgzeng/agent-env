@@ -288,7 +288,7 @@ impl AppState {
             .collect();
         self.mcp_health.prune(&keep);
         let selection = self.mcp_selection();
-        let targets: Vec<(&str, &agent_env::registry::McpServer)> = selection
+        let targets: Vec<(&str, &agent_env::mcp::McpServer)> = selection
             .enabled_servers
             .iter()
             .filter_map(|id| {
@@ -319,7 +319,7 @@ impl AppState {
                 }
             }
             Some(ListItem::Preset { name, .. }) => {
-                let members: Vec<(String, agent_env::registry::McpServer)> = self
+                let members: Vec<(String, agent_env::mcp::McpServer)> = self
                     .item(ItemKind::Preset, &name)
                     .and_then(|row| row.preset.as_ref())
                     .into_iter()

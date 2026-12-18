@@ -6,9 +6,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
+use agent_env::mcp::Connection;
 use agent_env::mcp::health::Availability;
 use agent_env::project::items::ItemKind;
-use agent_env::registry::Connection;
 
 use crate::tui::app::{AppState, ListItem};
 

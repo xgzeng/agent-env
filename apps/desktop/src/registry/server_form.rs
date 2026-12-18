@@ -1,6 +1,6 @@
 //! MCP server definition editor form and environment/header mapping table.
 
-use agent_env::registry::{McpServer, McpTransportType};
+use agent_env::mcp::{McpServer, McpTransportType};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 

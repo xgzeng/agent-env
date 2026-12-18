@@ -9,6 +9,8 @@ mod antigravity;
 mod claude_code;
 mod codex;
 mod file_mcp;
+pub mod mcp_capabilities;
+mod strict_json;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -22,10 +24,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use rustix::fs::{Access, access};
 
-use crate::mcp::capabilities::Capabilities;
-use crate::mcp::exec::FaultPoint;
-use crate::mcp::journal::{Fingerprint, Staging};
-use crate::registry::McpServer;
+use crate::agent::mcp_capabilities::Capabilities;
+use crate::mcp::McpServer;
+use crate::project::mcp::exec::FaultPoint;
+use crate::project::mcp::journal::{Fingerprint, Staging};
 
 pub use antigravity::AntigravityAgent;
 pub use claude_code::ClaudeCodeAgent;

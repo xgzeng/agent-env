@@ -37,8 +37,11 @@ flowchart TD
 ```
 
 - **`agent` adapters (`src/agent/`)**: Built-in implementations of the unified `AgentAdapter` trait (`CodexAgent`, `ClaudeCodeAgent`, `AntigravityAgent`) owning agent identity, `SkillInstallDir` (`Canonical`, `SymlinkDir`, `None`), binary-only host install detection (merging current `PATH` with login-shell `PATH` via `$SHELL -lc 'printf "%s" "$PATH"'`), and encapsulated native MCP config inspection, preview, atomic staged writes, and crash-recovery staging cleanup (hiding native config file paths and formats behind the trait).
-- **`registry`** owns skill, MCP server and preset definitions indexed by name. Its private `skills_manager` module reads skills through the configured CLI and supports explicit preset imports. The TOML editor operates independently of skill loading. Registry load failures remain visible to project operations that need those definitions.
+- **`skill::Skill`**, **`mcp::McpServer`** and **`preset::Preset`** are the shared definitions used by the registry, projects and clients. The `mcp` module also defines `Connection` and `McpTransportType` and validates server names and connections.
+- **`registry`** loads and indexes skills, MCP servers and presets by name. Its private `skills_manager` module reads skills through the configured CLI and supports explicit preset imports. The TOML editor operates independently of skill loading. Registry load failures remain visible to project operations that need those definitions.
 - **`project::Project`** owns a project root, a shared registry reference and a snapshot of local state. The CLI uses command planning for manifest-only selection changes. The TUI and desktop use interactive planning for immediate deployment. All three commit through the same lock and revalidation path. Explicit server checks and ownership relinquishment use only the inputs they need.
+- **`project::mcp`** handles manifest selection changes, native deployment plans, writes, ownership journaling, recovery and relinquishment. It shares checked file access in `project::paths` with project locking and state storage.
+- **`mcp`** provides connection probes, inspection and health monitoring independently of project state. Native configuration parsing and platform capability checks belong to `agent`.
 - **`project::manifest` codec**: Parses, normalizes (lexicographically sorted key-value tables), and atomically writes `.agent-env.toml`.
 - **Project state**: Stores skill and MCP deployment state on the same file that holds the project advisory lock. Each domain decodes its own section.
 - **`project` / `sync` engine**: Evaluates effective skill membership, computes deterministic directory hashes, classifies skill/preset/agent states, constructs an all-or-nothing mutation plan, enforces path containment and Class A/B preflight gates, acquires `.agent-env.lock`, re-verifies preflight under lock, and executes manifest-first incremental mutations.
@@ -105,9 +108,11 @@ The Repair shortcut (`r`) acts on the selected item. It repairs the links and up
 | Data | Source | Fields Consumed |
 |---|---|---|
 | Built-in coding agents & host install state | Built-in `agent::BUILTIN` adapters + merged process & login-shell `PATH` executable check (`codex`, `claude`, `agy`) | `key`, `display_name`, `skill_install_dir`, `binary_names`, MCP capabilities & operations |
-| Central skill catalog & global deployments | `skills-manager-cli --json skills list` | `id`, `name`, `description`, `path`, `enabled`, `tags`, `source_type`, `source_ref`, `deployed_to` |
+| Central skill catalog & global deployments | `skills-manager-cli --json skills list` | `name`, `description`, `path`, `tags`, `source_type`, `source_ref`, `deployed_to` |
 | Unified presets & MCP servers | Per-user `~/.config/agent-env/mcps/<name>.toml` & `~/.config/agent-env/presets.toml` | Per-server flat TOML (`version`, `description`, `transport`, stdio/HTTP fields keyed by filename stem); presets (`version`, `[presets.<name>]` with `description`, `skills`, `mcps`) |
 | Skill documentation & content hash | Direct filesystem read of `<skill.path>/SKILL.md` and skill directory tree | YAML frontmatter, markdown body, deterministic SHA-256 directory hash |
+
+The private Skills Manager adapter decodes only the fields used by `Skill`. Skills are keyed by name. Project enablement comes from the project manifest, independently of Skills Manager’s `enabled` flag.
 
 Each central skill's source directory is read from its `path` field returned by `skills list` (automatically honoring Skills Manager's `repo set-path` custom library path). Normal catalog loading (`registry::load_skills`) intentionally does not query Skills Manager presets; explicit on-demand import (`registry::importable_presets`, triggered from the desktop Presets overview page) runs `skills-manager-cli --json skills list` and `skills-manager-cli --json presets list` sequentially under the same pre-flight checks.
 

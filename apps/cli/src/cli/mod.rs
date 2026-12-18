@@ -10,11 +10,8 @@ use anyhow::anyhow;
 use clap::{Parser, Subcommand};
 
 use crate::tui;
-use agent_env::mcp::{
-    commands::{self as mcp_commands, RegistryListing},
-    exec::Approval,
-};
 use agent_env::project::manifest::{Manifest, resolve_project_root};
+use agent_env::project::mcp::{commands as mcp_commands, exec::Approval};
 use agent_env::project::plan::SelectionAction;
 use agent_env::project::{CommitOutcome, MutationIntent, Project, exec::FaultHook};
 use agent_env::registry::load_skills;
@@ -343,11 +340,7 @@ fn render_mcp_status(project: &Project, listing: bool) -> String {
     let manifest = project.manifest();
     let mut text = String::new();
     if listing && let Some(reg) = loaded_registry {
-        text.push_str(&mcp_commands::registry_listing(
-            reg,
-            manifest,
-            RegistryListing::All,
-        ));
+        text.push_str(&render::format_mcp_listing(reg, manifest));
     }
     if let Some(planned) = project.mcp_plan() {
         text.push_str(&render::format_mcp_status(planned));
@@ -427,7 +420,7 @@ fn check_mcp(
         selection.enabled_servers.into_iter().collect()
     };
 
-    let mut to_probe: Vec<(&str, &registry::McpServer)> = Vec::new();
+    let mut to_probe: Vec<(&str, &agent_env::mcp::McpServer)> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     for id in &targets {
         if let Some(server) = reg.mcp_servers.get(id) {

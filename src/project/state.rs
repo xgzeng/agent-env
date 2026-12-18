@@ -13,7 +13,7 @@ use crate::project::git::{GitAwareness, inspect_git_awareness};
 use crate::project::ledger::StateLedger;
 use crate::project::manifest::Manifest;
 use crate::registry::Registry;
-use crate::registry::Skill;
+use crate::skill::Skill;
 
 /// Specific repair reasons for [`SkillStatus::EnabledNeedRepair`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -645,10 +645,11 @@ mod tests {
 
     use crate::fs_ops::{CleanupOp, PendingCleanup, relative_symlink_target};
     use crate::hash::hash_skill_dir;
+    use crate::preset::Preset;
     use crate::project::ledger::{DeployedSkill, StateLedger};
     use crate::project::manifest::Manifest;
-    use crate::registry::Skill;
-    use crate::registry::{Preset, Registry};
+    use crate::registry::Registry;
+    use crate::skill::Skill;
 
     use super::{RepairReason, SkillProvenance, SkillStatus, evaluate_project};
 
@@ -657,11 +658,9 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("SKILL.md"), body).unwrap();
         Skill {
-            id: format!("id-{name}"),
             name: name.to_string(),
             description: Some(format!("Desc {name}")),
             path: dir,
-            enabled: true,
             tags: vec![],
             source_type: Some("local".to_string()),
             source_ref: None,

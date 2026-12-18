@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde_json::{Map, json};
 
-use crate::mcp::capabilities::{Capabilities, Mapping};
-use crate::mcp::exec::FaultPoint;
-use crate::mcp::journal::{Fingerprint, Staging};
-use crate::registry::{Connection, McpServer};
+use crate::agent::mcp_capabilities::{Capabilities, Mapping};
+use crate::mcp::{Connection, McpServer};
+use crate::project::mcp::exec::FaultPoint;
+use crate::project::mcp::journal::{Fingerprint, Staging};
 
 use super::file_mcp::{FileMcpSpec, Format, NativeEntry};
 use super::{AgentAdapter, McpEntry, RenderOutcome, SkillInstallDir};

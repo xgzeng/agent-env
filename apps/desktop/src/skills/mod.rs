@@ -6,7 +6,8 @@ mod library;
 pub(crate) use detail::project_skill_page;
 
 use agent_env::registry::Registry;
-use agent_env::registry::{Skill, load_skills};
+use agent_env::registry::load_skills;
+use agent_env::skill::Skill;
 use nsh_core::prelude::*;
 
 use crate::{Destination, Ui, ui};
@@ -207,11 +208,9 @@ mod tests {
 
     fn sample_skill(name: &str, desc: Option<&str>, tags: &[&str], deployed_to: &[&str]) -> Skill {
         Skill {
-            id: format!("id-{name}"),
             name: name.into(),
             description: desc.map(str::to_owned),
             path: PathBuf::from(format!("/tmp/{name}")),
-            enabled: true,
             tags: tags.iter().map(|t| (*t).to_owned()).collect(),
             source_type: Some("local".into()),
             source_ref: None,

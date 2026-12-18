@@ -65,8 +65,11 @@ impl ProjectLock {
 
         use rustix::fs::{Mode, OFlags, openat};
 
-        let parent =
-            crate::mcp::paths::open_parent(&canonical_root, Path::new(Self::REL_PATH), protected)?;
+        let parent = crate::project::paths::open_parent(
+            &canonical_root,
+            Path::new(Self::REL_PATH),
+            protected,
+        )?;
         let file = openat(
             &parent,
             Self::REL_PATH,

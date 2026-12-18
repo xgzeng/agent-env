@@ -33,7 +33,7 @@ pub struct ExecutionSummary {
     pub repaired_links: Vec<String>,
     pub removed: Vec<String>,
     pub unlinked_dangling: Vec<String>,
-    pub mcp_actions: Vec<(&'static str, crate::mcp::plan::Action)>,
+    pub mcp_actions: Vec<(&'static str, crate::project::mcp::plan::Action)>,
     pub gitignore_updated: bool,
     pub gitignore_removed: bool,
     pub warnings: Vec<String>,
@@ -235,9 +235,9 @@ pub fn commit_mutation_with_hook(
         &refreshed_plan,
         &lock,
         if force || confirmed.is_some() {
-            crate::mcp::exec::Approval::Confirmed
+            crate::project::mcp::exec::Approval::Confirmed
         } else {
-            crate::mcp::exec::Approval::None
+            crate::project::mcp::exec::Approval::None
         },
         hook,
         &mut progress,
@@ -394,14 +394,14 @@ fn apply_deployments(
     protected: &[PathBuf],
     refreshed_plan: &PlannedMutation,
     lock: &ProjectLock,
-    approval: crate::mcp::exec::Approval,
+    approval: crate::project::mcp::exec::Approval,
     hook: &FaultHook,
     progress: &mut ApplyProgress,
 ) -> Result<ApplyOutcome> {
     if refreshed_plan
         .mcp
         .as_ref()
-        .is_some_and(crate::mcp::plan::Plan::has_changes)
+        .is_some_and(crate::project::mcp::plan::Plan::has_changes)
     {
         crate::fs_ops::sync_directory(project_root)?;
     }
@@ -453,8 +453,13 @@ fn apply_deployments(
             let result = sync_gitignore(project_root, &entries, protected)?;
             summary.gitignore_updated |= result.changed;
         }
-        let outcome =
-            crate::mcp::exec::apply_locked(project_root, protected, mcp_plan, approval, lock);
+        let outcome = crate::project::mcp::exec::apply_locked(
+            project_root,
+            protected,
+            mcp_plan,
+            approval,
+            lock,
+        );
         summary.mcp_actions = outcome.completed;
         summary.warnings.extend(
             outcome
@@ -716,7 +721,8 @@ mod tests {
     use super::InjectedFault;
     use crate::fs_ops::ProjectLock;
     use crate::project::ledger::StateLedger;
-    use crate::registry::{Registry, Skill};
+    use crate::registry::Registry;
+    use crate::skill::Skill;
 
     use super::{CommitOutcome, FaultHook, commit_mutation_with_hook};
 
@@ -726,11 +732,9 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("SKILL.md"), body).unwrap();
             Skill {
-                id: format!("id-{name}"),
                 name: name.into(),
                 description: None,
                 path: dir,
-                enabled: true,
                 tags: vec![],
                 source_type: None,
                 source_ref: None,

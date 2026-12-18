@@ -157,7 +157,7 @@ fn private_state_ignore_entries() -> impl Iterator<Item = String> {
         format!("/{}*", crate::project::storage::STAGE_PREFIX),
     ];
     entries.extend(crate::agent::mcp_staging_ignore_patterns(
-        crate::mcp::journal::STAGING_PREFIX,
+        crate::project::mcp::journal::STAGING_PREFIX,
     ));
     entries.into_iter()
 }

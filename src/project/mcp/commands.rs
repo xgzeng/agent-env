@@ -12,7 +12,8 @@ use crate::registry::Registry;
 use super::exec::{Approval, Outcome, apply_locked};
 use super::journal::{EntryState, Fingerprint, Recovery, State};
 use super::plan::{Plan, plan};
-use crate::registry::{self, valid_id};
+use crate::mcp::valid_id;
+use crate::registry;
 
 /// A typed selection change affecting a project's manifest only.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -377,54 +378,4 @@ fn live_entry(
     Ok(entries
         .get(id)
         .map_or(EntryState::Absent, |entry| EntryState::Present(entry.full)))
-}
-
-/// Selects which items to include in the MCP registry listing.
-#[derive(Debug, Clone, Copy)]
-pub enum RegistryListing {
-    /// Include servers and presets.
-    All,
-    /// Include only presets.
-    Presets,
-}
-
-/// Formats registry servers and their effective project status.
-#[must_use]
-pub fn registry_listing(
-    registry: &registry::Registry,
-    manifest: &Manifest,
-    listing: RegistryListing,
-) -> String {
-    let selection = manifest.mcp_selection(registry);
-    let mut text = String::new();
-    use std::fmt::Write;
-    if matches!(listing, RegistryListing::All) {
-        for (id, server) in &registry.mcp_servers {
-            let status = if selection.disabled_servers.contains(id) {
-                "Disabled override"
-            } else if selection.enabled_servers.contains(id) {
-                "Enabled"
-            } else {
-                "Available"
-            };
-            let _ = writeln!(text, "MCP server [{}] {}: {status}", id, server.name);
-        }
-    }
-    if matches!(listing, RegistryListing::Presets) {
-        for (id, preset) in &registry.presets {
-            let status = if manifest.presets.is_enabled(registry.preset_key(id)) {
-                "Enabled"
-            } else {
-                "Available"
-            };
-            let active = preset.mcps.intersection(&selection.enabled_servers).count();
-            let _ = writeln!(
-                text,
-                "Preset {}: {status} ({active}/{} MCP servers enabled)",
-                preset.name,
-                preset.mcps.len()
-            );
-        }
-    }
-    text
 }

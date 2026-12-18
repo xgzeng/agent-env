@@ -497,11 +497,13 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
 fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
     use std::os::unix::fs::PermissionsExt;
 
-    use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
-    use agent_env::mcp::journal::{STATE_PATH, State};
-    use agent_env::mcp::plan::{ActionKind, plan};
     use agent_env::project::exec::InjectedFault;
     use agent_env::project::manifest::Manifest;
+    use agent_env::project::mcp::exec::{
+        Approval, FaultPoint, apply_locked, apply_locked_with_hook,
+    };
+    use agent_env::project::mcp::journal::{STATE_PATH, State};
+    use agent_env::project::mcp::plan::{ActionKind, plan};
 
     for point in [
         FaultPoint::BeforeStagingIdentity,
@@ -615,12 +617,12 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
-    use agent_env::mcp::commands::{apply_relinquishment, review_relinquishment};
-    use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
-    use agent_env::mcp::journal::State;
-    use agent_env::mcp::plan::{ActionKind, plan};
     use agent_env::project::exec::InjectedFault;
     use agent_env::project::manifest::Manifest;
+    use agent_env::project::mcp::commands::{apply_relinquishment, review_relinquishment};
+    use agent_env::project::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
+    use agent_env::project::mcp::journal::State;
+    use agent_env::project::mcp::plan::{ActionKind, plan};
 
     let ws = common::TestWorkspace::new();
     let config_home = ws.home.join(".config");
@@ -747,10 +749,12 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
-    use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
-    use agent_env::mcp::journal::State;
-    use agent_env::mcp::plan::plan;
     use agent_env::project::manifest::Manifest;
+    use agent_env::project::mcp::exec::{
+        Approval, FaultPoint, apply_locked, apply_locked_with_hook,
+    };
+    use agent_env::project::mcp::journal::State;
+    use agent_env::project::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
     let registry = ws.home.join("agent-env");
@@ -805,10 +809,12 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_retries_approved_removal_without_persisting_native_credentials() {
-    use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
-    use agent_env::mcp::journal::{STATE_PATH, State};
-    use agent_env::mcp::plan::plan;
     use agent_env::project::manifest::Manifest;
+    use agent_env::project::mcp::exec::{
+        Approval, FaultPoint, apply_locked, apply_locked_with_hook,
+    };
+    use agent_env::project::mcp::journal::{STATE_PATH, State};
+    use agent_env::project::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
     let registry = ws.home.join("agent-env");
@@ -884,10 +890,12 @@ fn mcp_retries_approved_removal_without_persisting_native_credentials() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
-    use agent_env::mcp::commands::relinquish;
-    use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
-    use agent_env::mcp::journal::State;
-    use agent_env::mcp::plan::{ActionKind, plan};
+    use agent_env::project::mcp::commands::relinquish;
+    use agent_env::project::mcp::exec::{
+        Approval, FaultPoint, apply_locked, apply_locked_with_hook,
+    };
+    use agent_env::project::mcp::journal::State;
+    use agent_env::project::mcp::plan::{ActionKind, plan};
 
     let ws = common::TestWorkspace::new();
     let registry = ws.home.join("agent-env");
@@ -1153,9 +1161,11 @@ fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() 
 fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrictions() {
     use std::os::unix::fs::PermissionsExt;
 
-    use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
-    use agent_env::mcp::journal::{STATE_PATH, State};
-    use agent_env::mcp::plan::plan;
+    use agent_env::project::mcp::exec::{
+        Approval, FaultPoint, apply_locked, apply_locked_with_hook,
+    };
+    use agent_env::project::mcp::journal::{STATE_PATH, State};
+    use agent_env::project::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
     let registry = ws.home.join("agent-env");
@@ -1237,9 +1247,9 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
 fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     use std::process::Command;
 
-    use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
-    use agent_env::mcp::journal::State;
-    use agent_env::mcp::plan::plan;
+    use agent_env::project::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
+    use agent_env::project::mcp::journal::State;
+    use agent_env::project::mcp::plan::plan;
 
     let ws = common::TestWorkspace::new();
     let settings = ws.home.join(".config");
@@ -1343,7 +1353,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
 fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
     use std::os::unix::fs::MetadataExt;
 
-    use agent_env::mcp::journal::{
+    use agent_env::project::mcp::journal::{
         EntryState, FileIdentity, Fingerprint, Ownership, PendingFile, Staging, State, Transition,
     };
 

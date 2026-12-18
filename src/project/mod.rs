@@ -5,6 +5,8 @@ pub mod git;
 pub mod items;
 pub mod ledger;
 pub mod manifest;
+pub mod mcp;
+pub(crate) mod paths;
 pub mod plan;
 pub mod selection;
 pub mod state;
@@ -48,7 +50,7 @@ pub fn run_mutation(
 
 /// Formats a single MCP action for human-readable summaries and plans.
 #[must_use]
-pub fn format_mcp_action(agent_key: &str, action: &crate::mcp::plan::Action) -> String {
+pub fn format_mcp_action(agent_key: &str, action: &crate::project::mcp::plan::Action) -> String {
     let name = crate::agent::display_name(agent_key);
     format!(
         "{} MCP server '{}' for {}",

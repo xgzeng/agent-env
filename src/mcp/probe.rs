@@ -12,7 +12,7 @@ use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use tokio::io::AsyncReadExt;
 use tokio::process::{ChildStderr, Command};
 
-use crate::registry::{Connection, McpServer};
+use crate::mcp::{Connection, McpServer};
 
 /// Default timeout for a live MCP server check.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);

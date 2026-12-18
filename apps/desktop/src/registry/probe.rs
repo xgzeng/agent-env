@@ -1,7 +1,7 @@
 //! Live MCP server connectivity checks and status banners for the registry views.
 
+use agent_env::mcp::McpServer;
 use agent_env::mcp::probe;
-use agent_env::registry::McpServer;
 use nsh_core::prelude::*;
 
 use crate::Ui;

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, mpsc as tokio_mpsc};
 
 use super::probe::{self, ProbeOutcome};
-use crate::registry::{Connection, McpServer};
+use crate::mcp::{Connection, McpServer};
 
 /// Default maximum number of MCP servers probed concurrently in the background.
 pub const DEFAULT_CONCURRENCY: usize = 4;

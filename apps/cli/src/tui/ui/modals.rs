@@ -53,7 +53,7 @@ pub(super) fn render_confirm_modal(
     let title = if plan
         .mcp
         .as_ref()
-        .is_some_and(agent_env::mcp::plan::Plan::has_changes)
+        .is_some_and(agent_env::project::mcp::plan::Plan::has_changes)
     {
         " Review Pending Actions "
     } else {

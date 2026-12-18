@@ -1,6 +1,7 @@
 //! Presets overview page: searchable, filterable 2-column card grid of unified presets.
 
-use agent_env::registry::{Preset, Registry};
+use agent_env::preset::Preset;
+use agent_env::registry::Registry;
 
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;

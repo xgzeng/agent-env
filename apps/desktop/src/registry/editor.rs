@@ -3,9 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use agent_env::mcp::{Connection, McpServer, McpTransportType};
+use agent_env::preset::Preset;
 use agent_env::registry::ImportedPreset;
 use agent_env::registry::{
-    Connection, McpServer, McpTransportType, Preset, Registry,
+    Registry,
     editor::{Edit, ImportConflict, PresetMember, SaveOutcome, Snapshot},
 };
 

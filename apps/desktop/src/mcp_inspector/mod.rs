@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use agent_env::mcp::probe::{self, InspectionReport};
-use agent_env::registry::{Connection, McpServer};
+use agent_env::mcp::{Connection, McpServer};
 use nsh_base::{button, tab, tabs, theme};
 use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;

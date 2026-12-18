@@ -13,7 +13,7 @@ use toml::Table;
 
 use crate::fs_ops::{ProjectLock, generate_nonce_hex16};
 use crate::hash::to_lower_hex;
-use crate::mcp::paths::{checked_file_path, open_parent, read_project_file};
+use crate::project::paths::{checked_file_path, open_parent, read_project_file};
 
 pub(crate) const RECOVERY_PATH: &str = ".agent-env.lock.recovery";
 pub(crate) const STAGE_PREFIX: &str = ".agent-env.lock.tmp.";
@@ -239,8 +239,8 @@ mod tests {
     use tempfile::TempDir;
 
     use crate::fs_ops::{LockOutcome, ProjectLock};
-    use crate::mcp::journal;
     use crate::project::ledger::StateLedger;
+    use crate::project::mcp::journal;
 
     use super::{RECOVERY_PATH, Section, checksum_line, load, recover, write_section};
 

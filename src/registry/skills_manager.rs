@@ -9,7 +9,43 @@ use std::{env, fs};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 
-use super::{ImportedPreset, Registry, Skill};
+use super::Registry;
+use crate::skill::Skill;
+
+/// Preset definition read on-demand from Skills Manager for import into `presets.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedPreset {
+    pub name: String,
+    pub description: Option<String>,
+    pub skills: BTreeSet<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSkillsManagerSkill {
+    name: String,
+    description: Option<String>,
+    path: PathBuf,
+    #[serde(default)]
+    tags: Vec<String>,
+    source_type: Option<String>,
+    source_ref: Option<String>,
+    #[serde(default)]
+    deployed_to: Vec<String>,
+}
+
+impl From<RawSkillsManagerSkill> for Skill {
+    fn from(raw: RawSkillsManagerSkill) -> Self {
+        Self {
+            name: raw.name,
+            description: raw.description,
+            path: raw.path,
+            tags: raw.tags,
+            source_type: raw.source_type,
+            source_ref: raw.source_ref,
+            deployed_to: raw.deployed_to,
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct RawSkillsManagerPreset {
@@ -134,11 +170,12 @@ pub fn load_skills_with_home(home: &Path, cli_override: Option<&Path>) -> Result
 pub fn load_catalog_with_paths(home: &Path, cli_path: &Path) -> Result<Registry> {
     preflight_skills_manager(home, cli_path)?;
 
-    let skills: Vec<Skill> = run_cli_json(home, cli_path, &["--json", "skills", "list"])?;
+    let skills: Vec<RawSkillsManagerSkill> =
+        run_cli_json(home, cli_path, &["--json", "skills", "list"])?;
 
     Ok(Registry {
         installed_agents: crate::agent::detect_installed(),
-        skills: Registry::index_skills(skills),
+        skills: Registry::index_skills(skills.into_iter().map(Skill::from)),
         ..Registry::default()
     })
 }
@@ -309,6 +346,19 @@ mod tests {
         )
         .unwrap();
         preflight_skills_manager(&home, &cli_path).unwrap();
+    }
+
+    #[test]
+    fn skill_loading_ignores_manager_identity_and_enablement() {
+        let raw: super::RawSkillsManagerSkill = serde_json::from_str(
+            r#"{"name":"sample","path":"/skills/sample","id":42,"enabled":null}"#,
+        )
+        .unwrap();
+        let skill = super::Skill::from(raw);
+        assert_eq!(skill.name, "sample");
+        assert_eq!(skill.path, std::path::Path::new("/skills/sample"));
+        assert!(skill.tags.is_empty());
+        assert!(skill.deployed_to.is_empty());
     }
 
     #[test]

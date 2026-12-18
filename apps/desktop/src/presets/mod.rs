@@ -4,7 +4,8 @@ mod detail;
 mod import_dialog;
 mod overview;
 
-use agent_env::registry::{Preset, Registry};
+use agent_env::preset::Preset;
+use agent_env::registry::Registry;
 
 pub(crate) use detail::{page as detail_page, project_preset_page};
 pub(crate) use import_dialog::{ImportSession, dialog_view as import_dialog, open as open_import};
@@ -71,7 +72,9 @@ impl Filter {
 mod tests {
     use std::collections::BTreeSet;
 
-    use agent_env::registry::{Connection, McpServer, Preset, Registry};
+    use agent_env::mcp::{Connection, McpServer};
+    use agent_env::preset::Preset;
+    use agent_env::registry::Registry;
 
     use super::*;
 

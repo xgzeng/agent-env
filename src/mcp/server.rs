@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use url::Url;
 
 /// A centrally defined MCP server loaded from `mcps/<name>.toml`.
 #[derive(Clone, PartialEq, Eq)]
@@ -92,4 +93,84 @@ impl std::fmt::Debug for Connection {
             Self::Http { .. } => f.write_str("Http { .. }"),
         }
     }
+}
+
+/// Tests the portable native key syntax used by MCP server filenames and project selections.
+#[must_use]
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+impl Connection {
+    pub(crate) fn validation_error(&self) -> Option<&'static str> {
+        match self {
+            Connection::Stdio { command, args, env } => {
+                if command.trim().is_empty()
+                    || command.contains('\0')
+                    || args.iter().any(|arg| arg.contains('\0'))
+                {
+                    return Some("invalid stdio command or argument");
+                }
+                if env
+                    .iter()
+                    .any(|(target, source)| !valid_env_name(target) || !valid_env_name(source))
+                {
+                    return Some("invalid stdio environment reference");
+                }
+            }
+            Connection::Http {
+                url,
+                bearer_token_env_var,
+                header_env,
+            } => {
+                let valid_url = Url::parse(url).is_ok_and(|parsed| {
+                    matches!(parsed.scheme(), "http" | "https")
+                        && parsed.host().is_some()
+                        && parsed.username().is_empty()
+                        && parsed.password().is_none()
+                        && parsed.fragment().is_none()
+                });
+                if !valid_url || url.chars().any(char::is_whitespace) {
+                    return Some("invalid HTTP endpoint or embedded credentials");
+                }
+                if bearer_token_env_var
+                    .as_deref()
+                    .is_some_and(|name| !valid_env_name(name))
+                    || header_env.iter().any(|(header, source)| {
+                        !valid_header_name(header) || !valid_env_name(source)
+                    })
+                {
+                    return Some("invalid HTTP credential reference");
+                }
+                let headers: BTreeSet<_> = header_env
+                    .keys()
+                    .map(|header| header.to_ascii_lowercase())
+                    .collect();
+                if headers.len() != header_env.len()
+                    || (bearer_token_env_var.is_some() && headers.contains("authorization"))
+                {
+                    return Some("conflicting HTTP credential references");
+                }
+            }
+        }
+        None
+    }
+}
+
+fn valid_env_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn valid_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
 }

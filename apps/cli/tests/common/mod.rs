@@ -10,7 +10,8 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-use agent_env::registry::{Registry, Skill};
+use agent_env::registry::Registry;
+use agent_env::skill::Skill;
 
 pub fn write_presets_file(reg_dir: &Path, toml: &str) {
     fs::create_dir_all(reg_dir).unwrap();
@@ -125,11 +126,9 @@ impl TestWorkspace {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("SKILL.md"), skill_md).unwrap();
         Skill {
-            id: format!("id-{name}"),
             name: name.to_string(),
             description: Some(format!("Description for {name}")),
             path: dir,
-            enabled: true,
             tags: vec![],
             source_type: Some("local".to_string()),
             source_ref: None,
@@ -163,8 +162,23 @@ impl TestWorkspace {
     /// Writes an executable shell fixture serving `catalog` to `self.cli_script`.
     pub fn write_catalog_cli(&self, catalog: &Registry) {
         self.install_agent_stubs(&catalog.installed_agents);
-        let skills_json =
-            serde_json::to_string(&catalog.skills.values().collect::<Vec<_>>()).unwrap();
+        let skills_json = serde_json::Value::Array(
+            catalog
+                .skills
+                .values()
+                .map(|skill| {
+                    serde_json::json!({
+                        "name": skill.name,
+                        "description": skill.description,
+                        "path": skill.path,
+                        "tags": skill.tags,
+                        "source_type": skill.source_type,
+                        "source_ref": skill.source_ref,
+                        "deployed_to": skill.deployed_to,
+                    })
+                })
+                .collect(),
+        );
 
         let script = format!(
             "#!/bin/sh\ncase \"$*\" in\n  \"--json skills list\")\n    cat <<'EOF'\n{skills_json}\nEOF\n    ;;\n  *)\n    echo \"unexpected args: $*\" >&2\n    exit 1\n    ;;\nesac\n"

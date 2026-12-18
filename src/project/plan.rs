@@ -12,11 +12,11 @@ use crate::fs_ops::{
     validate_skill_name,
 };
 use crate::hash::hash_skill_dir;
-use crate::mcp::commands;
 use crate::project::git::has_managed_gitignore_block;
 use crate::project::items::ItemKind;
 use crate::project::ledger::StateLedger;
 use crate::project::manifest::{self, Manifest};
+use crate::project::mcp::commands;
 use crate::project::state::{
     EvaluatedSkill, ProjectState, RepairReason, SkillStatus, evaluate_project,
 };
@@ -105,7 +105,7 @@ pub enum MutationIntent {
     },
     /// Changes the manifest selection. Combined plans also reconcile native files.
     McpSelection {
-        change: crate::mcp::commands::SelectionChange,
+        change: crate::project::mcp::commands::SelectionChange,
         registry_path: PathBuf,
     },
 }
@@ -189,7 +189,7 @@ pub struct PlannedMutation {
     pub hard_blockers: Vec<HardBlocker>,
     pub confirmable_blockers: Vec<ConfirmableBlocker>,
     pub warnings: Vec<String>,
-    pub mcp: Option<crate::mcp::plan::Plan>,
+    pub mcp: Option<crate::project::mcp::plan::Plan>,
 }
 
 impl PlannedMutation {
@@ -201,7 +201,7 @@ impl PlannedMutation {
             || self
                 .mcp
                 .as_ref()
-                .is_some_and(crate::mcp::plan::Plan::has_changes)
+                .is_some_and(crate::project::mcp::plan::Plan::has_changes)
     }
 }
 
@@ -270,7 +270,7 @@ pub struct ProjectSnapshot {
     ledger: StateLedger,
     toml_snapshot: Option<[u8; 32]>,
     ledger_snapshot: Option<[u8; 32]>,
-    native: Option<(PathBuf, crate::mcp::plan::Snapshot)>,
+    native: Option<(PathBuf, crate::project::mcp::plan::Snapshot)>,
 }
 
 impl ProjectSnapshot {
@@ -299,7 +299,7 @@ impl ProjectSnapshot {
         let (ledger, ledger_snapshot) = StateLedger::read_snapshot(root, protected)?;
         let native = registry
             .map(|(path, definitions)| {
-                crate::mcp::plan::Snapshot::load(root, definitions, catalog, protected)
+                crate::project::mcp::plan::Snapshot::load(root, definitions, catalog, protected)
                     .map(|snapshot| (path.to_owned(), snapshot))
             })
             .transpose()?;
@@ -708,14 +708,14 @@ fn plan_mcp_phase(
     catalog: &Registry,
     protected: &[PathBuf],
     mcp_scope: Option<&BTreeSet<String>>,
-) -> Result<Option<crate::mcp::plan::Plan>> {
+) -> Result<Option<crate::project::mcp::plan::Plan>> {
     let project_root = &snapshot.state.project_root;
     match intent {
         MutationIntent::Combined { registry_path, .. } => {
             Ok(Some(if let Some((path, native)) = &snapshot.native {
                 native.plan(path, target_manifest, catalog)
             } else {
-                crate::mcp::plan::plan(
+                crate::project::mcp::plan::plan(
                     project_root,
                     registry_path,
                     target_manifest,
@@ -890,7 +890,7 @@ fn plan_intent(
     let has_managed_block = has_managed_gitignore_block(project_root, protected);
     let mcp_has_changes = mcp
         .as_ref()
-        .is_some_and(crate::mcp::plan::Plan::has_changes);
+        .is_some_and(crate::project::mcp::plan::Plan::has_changes);
     let has_managed_state = !target_state.effective_enabled.is_empty()
         || !ledger.deployed.is_empty()
         || has_managed_block
@@ -1428,7 +1428,8 @@ mod tests {
     use crate::fs_ops::relative_symlink_target;
     use crate::hash::hash_skill_dir;
     use crate::project::ledger::{DeployedSkill, StateLedger};
-    use crate::registry::{Registry, Skill};
+    use crate::registry::Registry;
+    use crate::skill::Skill;
 
     use super::{
         MutationIntent, SkillOpKind, plan_mutation_with_protected,
@@ -1441,11 +1442,9 @@ mod tests {
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("SKILL.md"), body).unwrap();
             Skill {
-                id: format!("id-{name}"),
                 name: name.into(),
                 description: None,
                 path: dir,
-                enabled: true,
                 tags: vec![],
                 source_type: None,
                 source_ref: None,

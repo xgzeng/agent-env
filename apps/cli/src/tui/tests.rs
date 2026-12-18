@@ -12,7 +12,8 @@ use tempfile::TempDir;
 use agent_env::project::MutationIntent;
 use agent_env::project::exec::FaultHook;
 use agent_env::project::manifest::Manifest;
-use agent_env::registry::{Registry, Skill};
+use agent_env::registry::Registry;
+use agent_env::skill::Skill;
 
 use super::app::{AppState, ListItem, ModalState, StatusFilter, ViewMode};
 use super::events::{handle_key_event, handle_mouse_event};
@@ -394,11 +395,9 @@ fn build_large_catalog(lib: &Path, agents: &[&str], num_skills: usize) -> Regist
             )
             .unwrap();
             Skill {
-                id: format!("id-{i}"),
                 name,
                 description: Some(format!("Description for skill {i}")),
                 path: dir,
-                enabled: true,
                 tags: vec![if i % 2 == 0 {
                     "rust".into()
                 } else {
@@ -477,7 +476,7 @@ mcps = ["skill-000"]
         2
     );
     let native = project.join(".codex/config.toml");
-    let ownership = project.join(agent_env::mcp::journal::STATE_PATH);
+    let ownership = project.join(agent_env::project::mcp::journal::STATE_PATH);
     let manual_config =
         b"# User-managed configuration\n[mcp_servers.skill-000]\ncommand = 'first-command'\n";
     fs::create_dir_all(native.parent().unwrap()).unwrap();
@@ -511,7 +510,7 @@ mcps = ["skill-000"]
         .iter()
         .flat_map(|file| file.actions.iter().map(|action| action.kind))
         .collect();
-    assert_eq!(actions, [agent_env::mcp::plan::ActionKind::Update]);
+    assert_eq!(actions, [agent_env::project::mcp::plan::ActionKind::Update]);
     app.cancel_modal();
     assert_eq!(fs::read(&native).unwrap(), locally_edited);
 
@@ -1554,9 +1553,9 @@ fn tui_background_mcp_health_checks_enabled_servers_and_supports_manual_c_rechec
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use agent_env::mcp::Connection;
     use agent_env::mcp::health::{Availability, HealthMonitor, MonitorConfig, ProberFn};
     use agent_env::mcp::probe::ProbeOutcome;
-    use agent_env::registry::Connection;
 
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("repo");
