@@ -22,12 +22,11 @@ const KINDS: [ResourceKind; 3] = [
     ResourceKind::Skill,
     ResourceKind::McpServer,
 ];
-const STATUSES: [StatusFilter; 5] = [
+const STATUSES: [StatusFilter; 4] = [
     StatusFilter::All,
     StatusFilter::Available,
     StatusFilter::ProjectEnabled,
     StatusFilter::DriftedOrNeedRepair,
-    StatusFilter::Global,
 ];
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -243,10 +242,9 @@ fn mcp_status_banner(
                     .text_sm(),
                 );
             }
-            items.retain(|id, row| {
+            for (id, row) in items {
                 row.label = project.mcp_label(kind, id).to_owned();
-                row.defined
-            });
+            }
         }
     }
     mcp_status
@@ -325,6 +323,7 @@ struct RowViewModel<'a> {
     row: &'a ProjectItem,
     prefix: String,
     label: String,
+    title: String,
     preset: bool,
     enabled: bool,
     description: Option<&'a String>,
@@ -342,7 +341,11 @@ impl<'a> RowViewModel<'a> {
     ) -> Self {
         let row = &rows[&kind][id];
         let prefix = format!("{kind:?}/{}/{id}", parent.map(String::as_str).unwrap_or(""));
-        let label = format!("{} · {}", row.label, kind.label());
+        let change = parent
+            .and_then(|key| rows[&ResourceKind::Preset][key].preset.as_ref())
+            .map_or("", |data| data.change_label(kind, id));
+        let title = format!("{}{change}", row.label);
+        let label = format!("{title} · {}", kind.label());
         let preset = kind.is_preset();
         let enabled = row.selection.enabled;
         let needs_attention = row.repair
@@ -358,7 +361,11 @@ impl<'a> RowViewModel<'a> {
             (
                 None,
                 Some(RepairAction {
-                    label: repair_button_label(&status),
+                    label: if kind.is_preset() {
+                        "Update preset".to_owned()
+                    } else {
+                        repair_button_label(&status)
+                    },
                     detail,
                 }),
             )
@@ -371,6 +378,7 @@ impl<'a> RowViewModel<'a> {
             parent,
             row,
             prefix,
+            title,
             label,
             preset,
             enabled,
@@ -532,11 +540,7 @@ fn item_row(
                         .flex_1()
                         .min_w_0()
                         .gap(px(1.0))
-                        .child(library_item_title(
-                            vm.row.label.clone(),
-                            vm.preset,
-                            vm.enabled,
-                        ))
+                        .child(library_item_title(vm.title, vm.preset, vm.enabled))
                         .child(vm.description.map(|description| {
                             text(description.clone())
                                 .text_size(px(12.0))
@@ -649,7 +653,6 @@ mod tests {
             defined: true,
             registry_unavailable: false,
             editable: true,
-            global: false,
             repair: false,
             targets: Default::default(),
             skill_status: None,
@@ -670,6 +673,7 @@ mod tests {
                             registry_id: Some("research".into()),
                             skills: ["notes".into()].into(),
                             mcps: ["lookup".into()].into(),
+                            ..Default::default()
                         }),
                     ),
                 )]

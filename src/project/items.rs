@@ -16,15 +16,69 @@ pub struct PresetData {
     pub skills: BTreeSet<String>,
     /// MCP server IDs included in this preset.
     pub mcps: BTreeSet<String>,
+    /// Registry changes relative to this project's saved membership.
+    pub added: super::PresetMembership,
+    pub removed: super::PresetMembership,
 }
 
 impl PresetData {
+    /// Show the union so both pending additions and pending removals are visible.
+    pub fn compare(
+        saved: Option<&super::PresetMembership>,
+        current: &crate::preset::Preset,
+    ) -> Self {
+        let mut data = Self {
+            skills: current.skills.clone(),
+            mcps: current.mcps.clone(),
+            ..Self::default()
+        };
+        if let Some(saved) = saved {
+            data.added.skills = current.skills.difference(&saved.skills).cloned().collect();
+            data.added.mcps = current.mcps.difference(&saved.mcps).cloned().collect();
+            data.removed.skills = saved.skills.difference(&current.skills).cloned().collect();
+            data.removed.mcps = saved.mcps.difference(&current.mcps).cloned().collect();
+            data.skills.extend(data.removed.skills.iter().cloned());
+            data.mcps.extend(data.removed.mcps.iter().cloned());
+        }
+        data
+    }
+
+    pub fn change_label(&self, kind: ResourceKind, id: &str) -> &'static str {
+        let contains = |members: &super::PresetMembership| match kind {
+            ResourceKind::Skill => members.skills.contains(id),
+            ResourceKind::McpServer => members.mcps.contains(id),
+            ResourceKind::Preset => false,
+        };
+        if contains(&self.added) {
+            " [New]"
+        } else if contains(&self.removed) {
+            " [Removed]"
+        } else {
+            ""
+        }
+    }
+
+    pub fn changed(&self) -> bool {
+        [&self.added, &self.removed]
+            .iter()
+            .any(|m| !m.skills.is_empty() || !m.mcps.is_empty())
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.skills.is_empty() && self.mcps.is_empty()
     }
 
     #[must_use]
+    pub fn saved_member(&self, kind: ResourceKind, id: &str) -> bool {
+        self.contains_member(kind, id)
+            && match kind {
+                ResourceKind::Skill => !self.added.skills.contains(id),
+                ResourceKind::McpServer => !self.added.mcps.contains(id),
+                ResourceKind::Preset => false,
+            }
+    }
+
     pub fn contains_member(&self, kind: ResourceKind, id: &str) -> bool {
         match kind {
             ResourceKind::Skill => self.skills.contains(id),
@@ -64,17 +118,15 @@ pub enum StatusFilter {
     All,
     ProjectEnabled,
     DriftedOrNeedRepair,
-    Global,
     Available,
 }
 
 impl StatusFilter {
     /// Ordered status filter options shown in interactive selectors.
-    pub const OPTIONS: [Self; 5] = [
+    pub const OPTIONS: [Self; 4] = [
         Self::All,
         Self::ProjectEnabled,
         Self::DriftedOrNeedRepair,
-        Self::Global,
         Self::Available,
     ];
 
@@ -100,7 +152,6 @@ impl StatusFilter {
             Self::All => "All",
             Self::ProjectEnabled => "Project Enabled",
             Self::DriftedOrNeedRepair => "Drifted / NeedRepair",
-            Self::Global => "Global",
             Self::Available => "Available",
         }
     }
@@ -150,11 +201,9 @@ fn target_statuses(
                 TargetStatus::Conflict
             }
             Some(DeploymentStatus::UnsupportedMapping) => TargetStatus::Unsupported,
-            Some(
-                DeploymentStatus::MissingDefinition
-                | DeploymentStatus::UnresolvedPreset
-                | DeploymentStatus::ConfirmationRequired,
-            ) => TargetStatus::NeedsRepair,
+            Some(DeploymentStatus::MissingDefinition | DeploymentStatus::ConfirmationRequired) => {
+                TargetStatus::NeedsRepair
+            }
             _ if file.actions.iter().any(|a| a.server == id) => TargetStatus::NeedsRepair,
             Some(DeploymentStatus::InSync) => TargetStatus::Deployed,
             None => continue,
@@ -172,7 +221,6 @@ pub struct ProjectItem {
     pub defined: bool,
     pub registry_unavailable: bool,
     pub editable: bool,
-    pub global: bool,
     pub repair: bool,
     pub targets: BTreeMap<&'static str, TargetStatus>,
     pub skill_status: Option<SkillStatus>,
@@ -196,6 +244,9 @@ impl ProjectItem {
             return "Missing".into();
         }
         if kind.is_preset() {
+            if self.preset.as_ref().is_some_and(PresetData::changed) {
+                return "Membership changed".into();
+            }
             if self.repair {
                 return "Needs repair".into();
             }
@@ -218,7 +269,6 @@ impl ProjectItem {
             Some(SkillStatus::ConflictUnmanaged) => "Conflict",
             _ if self.repair => "Needs repair",
             _ if self.selection.disabled => "Disabled override",
-            _ if self.global => "Global",
             _ if kind == ResourceKind::McpServer && self.selection.enabled => "No eligible target",
             _ => "Available",
         }
@@ -230,7 +280,6 @@ impl ProjectItem {
             StatusFilter::All => true,
             StatusFilter::ProjectEnabled => self.selection.enabled,
             StatusFilter::DriftedOrNeedRepair => self.repair,
-            StatusFilter::Global => self.global,
             StatusFilter::Available => {
                 self.defined && self.editable && !self.selection.enabled && !self.selection.disabled
             }
@@ -271,9 +320,9 @@ impl Snapshot<'_> {
             }
             ResourceKind::Preset => {
                 let enabled = if let Some((reg_id, preset)) = registry.find_preset(id) {
-                    m.presets.is_enabled(preset.name.trim()) || m.presets.is_enabled(reg_id)
+                    m.presets.contains_key(preset.name.trim()) || m.presets.contains_key(reg_id)
                 } else {
-                    m.presets.is_enabled(id)
+                    m.presets.contains_key(id)
                 };
                 (enabled, false, enabled)
             }
@@ -343,7 +392,6 @@ impl ItemBuilder<'_> {
                 registry_unavailable: self.registry_unavailable
                     && matches!(spec.kind, ResourceKind::Preset | ResourceKind::McpServer),
                 editable: skill.is_none_or(|s| s.status != SkillStatus::Unmanaged),
-                global: skill.is_some_and(|s| s.is_global),
                 repair,
                 targets,
                 skill_status: skill.map(|s| s.status.clone()),
@@ -397,30 +445,20 @@ impl ItemBuilder<'_> {
     fn add_presets(&mut self) {
         for (reg_id, preset) in &self.registry.presets {
             let key = preset.name.trim();
+            let mut data = PresetData::compare(self.snapshot.manifest.presets.get(key), preset);
+            data.registry_id = Some(reg_id.clone());
             self.insert(ItemSpec {
                 kind: ResourceKind::Preset,
                 id: key,
                 display: Some(key),
                 description: preset.description.as_deref(),
                 defined: true,
-                repair: false,
-                preset: Some(PresetData {
-                    registry_id: Some(reg_id.clone()),
-                    skills: preset.skills.clone(),
-                    mcps: preset.mcps.clone(),
-                }),
+                repair: data.changed(),
+                preset: Some(data),
             });
         }
 
-        let missing_keys: BTreeSet<String> = self
-            .snapshot
-            .state
-            .missing_presets
-            .iter()
-            .chain(&self.mcp_selection.missing_presets)
-            .cloned()
-            .collect();
-        for key in &missing_keys {
+        for (key, saved) in &self.snapshot.manifest.presets {
             if self.registry.find_preset(key).is_some() {
                 continue;
             }
@@ -431,7 +469,11 @@ impl ItemBuilder<'_> {
                 description: None,
                 defined: false,
                 repair: !self.registry_unavailable,
-                preset: Some(PresetData::default()),
+                preset: Some(PresetData {
+                    skills: saved.skills.clone(),
+                    mcps: saved.mcps.clone(),
+                    ..PresetData::default()
+                }),
             });
         }
     }
@@ -533,14 +575,16 @@ mod tests {
                     tags: vec![],
                     source_type: None,
                     source_ref: None,
-                    deployed_to: vec![],
                 }
             })),
             ..Registry::default()
         };
         let registry = fixture_registry();
         let mut manifest = Manifest::default();
-        manifest.presets.enable("Rust");
+        manifest.presets.insert(
+            "Rust".into(),
+            registry.find_preset("Rust").unwrap().1.into(),
+        );
         manifest.skills.disable("rust-review");
         let ledger = StateLedger::default();
         let state = evaluate_project(&proj, &catalog, Some(&registry), &manifest, &ledger).unwrap();

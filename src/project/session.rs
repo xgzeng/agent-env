@@ -334,9 +334,14 @@ impl Project {
                 },
                 |(_, p)| p.name.trim(),
             ),
-            ResourceKind::McpServer => registry
-                .and_then(|r| r.mcp_servers.get(id))
-                .map_or("Missing server", |s| s.name.as_str()),
+            ResourceKind::McpServer => registry.and_then(|r| r.mcp_servers.get(id)).map_or(
+                if registry::Registry::is_uuid_like(id) {
+                    "Missing server"
+                } else {
+                    id
+                },
+                |s| s.name.as_str(),
+            ),
             ResourceKind::Skill => "",
         }
     }
@@ -494,6 +499,12 @@ impl Project {
             }
             ResourceKind::Preset => {
                 let preset = row.preset.as_ref()?;
+                if preset.changed() {
+                    return Some(
+                        "Update saved membership to include new members and drop removed ones."
+                            .into(),
+                    );
+                }
                 let mut members = Vec::new();
                 for skill_id in &preset.skills {
                     if let Some(member) = rows

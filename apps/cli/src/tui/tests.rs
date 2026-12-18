@@ -239,13 +239,13 @@ fn status_dropdown_supports_keyboard_cancel_and_mouse_selection() {
         }
     ));
     let targets = render(&app);
-    let global = Position::new(button.x + 1, button.bottom() + 4);
+    let available = Position::new(button.x + 1, button.bottom() + 4);
     assert_eq!(
-        targets.status_filter_options.row_at(global),
-        Some(StatusFilter::Global.index())
+        targets.status_filter_options.row_at(available),
+        Some(StatusFilter::Available.index())
     );
-    handle_mouse_event(&mut app, &targets, click(global.x, global.y));
-    assert_eq!(app.status_filter, StatusFilter::Global);
+    handle_mouse_event(&mut app, &targets, click(available.x, available.y));
+    assert_eq!(app.status_filter, StatusFilter::Available);
     assert_eq!(app.modal, ModalState::None);
 }
 
@@ -416,11 +416,6 @@ fn build_large_catalog(lib: &Path, agents: &[&str], num_skills: usize) -> Regist
                 }],
                 source_type: Some("local".into()),
                 source_ref: None,
-                deployed_to: if i % 5 == 0 {
-                    vec!["codex".into()]
-                } else {
-                    vec![]
-                },
             }
         })
         .collect();
@@ -462,8 +457,20 @@ mcps = ["skill-000"]
     write_registry("first-command");
     let catalog = build_large_catalog(&tmp.path().join("lib"), &["codex"], 1);
     let mut manifest = Manifest::new(catalog.installed_agents.clone());
-    manifest.presets.enable("Core");
-    manifest.presets.enable("overlap");
+    manifest.presets.insert(
+        "Core".into(),
+        agent_env::project::PresetMembership {
+            skills: ["skill-000".into()].into(),
+            mcps: ["skill-000".into()].into(),
+        },
+    );
+    manifest.presets.insert(
+        "overlap".into(),
+        agent_env::project::PresetMembership {
+            skills: [].into(),
+            mcps: ["skill-000".into()].into(),
+        },
+    );
     manifest.skills.disable("skill-000");
     manifest.save(&project, &[]).unwrap();
 
@@ -964,7 +971,8 @@ fn tui_applies_item_and_agent_toggles_before_quitting() {
         Manifest::load(&proj)
             .unwrap()
             .presets
-            .enabled_keys()
+            .keys()
+            .map(String::as_str)
             .collect::<Vec<_>>(),
         ["Core"]
     );
@@ -1210,21 +1218,14 @@ fn status_line_explains_selected_preset_skill_agent_and_empty_state() {
     assert!(row.contains("Disabled"), "got: {row}");
     assert!(row.contains("10 member skill(s) available"), "got: {row}");
 
-    // 2. GlobalOnly skill selected (skill-000 has deployed_to = ["codex"])
+    // An unselected library skill has no project deployment.
     handle_key_event(&mut app, key(KeyCode::Char('j')));
     let row = status_row(&app);
     assert!(row.contains("skill-000"), "got: {row}");
-    assert!(row.contains("Global Only"), "got: {row}");
-    assert!(row.contains("deployed globally (codex)"), "got: {row}");
-
-    // 3. LibraryOnly skill selected (skill-001)
-    handle_key_event(&mut app, key(KeyCode::Char('j')));
-    let row = status_row(&app);
-    assert!(row.contains("skill-001"), "got: {row}");
     assert!(row.contains("Library Only"), "got: {row}");
     assert!(row.contains("available in central library"), "got: {row}");
 
-    // 4. Enable Core preset -> Preset status shows Enabled, skill-000 shows Enabled (In Sync) + preset + global
+    // 4. Enable Core preset -> Preset status shows Enabled, skill-000 shows Enabled (In Sync) + preset
     app.apply_change(Request::enable_presets(["Core"]));
     confirm_initialization(&mut app);
     app.selected_idx = 0;
@@ -1241,7 +1242,6 @@ fn status_line_explains_selected_preset_skill_agent_and_empty_state() {
     assert!(row.contains("Enabled (In Sync)"), "got: {row}");
     assert!(row.contains("matches central library"), "got: {row}");
     assert!(row.contains("via preset Core"), "got: {row}");
-    assert!(row.contains("also global (codex)"), "got: {row}");
 
     let buffer = render_to_test_buffer(&app, 120, 30);
     let mut rows = buffer
@@ -1442,7 +1442,13 @@ env = { CLI_KEY = "HOST_CLI_KEY" }
     let catalog = build_large_catalog(&lib, &["codex"], 2);
 
     let mut manifest = Manifest::new(catalog.installed_agents.clone());
-    manifest.presets.enable("Search Kit");
+    manifest.presets.insert(
+        "Search Kit".into(),
+        agent_env::project::PresetMembership {
+            skills: [].into(),
+            mcps: ["docs-api".into()].into(),
+        },
+    );
     manifest.save(&proj, &[]).unwrap();
 
     let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
@@ -1528,7 +1534,11 @@ env = { CLI_KEY = "HOST_CLI_KEY" }
     handle_key_event(&mut app, key(KeyCode::Char(' ')));
     let saved_manifest = Manifest::load(&proj).unwrap();
     assert_eq!(
-        saved_manifest.presets.enabled_keys().collect::<Vec<_>>(),
+        saved_manifest
+            .presets
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
         ["Core", "Search Kit"]
     );
 

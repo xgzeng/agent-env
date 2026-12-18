@@ -11,5 +11,4 @@ pub struct Skill {
     pub tags: Vec<String>,
     pub source_type: Option<String>,
     pub source_ref: Option<String>,
-    pub deployed_to: Vec<String>,
 }

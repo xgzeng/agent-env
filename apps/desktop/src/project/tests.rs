@@ -25,7 +25,6 @@ fn fixture_skill(name: &str, path: &std::path::Path) -> Skill {
         tags: vec![],
         source_type: None,
         source_ref: None,
-        deployed_to: vec![],
     }
 }
 
@@ -112,7 +111,11 @@ fn unified_preset_toggles_skills_and_mcps_together_and_preflights_both() {
     initialize(&mut project, request);
     let selected = Manifest::load(&root).unwrap();
     assert_eq!(
-        selected.presets.enabled_keys().collect::<Vec<_>>(),
+        selected
+            .presets
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
         ["Research"]
     );
     assert!(root.join(".agents/skills/fixture-skill/SKILL.md").is_file());
@@ -123,6 +126,14 @@ fn unified_preset_toggles_skills_and_mcps_together_and_preflights_both() {
     );
 
     write_presets(&registry, &presets_toml.replace("Research", "Renamed"));
+    reload_fixture(&mut project).unwrap();
+    let rows = project.items();
+    let missing = &rows[&ResourceKind::Preset]["Research"];
+    assert!(!missing.defined);
+    let saved = missing.preset.as_ref().unwrap();
+    assert_eq!(saved.skills, selected.presets["Research"].skills);
+    assert_eq!(saved.mcps, selected.presets["Research"].mcps);
+    assert_eq!(saved.member_counts(&rows), (2, 2));
     // Disabling the missing preset still removes exactly the reviewed deployments.
     assert!(matches!(
         project.apply(intent(&project, false)).unwrap(),
@@ -136,6 +147,60 @@ fn unified_preset_toggles_skills_and_mcps_together_and_preflights_both() {
             .unwrap_or_default()
             .contains("mcp_servers.lookup")
     );
+}
+
+#[test]
+fn preset_repair_accepts_membership_changes_and_keeps_overrides() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let registry = temp.path().join("registry");
+    write_presets(
+        &registry,
+        "version = 1\n[presets.Core]\nmcps = ['old', 'shared']",
+    );
+    for id in ["old", "new", "shared"] {
+        write_server(
+            &registry,
+            id,
+            "version = 1\ntransport = 'stdio'\ncommand = 'test'",
+        );
+    }
+    let mut project = Project::with_registry(&root, Registry::default(), registry.clone()).unwrap();
+    initialize(&mut project, Request::enable_presets(["Core"]));
+    project.apply(Request::disable_mcps(["shared"])).unwrap();
+    let before = Manifest::load(&root).unwrap();
+    write_presets(
+        &registry,
+        "version = 1\n[presets.Core]\nmcps = ['new', 'shared']",
+    );
+    reload_fixture(&mut project).unwrap();
+    let rows = project.items();
+    let preset = &rows[&ResourceKind::Preset]["Core"];
+    assert!(preset.can_sync() && preset.repair);
+    let data = preset.preset.as_ref().unwrap();
+    assert!(data.added.mcps.contains("new"));
+    assert!(data.removed.mcps.contains("old"));
+    assert!(!rows[&ResourceKind::McpServer]["new"].selection.enabled);
+    assert!(rows[&ResourceKind::McpServer]["old"].selection.enabled);
+    assert_eq!(Manifest::load(&root).unwrap(), before);
+
+    let request = project.repair_item_request(ResourceKind::Preset, "Core".into());
+    assert!(matches!(
+        project.apply(request).unwrap(),
+        ApplyOutcome::Applied
+    ));
+    let after = Manifest::load(&root).unwrap();
+    assert_eq!(
+        after.presets["Core"].mcps,
+        ["new".into(), "shared".into()].into()
+    );
+    assert_eq!(after.mcps, before.mcps);
+    let rows = project.items();
+    assert!(!rows[&ResourceKind::Preset]["Core"].repair);
+    assert!(rows[&ResourceKind::McpServer]["new"].selection.enabled);
+    assert!(!rows[&ResourceKind::McpServer]["old"].selection.enabled);
+    assert!(!rows[&ResourceKind::McpServer]["shared"].selection.enabled);
 }
 
 #[test]
@@ -544,7 +609,7 @@ fn project_edits_apply_immediately_through_the_shared_engine() {
         Manifest::load(dir.path())
             .unwrap()
             .presets
-            .is_enabled("research")
+            .contains_key("research")
     );
     assert!(
         p.items()[&ResourceKind::McpServer]["lookup"]
@@ -555,7 +620,7 @@ fn project_edits_apply_immediately_through_the_shared_engine() {
 
     let saved = Manifest::load(dir.path()).unwrap();
     assert_eq!(
-        saved.presets.enabled_keys().collect::<Vec<_>>(),
+        saved.presets.keys().map(String::as_str).collect::<Vec<_>>(),
         ["research"]
     );
     assert_eq!(saved.mcps.disabled_keys().collect::<Vec<_>>(), ["lookup"]);
@@ -597,13 +662,7 @@ fn desktop_and_terminal_share_library_contract() {
     let local = root.join(".agents/skills/local");
     fs::create_dir_all(&local).unwrap();
     fs::write(local.join("SKILL.md"), "personal").unwrap();
-    let catalog = fixture_registry(
-        &[],
-        [agent_env::skill::Skill {
-            deployed_to: vec!["global".into()],
-            ..fixture_skill("lookup", &source)
-        }],
-    );
+    let catalog = fixture_registry(&[], [fixture_skill("lookup", &source)]);
     let registry = temp.path().join("agent-env");
     write_server(
         &registry,
@@ -629,8 +688,16 @@ mcps = ["lookup-service", "inherited"]
     let mut manifest = Manifest::default();
     manifest.mcps.disable("missing");
     manifest.mcps.disable("lookup-service");
-    manifest.presets.enable("retired");
-    manifest.presets.enable("work");
+    manifest
+        .presets
+        .insert("retired".into(), Default::default());
+    manifest.presets.insert(
+        "work".into(),
+        agent_env::project::PresetMembership {
+            skills: [].into(),
+            mcps: ["lookup-service".into(), "inherited".into()].into(),
+        },
+    );
     manifest.save(&root, &[]).unwrap();
     let mut desktop = Project::with_registry(&root, catalog.clone(), registry.clone()).unwrap();
     let mut terminal = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
@@ -638,14 +705,14 @@ mcps = ["lookup-service", "inherited"]
     let rows = desktop.items();
     assert_eq!(rows, terminal.items);
     // Expected filter membership is independent of either frontend.
-    for (kind, id, enabled, available, repair, global) in [
-        (Skill, "lookup", false, true, false, true),
-        (Skill, "local", false, false, false, false),
-        (Preset, "first", false, true, false, false),
-        (McpServer, "missing", false, false, true, false),
-        (McpServer, "lookup-service", false, false, false, false),
-        (Preset, "retired", true, false, true, false),
-        (Preset, "work", true, false, false, false),
+    for (kind, id, enabled, available, repair) in [
+        (Skill, "lookup", false, true, false),
+        (Skill, "local", false, false, false),
+        (Preset, "first", false, true, false),
+        (McpServer, "missing", false, false, true),
+        (McpServer, "lookup-service", false, false, false),
+        (Preset, "retired", true, false, true),
+        (Preset, "work", true, false, false),
     ] {
         let row = &rows[&kind][id];
 
@@ -654,7 +721,6 @@ mcps = ["lookup-service", "inherited"]
             (ProjectEnabled, enabled),
             (Available, available),
             (DriftedOrNeedRepair, repair),
-            (Global, global),
         ] {
             assert_eq!(row.matches(filter), expected, "{kind:?}/{id}/{filter:?}");
         }
@@ -853,7 +919,7 @@ fn server_status_counts_uninspected_targets_and_pending_recovery() {
         discarded_fields: vec![],
     });
     check(&plan, "Needs repair", true, true);
-    plan.files = vec![file("claude_code", DeploymentStatus::UnresolvedPreset)];
+    plan.files = vec![file("claude_code", DeploymentStatus::MissingDefinition)];
     check(&plan, "Needs repair", true, false);
 }
 

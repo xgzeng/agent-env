@@ -208,36 +208,19 @@ impl McpServerStatus {
 }
 
 pub(super) fn mcp_server_preset_names(app: &AppState, server_id: &str) -> Vec<String> {
-    let mut names: Vec<String> = app
-        .project
-        .registry()
-        .presets
-        .values()
-        .filter(|preset| preset.mcps.contains(server_id))
-        .map(|preset| preset.name.trim().to_owned())
-        .collect();
-    names.sort();
-    names
+    AppState::preset_names(&app.items, ResourceKind::McpServer, server_id)
+        .map(str::to_owned)
+        .collect()
 }
 
 fn mcp_server_active_preset_names(app: &AppState, server_id: &str) -> Vec<String> {
-    let mut names: Vec<String> = app
-        .project
-        .registry()
+    app.project
+        .manifest()
         .presets
         .iter()
-        .filter(|(preset_id, preset)| {
-            (app.project
-                .manifest()
-                .presets
-                .is_enabled(preset.name.trim())
-                || app.project.manifest().presets.is_enabled(preset_id))
-                && preset.mcps.contains(server_id)
-        })
-        .map(|(_, preset)| preset.name.trim().to_owned())
-        .collect();
-    names.sort();
-    names
+        .filter(|(_, p)| p.mcps.contains(server_id))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 struct SelectedStatusLine {
@@ -277,10 +260,7 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
         ListItem::McpServer { id, .. } => describe_mcp_server_status(app, id),
         ListItem::Preset { name, .. } => describe_preset_status(app, name),
         ListItem::VirtualGroup { .. } => no_selection_status(),
-        ListItem::Skill { name, .. } => describe_skill_status(
-            &app.project.state().skills[name],
-            app.project.state().any_missing_preset,
-        ),
+        ListItem::Skill { name, .. } => describe_skill_status(&app.project.state().skills[name]),
     }
 }
 
@@ -309,12 +289,18 @@ fn describe_preset_status(app: &AppState, name: &str) -> SelectedStatusLine {
             subject,
             status_label: "Missing Preset",
             status_color: Color::Red,
-            detail:
-                "enabled in .agent-env.toml, not found in local registry (stale cleanup paused)"
-                    .into(),
+            detail: "using saved membership from .agent-env.toml".into(),
         };
     }
 
+    if row.preset.as_ref().is_some_and(|preset| preset.changed()) {
+        return SelectedStatusLine {
+            subject,
+            status_label: "Membership changed",
+            status_color: Color::Yellow,
+            detail: "Review new and removed members with Enter. Press r to accept changes.".into(),
+        };
+    }
     let counts = preset_counts(app, name, &app.mcp_selection());
     let unavailable_mcps = app
         .item(ResourceKind::Preset, name)
@@ -459,7 +445,7 @@ fn describe_mcp_server_status(app: &AppState, id: &str) -> SelectedStatusLine {
     }
 }
 
-fn describe_skill_status(skill: &EvaluatedSkill, any_missing_preset: bool) -> SelectedStatusLine {
+fn describe_skill_status(skill: &EvaluatedSkill) -> SelectedStatusLine {
     let status_color = match skill.status {
         SkillStatus::EnabledInSync => Color::Green,
         SkillStatus::EnabledNeedRepair(_)
@@ -468,16 +454,9 @@ fn describe_skill_status(skill: &EvaluatedSkill, any_missing_preset: bool) -> Se
         SkillStatus::ConflictUnmanaged
         | SkillStatus::MissingFromLibrary
         | SkillStatus::Stale { .. } => Color::Red,
-        SkillStatus::GlobalOnly => Color::Cyan,
         SkillStatus::Unmanaged => Color::Gray,
         SkillStatus::DisabledOverride | SkillStatus::LibraryOnly => Color::DarkGray,
     };
-
-    let global_agents = skill
-        .catalog_entry
-        .as_ref()
-        .map(|c| c.deployed_to.join(", "))
-        .unwrap_or_default();
 
     let primary = match &skill.status {
         SkillStatus::ConflictUnmanaged => format!(
@@ -519,9 +498,7 @@ fn describe_skill_status(skill: &EvaluatedSkill, any_missing_preset: bool) -> Se
             "locally edited in .agents/skills/; press r to review overwrite".to_string()
         }
         SkillStatus::Stale { on_disk } => {
-            if any_missing_preset {
-                "no longer enabled; cleanup paused due to missing preset".to_string()
-            } else if *on_disk {
+            if *on_disk {
                 "no longer enabled; deployed copy remains on disk (r to clean up)".to_string()
             } else {
                 "no longer enabled; orphaned ledger/links remain (r to clean up)".to_string()
@@ -534,9 +511,6 @@ fn describe_skill_status(skill: &EvaluatedSkill, any_missing_preset: bool) -> Se
         SkillStatus::Unmanaged => format!(
             "project-local skill in .agents/skills/{} not managed by agent-env (read-only)",
             skill.name
-        ),
-        SkillStatus::GlobalOnly => format!(
-            "deployed globally ({global_agents}), not enabled in this project (Space to enable)"
         ),
         SkillStatus::LibraryOnly => {
             "available in central library, not enabled in this project (Space to enable)"
@@ -555,10 +529,6 @@ fn describe_skill_status(skill: &EvaluatedSkill, any_missing_preset: bool) -> Se
     if skill.embedded_git.is_some() {
         parts.push("embedded .git detected".to_string());
     }
-    if skill.is_global && !matches!(skill.status, SkillStatus::GlobalOnly) {
-        parts.push(format!("also global ({global_agents})"));
-    }
-
     SelectedStatusLine {
         subject: format!("S {}", skill.name),
         status_label: skill.status.label(),

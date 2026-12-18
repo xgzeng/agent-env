@@ -29,8 +29,6 @@ struct RawSkillsManagerSkill {
     tags: Vec<String>,
     source_type: Option<String>,
     source_ref: Option<String>,
-    #[serde(default)]
-    deployed_to: Vec<String>,
 }
 
 impl From<RawSkillsManagerSkill> for Skill {
@@ -42,7 +40,6 @@ impl From<RawSkillsManagerSkill> for Skill {
             tags: raw.tags,
             source_type: raw.source_type,
             source_ref: raw.source_ref,
-            deployed_to: raw.deployed_to,
         }
     }
 }
@@ -349,16 +346,15 @@ mod tests {
     }
 
     #[test]
-    fn skill_loading_ignores_manager_identity_and_enablement() {
+    fn skill_loading_ignores_manager_identity_enablement_and_deployments() {
         let raw: super::RawSkillsManagerSkill = serde_json::from_str(
-            r#"{"name":"sample","path":"/skills/sample","id":42,"enabled":null}"#,
+            r#"{"name":"sample","path":"/skills/sample","id":42,"enabled":null,"deployed_to":null}"#,
         )
         .unwrap();
         let skill = super::Skill::from(raw);
         assert_eq!(skill.name, "sample");
         assert_eq!(skill.path, std::path::Path::new("/skills/sample"));
         assert!(skill.tags.is_empty());
-        assert!(skill.deployed_to.is_empty());
     }
 
     #[test]
@@ -393,7 +389,6 @@ esac
         let catalog: Registry = load_catalog_with_paths(&home, &cli_path).unwrap();
         assert_eq!(catalog.skills.len(), 1);
         assert_eq!(catalog.skills["rust-review"].name, "rust-review");
-        assert_eq!(catalog.skills["rust-review"].deployed_to, vec!["codex"]);
 
         let log = fs::read_to_string(&log_file).unwrap();
         let lines: Vec<_> = log.lines().collect();

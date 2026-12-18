@@ -40,7 +40,6 @@ pub enum SkillStatus {
     Stale { on_disk: bool },
     DisabledOverride,
     Unmanaged,
-    GlobalOnly,
     LibraryOnly,
 }
 
@@ -83,7 +82,6 @@ impl SkillStatus {
             Self::Stale { .. } => "Stale",
             Self::DisabledOverride => "Disabled (Override)",
             Self::Unmanaged => "Unmanaged",
-            Self::GlobalOnly => "Global Only",
             Self::LibraryOnly => "Library Only",
         }
     }
@@ -122,7 +120,6 @@ pub struct EvaluatedSkill {
     pub deployed_hash: Option<String>,
     pub live_hash: Option<String>,
     pub embedded_git: Option<PathBuf>,
-    pub is_global: bool,
     pub desired_links: BTreeSet<String>,
     pub recorded_links: BTreeSet<String>,
     pub missing_links: Vec<String>,
@@ -136,7 +133,6 @@ pub struct ProjectState {
     pub project_root: PathBuf,
     pub resolved_presets: BTreeSet<String>,
     pub missing_presets: BTreeSet<String>,
-    pub any_missing_preset: bool,
     pub preset_members: BTreeMap<String, BTreeSet<String>>,
     pub effective_enabled: BTreeSet<String>,
     pub active_target_dirs: BTreeSet<String>,
@@ -146,13 +142,16 @@ pub struct ProjectState {
 }
 
 impl ProjectState {
-    /// Returns `true` iff `skill` is a member of at least one resolved enabled preset.
+    /// Returns `true` iff `skill` is a member of at least one saved preset.
     pub fn covered_by_enabled_preset(&self, skill: &str) -> bool {
-        self.resolved_presets.iter().any(|preset| {
-            self.preset_members
-                .get(preset)
-                .is_some_and(|members| members.contains(skill))
-        })
+        self.resolved_presets
+            .iter()
+            .chain(&self.missing_presets)
+            .any(|preset| {
+                self.preset_members
+                    .get(preset)
+                    .is_some_and(|members| members.contains(skill))
+            })
     }
 
     /// Returns all managed paths (canonical dirs + active/recorded symlinks) for Git inspection.
@@ -199,11 +198,15 @@ pub fn evaluate_project(
     manifest: &Manifest,
     ledger: &StateLedger,
 ) -> Result<ProjectState> {
-    let preset_members = build_preset_members(registry);
+    let mut preset_members = build_preset_members(registry);
+    preset_members.extend(
+        manifest
+            .presets
+            .iter()
+            .map(|(key, members)| (key.clone(), members.skills.clone())),
+    );
     let (resolved_presets, missing_presets) = classify_manifest_presets(registry, manifest);
-    let any_missing_preset = !missing_presets.is_empty();
-    let (covering_presets, effective_enabled) =
-        compute_effective_skills(manifest, &resolved_presets, &preset_members);
+    let (covering_presets, effective_enabled) = compute_effective_skills(manifest);
     let (agents, active_target_dirs) = evaluate_agents(manifest);
 
     let local_skills_dir = project_root.join(".agents").join("skills");
@@ -225,7 +228,6 @@ pub fn evaluate_project(
         covering_presets: &covering_presets,
         active_target_dirs: &active_target_dirs,
         local_unmanaged_candidates: &local_unmanaged_candidates,
-        any_missing_preset,
     };
     let mut skills = BTreeMap::new();
     for name in skill_names {
@@ -237,7 +239,6 @@ pub fn evaluate_project(
         project_root: project_root.to_path_buf(),
         resolved_presets,
         missing_presets,
-        any_missing_preset,
         preset_members,
         effective_enabled,
         active_target_dirs,
@@ -267,7 +268,7 @@ fn classify_manifest_presets(
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut resolved = BTreeSet::new();
     let mut missing = BTreeSet::new();
-    for p in manifest.presets.enabled_keys() {
+    for p in manifest.presets.keys().map(String::as_str) {
         if let Some((_, preset)) = registry.and_then(|reg| reg.find_preset(p)) {
             resolved.insert(preset.name.trim().to_owned());
         } else {
@@ -279,20 +280,16 @@ fn classify_manifest_presets(
 
 fn compute_effective_skills(
     manifest: &Manifest,
-    resolved_presets: &BTreeSet<String>,
-    preset_members: &BTreeMap<String, BTreeSet<String>>,
 ) -> (BTreeMap<String, Vec<String>>, BTreeSet<String>) {
     let mut covering_presets: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut effective_enabled = BTreeSet::new();
-    for preset_name in resolved_presets {
-        if let Some(members) = preset_members.get(preset_name) {
-            for member in members {
-                covering_presets
-                    .entry(member.clone())
-                    .or_default()
-                    .push(preset_name.clone());
-                effective_enabled.insert(member.clone());
-            }
+    for (preset_name, members) in &manifest.presets {
+        for member in &members.skills {
+            covering_presets
+                .entry(member.clone())
+                .or_default()
+                .push(preset_name.clone());
+            effective_enabled.insert(member.clone());
         }
     }
     for explicit in manifest.skills.enabled_keys() {
@@ -402,7 +399,6 @@ struct SkillEvalContext<'a> {
     covering_presets: &'a BTreeMap<String, Vec<String>>,
     active_target_dirs: &'a BTreeSet<String>,
     local_unmanaged_candidates: &'a BTreeSet<String>,
-    any_missing_preset: bool,
 }
 
 fn evaluate_skill(ctx: &SkillEvalContext<'_>, name: String) -> Result<EvaluatedSkill> {
@@ -462,12 +458,7 @@ fn evaluate_skill(ctx: &SkillEvalContext<'_>, name: String) -> Result<EvaluatedS
         && obsolete_links.is_empty()
         && recorded_links == desired_links;
     let covered = ctx.covering_presets.contains_key(&name);
-    let is_disabled_override =
-        !in_eff && ctx.manifest.skills.is_disabled(&name) && (covered || ctx.any_missing_preset);
-    let is_global = catalog_entry
-        .as_ref()
-        .is_some_and(|s| !s.deployed_to.is_empty());
-
+    let is_disabled_override = !in_eff && ctx.manifest.skills.is_disabled(&name) && covered;
     let status = classify_skill_status(SkillClassificationInput {
         in_eff,
         in_lib,
@@ -475,7 +466,6 @@ fn evaluate_skill(ctx: &SkillEvalContext<'_>, name: String) -> Result<EvaluatedS
         in_ledger,
         is_disabled_override,
         is_unmanaged_candidate: ctx.local_unmanaged_candidates.contains(&name),
-        is_global,
         links_ok,
         live_hash: live_hash.as_deref(),
         central_hash: central_hash.as_deref(),
@@ -506,7 +496,6 @@ fn evaluate_skill(ctx: &SkillEvalContext<'_>, name: String) -> Result<EvaluatedS
         deployed_hash,
         live_hash,
         embedded_git,
-        is_global,
         desired_links,
         recorded_links,
         missing_links,
@@ -551,7 +540,6 @@ struct SkillClassificationInput<'a> {
     in_ledger: bool,
     is_disabled_override: bool,
     is_unmanaged_candidate: bool,
-    is_global: bool,
     links_ok: bool,
     live_hash: Option<&'a str>,
     central_hash: Option<&'a str>,
@@ -619,8 +607,6 @@ fn classify_skill_status(input: SkillClassificationInput<'_>) -> SkillStatus {
         SkillStatus::DisabledOverride
     } else if input.on_disk && input.is_unmanaged_candidate {
         SkillStatus::Unmanaged
-    } else if !input.on_disk && input.is_global {
-        SkillStatus::GlobalOnly
     } else {
         SkillStatus::LibraryOnly
     }
@@ -645,7 +631,7 @@ mod tests {
 
     use super::{RepairReason, SkillProvenance, SkillStatus, evaluate_project};
 
-    fn make_skill(lib_root: &Path, name: &str, body: &str, deployed_to: &[&str]) -> Skill {
+    fn make_skill(lib_root: &Path, name: &str, body: &str) -> Skill {
         let dir = lib_root.join(name);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("SKILL.md"), body).unwrap();
@@ -656,12 +642,11 @@ mod tests {
             tags: vec![],
             source_type: Some("local".to_string()),
             source_ref: None,
-            deployed_to: deployed_to.iter().map(|s| s.to_string()).collect(),
         }
     }
 
     #[test]
-    fn evaluate_project_covers_all_11_statuses_shared_dirs_and_reserved_staging_exclusion() {
+    fn evaluate_project_covers_all_statuses_shared_dirs_and_reserved_staging_exclusion() {
         let tmp = TempDir::new().unwrap();
         let proj = tmp.path().join("proj");
         let lib = tmp.path().join("lib");
@@ -672,17 +657,16 @@ mod tests {
         let catalog = Registry {
             installed_agents: ["antigravity".into(), "codex".into(), "claude_code".into()].into(),
             skills: Registry::index_skills([
-                make_skill(&lib, "s-in-sync", "# Sync\n", &["codex"]),
-                make_skill(&lib, "s-missing-dir", "# MissingDir\n", &[]),
-                make_skill(&lib, "s-adopt", "# Adopt\n", &[]),
-                make_skill(&lib, "s-ledger-repair", "# Repair\n", &[]),
-                make_skill(&lib, "s-link-repair", "# LinkRepair\n", &[]),
-                make_skill(&lib, "s-conflict", "# Conflict\n", &[]),
-                make_skill(&lib, "s-outdated", "# Outdated v2\n", &[]),
-                make_skill(&lib, "s-modified", "# Modified\n", &[]),
-                make_skill(&lib, "s-override", "# Override\n", &[]),
-                make_skill(&lib, "s-global", "# Global\n", &["codex"]),
-                make_skill(&lib, "s-library", "# Library\n", &[]),
+                make_skill(&lib, "s-in-sync", "# Sync\n"),
+                make_skill(&lib, "s-missing-dir", "# MissingDir\n"),
+                make_skill(&lib, "s-adopt", "# Adopt\n"),
+                make_skill(&lib, "s-ledger-repair", "# Repair\n"),
+                make_skill(&lib, "s-link-repair", "# LinkRepair\n"),
+                make_skill(&lib, "s-conflict", "# Conflict\n"),
+                make_skill(&lib, "s-outdated", "# Outdated v2\n"),
+                make_skill(&lib, "s-modified", "# Modified\n"),
+                make_skill(&lib, "s-override", "# Override\n"),
+                make_skill(&lib, "s-library", "# Library\n"),
             ]),
             ..Registry::default()
         };
@@ -698,8 +682,12 @@ mod tests {
         );
 
         let mut manifest = Manifest::default();
-        manifest.presets.enable("Rust");
-        manifest.presets.enable("GhostPreset");
+        manifest
+            .presets
+            .insert("Rust".into(), (&registry.presets["rust"]).into());
+        manifest
+            .presets
+            .insert("GhostPreset".into(), Default::default());
         for skill in [
             "s-missing-from-lib",
             "s-missing-dir",
@@ -731,7 +719,7 @@ mod tests {
             }
         };
 
-        // 1. EnabledInSync (+ Global badge + via Rust provenance)
+        // 1. EnabledInSync (+ via Rust provenance)
         let d_sync = proj.join(".agents/skills/s-in-sync");
         fs::create_dir_all(&d_sync).unwrap();
         fs::write(d_sync.join("SKILL.md"), "# Sync\n").unwrap();
@@ -848,7 +836,6 @@ mod tests {
 
         let state = evaluate_project(&proj, &catalog, Some(&registry), &manifest, &ledger).unwrap();
 
-        assert!(state.any_missing_preset);
         assert!(state.missing_presets.contains("GhostPreset"));
         assert!(state.resolved_presets.contains("Rust"));
         assert!(state.active_target_dirs.contains(".claude/skills"));
@@ -866,7 +853,6 @@ mod tests {
             SkillStatus::MissingFromLibrary
         );
         assert_eq!(state.skills["s-in-sync"].status, SkillStatus::EnabledInSync);
-        assert!(state.skills["s-in-sync"].is_global);
         assert_eq!(
             state.skills["s-in-sync"].provenance,
             SkillProvenance::ViaPresets(vec!["Rust".into()])
@@ -920,7 +906,6 @@ mod tests {
                 .skills
                 .contains_key(".agent-env-old-s-in-sync-0123456789abcdef")
         );
-        assert_eq!(state.skills["s-global"].status, SkillStatus::GlobalOnly);
         assert_eq!(state.skills["s-library"].status, SkillStatus::LibraryOnly);
     }
 }

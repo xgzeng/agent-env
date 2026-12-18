@@ -67,33 +67,37 @@ fn append_preset_preview(app: &AppState, name: &str, lines: &mut Vec<Line<'_>>) 
             "Enabled in project: {}",
             row.selection.enabled
         )));
-        if let Some(preset) = &row.preset {
-            lines.push(Line::from(""));
-            lines.push(Line::from("Member skills (S):"));
-            if preset.skills.is_empty() {
-                lines.push(Line::from("  (none)"));
-            }
-            for member in &preset.skills {
-                let st = app
-                    .project
-                    .state()
-                    .skills
-                    .get(member)
-                    .map_or("Missing from Library", |s| s.status.label());
-                lines.push(Line::from(format!("  - S {member}: {st}")));
-            }
-            lines.push(Line::from(""));
-            append_mcp_preset_members(app, &preset.mcps, lines);
+    }
+    if let Some(preset) = &row.preset {
+        lines.push(Line::from(""));
+        lines.push(Line::from("Member skills (S):"));
+        if preset.skills.is_empty() {
+            lines.push(Line::from("  (none)"));
         }
+        for member in &preset.skills {
+            let st = app
+                .project
+                .state()
+                .skills
+                .get(member)
+                .map_or("Missing from Library", |s| s.status.label());
+            lines.push(Line::from(format!(
+                "  - S {member}{}: {st}",
+                preset.change_label(ResourceKind::Skill, member)
+            )));
+        }
+        lines.push(Line::from(""));
+        append_mcp_preset_members(app, preset, lines);
     }
 }
 
 fn append_mcp_preset_members(
     app: &AppState,
-    members: &std::collections::BTreeSet<String>,
+    preset: &agent_env::project::PresetData,
     lines: &mut Vec<Line<'_>>,
 ) {
     lines.push(Line::from("Member servers (M):"));
+    let members = &preset.mcps;
     if members.is_empty() {
         lines.push(Line::from("  (none)"));
         return;
@@ -109,8 +113,9 @@ fn append_mcp_preset_members(
             None => "",
         };
         lines.push(Line::from(format!(
-            "  - M {}: {st}{health_suffix}",
-            app.mcp_server_name(member)
+            "  - M {}{}: {st}{health_suffix}",
+            app.mcp_server_name(member),
+            preset.change_label(ResourceKind::McpServer, member)
         )));
     }
 }
@@ -241,12 +246,6 @@ fn append_skill_preview(app: &AppState, name: &str, lines: &mut Vec<Line<'_>>) {
         }
         if !cat.tags.is_empty() {
             lines.push(Line::from(format!("Tags: {}", cat.tags.join(", "))));
-        }
-        if !cat.deployed_to.is_empty() {
-            lines.push(Line::from(format!(
-                "Global deployments: {}",
-                cat.deployed_to.join(", ")
-            )));
         }
     }
     lines.push(Line::from(format!(

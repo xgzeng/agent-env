@@ -99,6 +99,13 @@ fn build_table_row(
     mcp_selection: &McpSelection,
     item: &ListItem,
 ) -> (usize, Row<'static>) {
+    let change = |parent: &Option<String>, kind, id: &str| {
+        parent
+            .as_ref()
+            .and_then(|name| app.item(ResourceKind::Preset, name))
+            .and_then(|row| row.preset.as_ref())
+            .map_or("", |data| data.change_label(kind, id))
+    };
     match item {
         ListItem::Preset { name, .. } => preset_row(app, mcp_selection, item, name),
         ListItem::VirtualGroup { name } => (
@@ -111,8 +118,15 @@ fn build_table_row(
                     .style(Style::default().fg(Color::DarkGray)),
             ]),
         ),
-        ListItem::McpServer { id, .. } => mcp_server_row(app, mcp_selection, id),
-        ListItem::Skill { name, .. } => skill_row(app, name),
+        ListItem::McpServer { id, preset } => mcp_server_row(
+            app,
+            mcp_selection,
+            id,
+            change(preset, ResourceKind::McpServer, id),
+        ),
+        ListItem::Skill { name, preset } => {
+            skill_row(app, name, change(preset, ResourceKind::Skill, name))
+        }
     }
 }
 
@@ -137,6 +151,8 @@ fn preset_row(
         )
     } else if !row.defined {
         ("Missing".into(), Style::default().fg(Color::Red))
+    } else if row.preset.as_ref().is_some_and(|p| p.changed()) {
+        ("Changed".into(), Style::default().fg(Color::Yellow))
     } else {
         let counts = preset_counts(app, name, mcp_selection);
         (
@@ -156,10 +172,19 @@ fn preset_row(
     )
 }
 
-fn mcp_server_row(app: &AppState, mcp_selection: &McpSelection, id: &str) -> (usize, Row<'static>) {
+fn mcp_server_row(
+    app: &AppState,
+    mcp_selection: &McpSelection,
+    id: &str,
+    change: &str,
+) -> (usize, Row<'static>) {
     let row = &app.items[&ResourceKind::McpServer][id];
     let server = app.project.registry().mcp_servers.get(id);
-    let (plain, line) = member_name_cell('M', Color::LightBlue, app.mcp_server_name(id));
+    let (plain, line) = member_name_cell(
+        'M',
+        Color::LightBlue,
+        &format!("{}{change}", app.mcp_server_name(id)),
+    );
     let (enabled_char, enabled_color) = if !row.editable {
         ("—", Color::DarkGray)
     } else if mcp_selection.enabled_servers.contains(id) {
@@ -195,7 +220,7 @@ fn mcp_server_row(app: &AppState, mcp_selection: &McpSelection, id: &str) -> (us
     )
 }
 
-fn skill_row(app: &AppState, name: &str) -> (usize, Row<'static>) {
+fn skill_row(app: &AppState, name: &str, change: &str) -> (usize, Row<'static>) {
     let skill = &app.project.state().skills[name];
     let row = &app.items[&ResourceKind::Skill][name];
     let (enabled_char, enabled_color) = if !row.editable {
@@ -214,9 +239,7 @@ fn skill_row(app: &AppState, name: &str) -> (usize, Row<'static>) {
         SkillStatus::Stale { .. } => ("Stale", Color::Red),
         SkillStatus::DisabledOverride => ("Override", Color::DarkGray),
         SkillStatus::Unmanaged => ("Unmanaged", Color::Gray),
-        SkillStatus::EnabledInSync | SkillStatus::GlobalOnly | SkillStatus::LibraryOnly => {
-            ("", Color::DarkGray)
-        }
+        SkillStatus::EnabledInSync | SkillStatus::LibraryOnly => ("", Color::DarkGray),
     };
     let desc = skill
         .catalog_entry
@@ -224,7 +247,7 @@ fn skill_row(app: &AppState, name: &str) -> (usize, Row<'static>) {
         .and_then(|i| i.description.as_deref())
         .unwrap_or("")
         .replace('\n', " ");
-    let (plain, line) = member_name_cell('S', Color::Green, name);
+    let (plain, line) = member_name_cell('S', Color::Green, &format!("{name}{change}"));
     (
         plain.chars().count(),
         Row::new(vec![

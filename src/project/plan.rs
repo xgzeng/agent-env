@@ -312,7 +312,6 @@ impl Focus {
     fn for_request(
         request: &Request,
         snapshot: &ProjectSnapshot,
-        target: &ProjectState,
         manifest: &Manifest,
     ) -> Option<Self> {
         if matches!(request.refresh, Refresh::All)
@@ -324,7 +323,7 @@ impl Focus {
             .registry()
             .and_then(registry::RegistryLoad::registry);
         let mut focus = Self::default();
-        let mut include = |kind, name: &str, disabling| match kind {
+        let mut include = |kind, name: &str| match kind {
             ResourceKind::Skill => {
                 focus.skills.insert(name.to_owned());
             }
@@ -332,49 +331,31 @@ impl Focus {
                 focus.mcps.insert(name.to_owned());
             }
             ResourceKind::Preset => {
-                if let Some((_, preset)) = registry.and_then(|reg| reg.find_preset(name)) {
+                let key = registry
+                    .and_then(|reg| reg.find_preset(name))
+                    .map_or(name, |(_, p)| p.name.trim());
+                for preset in [
+                    snapshot.manifest.presets.get(key),
+                    manifest.presets.get(key),
+                ]
+                .into_iter()
+                .flatten()
+                {
                     focus.skills.extend(preset.skills.iter().cloned());
                     focus.mcps.extend(preset.mcps.iter().cloned());
-                } else if disabling
-                    && snapshot.state.any_missing_preset
-                    && !target.any_missing_preset
-                {
-                    focus.skills.extend(
-                        snapshot
-                            .ledger
-                            .deployed
-                            .keys()
-                            .filter(|id| !target.effective_enabled.contains(*id))
-                            .cloned(),
-                    );
-                    if let Some(reg) = registry {
-                        let selected = manifest.mcp_selection(reg);
-                        focus
-                            .mcps
-                            .extend(snapshot.owned_mcp_keys().into_iter().filter(|key| {
-                                !selected
-                                    .enabled_servers
-                                    .iter()
-                                    .any(|id| reg.server_key(id) == key)
-                            }));
-                    }
                 }
             }
         };
         for edit in &request.edits {
             match edit {
-                Edit::Set {
-                    kind,
-                    name,
-                    enabled,
-                } => include(*kind, name, !enabled),
+                Edit::Set { kind, name, .. } => include(*kind, name),
                 Edit::Gitignore { .. } => (),
                 _ => return None,
             }
         }
         if let Refresh::Items(items) = &request.refresh {
             for (kind, name) in items {
-                include(*kind, name, false);
+                include(*kind, name);
             }
         }
         if let Some(reg) = registry {
@@ -396,7 +377,6 @@ fn plan_skill_ops(
     canonical_root: &Path,
     ledger: &StateLedger,
     target_state: &ProjectState,
-    manifest: &Manifest,
     focus: Option<&Focus>,
     options: &EditOutcome,
     protected: &[PathBuf],
@@ -523,56 +503,41 @@ fn plan_skill_ops(
                 }
             }
             SkillStatus::Stale { on_disk } => {
-                let explicit_disable = options.explicit_disable_skills.contains(name);
-                if super::selection::retain_unresolved(
-                    false,
-                    target_state.any_missing_preset,
-                    explicit_disable || manifest.skills.is_disabled(name),
-                ) {
-                    warnings.push(format!(
-                        "Deferred stale cleanup for '{name}' because enabled preset(s) are missing from catalog"
-                    ));
-                } else {
-                    if let Err(hb) = check_containment(&canonical_dest, canonical_root, protected) {
+                if let Err(hb) = check_containment(&canonical_dest, canonical_root, protected) {
+                    hard_blockers.push(hb);
+                }
+                let mut links_to_unlink = skill.recorded_links.clone();
+                for dir in &target_state.active_target_dirs {
+                    let rel = format!("{dir}/{name}");
+                    if let Err(hb) =
+                        check_containment(&project_root.join(&rel), canonical_root, protected)
+                    {
                         hard_blockers.push(hb);
                     }
-                    let mut links_to_unlink = skill.recorded_links.clone();
-                    for dir in &target_state.active_target_dirs {
-                        let rel = format!("{dir}/{name}");
-                        if let Err(hb) =
-                            check_containment(&project_root.join(&rel), canonical_root, protected)
-                        {
-                            hard_blockers.push(hb);
-                        }
-                        links_to_unlink.insert(rel);
-                    }
-                    if *on_disk {
-                        let live = skill.live_hash.as_deref().unwrap_or("");
-                        let dep = skill.deployed_hash.as_deref().unwrap_or("");
-                        let matches_central =
-                            skill.central_hash.as_deref().is_some_and(|c| c == live);
-                        if live != dep && !matches_central {
-                            confirmable_blockers.push(ConfirmableBlocker::LocalEditLoss {
-                                skill: name.clone(),
-                                path: canonical_dest.clone(),
-                                live_hash: live.to_string(),
-                            });
-                        }
-                        push_embedded_git_blocker(skill, &canonical_dest, confirmable_blockers);
-                    }
-                    skill_ops.push(PlannedSkillOp::without_enabled_links(
-                        name.clone(),
-                        SkillOpKind::GuardedRemove {
-                            on_disk: *on_disk,
-                            links_to_unlink,
-                        },
-                    ));
+                    links_to_unlink.insert(rel);
                 }
+                if *on_disk {
+                    let live = skill.live_hash.as_deref().unwrap_or("");
+                    let dep = skill.deployed_hash.as_deref().unwrap_or("");
+                    let matches_central = skill.central_hash.as_deref().is_some_and(|c| c == live);
+                    if live != dep && !matches_central {
+                        confirmable_blockers.push(ConfirmableBlocker::LocalEditLoss {
+                            skill: name.clone(),
+                            path: canonical_dest.clone(),
+                            live_hash: live.to_string(),
+                        });
+                    }
+                    push_embedded_git_blocker(skill, &canonical_dest, confirmable_blockers);
+                }
+                skill_ops.push(PlannedSkillOp::without_enabled_links(
+                    name.clone(),
+                    SkillOpKind::GuardedRemove {
+                        on_disk: *on_disk,
+                        links_to_unlink,
+                    },
+                ));
             }
-            SkillStatus::DisabledOverride
-            | SkillStatus::Unmanaged
-            | SkillStatus::GlobalOnly
-            | SkillStatus::LibraryOnly => {}
+            SkillStatus::DisabledOverride | SkillStatus::Unmanaged | SkillStatus::LibraryOnly => {}
         }
         if confirmable_blockers.len() > previous && focus.is_some_and(|f| !f.skills.contains(name))
         {
@@ -632,8 +597,6 @@ fn plan_request(
 
     let mut target_manifest = initial_manifest.clone();
     let manifest_exists = snapshot.manifest_exists;
-    let deployed_skills: BTreeSet<String> = ledger.deployed.keys().cloned().collect();
-    let owned_mcps = snapshot.owned_mcp_keys();
     let registry_path = snapshot.native.as_ref().map(|(path, _)| path.as_path());
     let mut edit_out = apply_request(
         request,
@@ -642,8 +605,6 @@ fn plan_request(
             catalog,
             registry_load: snapshot.registry(),
             registry_path,
-            deployed_skills: &deployed_skills,
-            owned_mcps: &owned_mcps,
             manifest_exists,
         },
     );
@@ -684,18 +645,17 @@ fn plan_request(
     if !target_state.missing_presets.is_empty() {
         let missing_list: Vec<_> = target_state.missing_presets.iter().cloned().collect();
         warnings.push(format!(
-            "Missing Preset(s) in registry: {}; passive removals are deferred",
+            "Missing Preset(s) in registry: {}; using saved membership",
             missing_list.join(", ")
         ));
     }
 
-    let focus = Focus::for_request(request, snapshot, &target_state, &target_manifest);
+    let focus = Focus::for_request(request, snapshot, &target_manifest);
     let skill_ops = plan_skill_ops(
         project_root,
         &canonical_root,
         ledger,
         &target_state,
-        &target_manifest,
         focus.as_ref(),
         &edit_out,
         protected,
@@ -864,7 +824,6 @@ mod tests {
                 tags: vec![],
                 source_type: None,
                 source_ref: None,
-                deployed_to: vec![],
             }
         };
         Registry {
@@ -900,7 +859,13 @@ mod tests {
 
         // Enable preset Rust
         let mut m = Manifest::default();
-        m.presets.enable("Rust");
+        m.presets.insert(
+            "Rust".into(),
+            crate::project::PresetMembership {
+                skills: ["rust-best".into(), "rust-review".into()].into(),
+                mcps: [].into(),
+            },
+        );
         m.save(&proj, &[]).unwrap();
 
         // Enable skill already covered by preset -> manifest no-op!
@@ -980,12 +945,24 @@ mod tests {
 
         // Manifest has MissingPreset + Rust + override on rust-review
         let mut m = Manifest::default();
-        m.presets.enable("MissingPreset");
-        m.presets.enable("Rust");
+        m.presets.insert(
+            "MissingPreset".into(),
+            crate::project::PresetMembership {
+                skills: ["from-missing".into()].into(),
+                mcps: [].into(),
+            },
+        );
+        m.presets.insert(
+            "Rust".into(),
+            crate::project::PresetMembership {
+                skills: ["rust-best".into(), "rust-review".into()].into(),
+                mcps: [].into(),
+            },
+        );
         m.skills.disable("rust-review");
         m.save(&proj, &[]).unwrap();
 
-        // Ledger has stale skill from MissingPreset
+        // The saved preset still selects this skill despite its missing definition.
         let mut ledger = StateLedger::default();
         ledger.deployed.insert(
             "from-missing".into(),
@@ -997,7 +974,7 @@ mod tests {
         );
         ledger.save(&acquire_lock(&proj), &[]).unwrap();
 
-        // Disabling Rust while MissingPreset remains preserves skills.disabled and defers stale cleanup!
+        // Disabling Rust preserves the exclusion and the other preset’s saved skill.
         let plan = plan_mutation_with_registry_and_protected(
             &proj,
             &catalog,

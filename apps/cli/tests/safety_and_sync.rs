@@ -175,7 +175,7 @@ skills = ["jeff-skill"]
             .success()
     );
 
-    // (a) Missing Preset reported & deployed Rust skills (plus deferred jeff-skill while Rust is missing) preserved
+    // (a) Missing Preset reported & only the saved Rust members are retained
     let st_out = ws.run_cli(&["status"]);
     assert!(String::from_utf8_lossy(&st_out.stdout).contains("Missing Preset(s): Rust"));
     assert!(
@@ -188,7 +188,7 @@ skills = ["jeff-skill"]
             .join(".codex/skills/rust-best-practices")
             .is_symlink()
     );
-    assert!(ws.project.join(".agents/skills/jeff-skill").is_dir());
+    assert!(!ws.project.join(".agents/skills/jeff-skill").exists());
 
     // (b) rust-review remains preserved in [skills] disabled
     let manifest = Manifest::load(&ws.project).unwrap();
@@ -252,6 +252,10 @@ skills = ["rust-best-practices", "rust-review", "rust-extra"]
     );
     assert!(ws.run_cli(&["sync"]).status.success());
 
+    assert!(!ws.project.join(".agents/skills/rust-extra").exists());
+    let list = ws.run_cli(&["preset", "list"]);
+    assert!(String::from_utf8_lossy(&list.stdout).contains("[New] skill rust-extra"));
+    assert!(ws.run_cli(&["preset", "enable", "Rust"]).status.success());
     let loaded_reg = registry::load(&reg_path).unwrap();
     let state = evaluate_project(
         &ws.project,
@@ -279,7 +283,7 @@ skills = ["rust-best-practices", "rust-review", "rust-extra"]
     );
     assert!(!ws.project.join(".agents/skills/jeff-skill").exists());
 
-    // Preset drops rust-extra -> clean member cleaned up on sync
+    // Preset drops rust-extra. Sync preserves it until membership is refreshed.
     let dropped = Registry {
         installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([ws.add_central_skill("rust-best-practices", "# Best\n")]),
@@ -293,6 +297,10 @@ skills = ["rust-best-practices"]
 "#,
     );
     assert!(ws.run_cli(&["sync"]).status.success());
+    assert!(ws.project.join(".agents/skills/rust-extra").exists());
+    let list = ws.run_cli(&["preset", "list"]);
+    assert!(String::from_utf8_lossy(&list.stdout).contains("[Removed] skill rust-extra"));
+    assert!(ws.run_cli(&["preset", "enable", "Rust"]).status.success());
     assert!(!ws.project.join(".agents/skills/rust-extra").exists());
 }
 
@@ -480,6 +488,9 @@ fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() 
 
     ws.write_presets("version = 1\n[presets.P]\n");
 
+    assert!(ws.run_cli(&["enable", "s"]).status.success());
+    assert!(Manifest::load(&ws.project).unwrap().skills.is_empty());
+    assert!(ws.run_cli(&["preset", "enable", "P"]).status.success());
     assert!(ws.run_cli(&["enable", "s"]).status.success());
     let m2 = Manifest::load(&ws.project).unwrap();
     assert!(!m2.skills.is_disabled("s"));

@@ -95,6 +95,11 @@ agent-env enable local-search
 agent-env preset enable Research
 ```
 
+Enabling a preset saves its skill and MCP names in `.agent-env.toml`. The
+project keeps those members even if the registry preset changes or disappears.
+Review additions and removals with `agent-env preset list`, then run
+`agent-env preset enable Research` again to accept the changes.
+
 MCP deployment supports Codex and Claude Code on Linux and macOS, and
 Google Antigravity CLI on Linux. [Compatibility matrix](docs/02_DESIGN.md#94-target-verification-and-open-design-work)
 

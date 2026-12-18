@@ -52,9 +52,6 @@ pub enum Command {
         /// Show only effectively enabled project skills.
         #[arg(long)]
         enabled: bool,
-        /// Show only skills with global deployments.
-        #[arg(long)]
-        global: bool,
         /// Show only drifted or repair-needed skills.
         #[arg(long)]
         drifted: bool,
@@ -251,7 +248,6 @@ fn dispatch(ctx: &mut CliContext, command: Command) -> anyhow::Result<()> {
         Command::Status => cmd_status(ctx),
         Command::List {
             enabled,
-            global,
             drifted,
             preset,
             tag,
@@ -259,7 +255,6 @@ fn dispatch(ctx: &mut CliContext, command: Command) -> anyhow::Result<()> {
             ctx,
             render::SkillListFilter {
                 enabled_only: enabled,
-                global_only: global,
                 drifted_only: drifted,
                 preset: preset.as_deref(),
                 tag: tag.as_deref(),

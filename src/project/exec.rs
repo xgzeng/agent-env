@@ -17,12 +17,12 @@ use crate::fs_ops::{
 use crate::project::git::{compute_managed_ignore_entries, remove_gitignore_block, sync_gitignore};
 
 use crate::project::ledger::{DeployedSkill, StateLedger, now_utc_rfc3339};
-use crate::project::manifest::ToggleMap;
 use crate::project::plan::{
     GitignorePlan, PlannedMutation, PlannedSkillOp, SkillOpKind,
     plan_mutation_with_registry_and_protected,
 };
 use crate::registry::Registry;
+use std::collections::BTreeMap;
 
 /// Summary of applied changes returned by a successful transaction commit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -291,17 +291,16 @@ fn revalidate_under_lock(
 
 // Compare only the keys changed by replay, preserving concurrent independent edits.
 fn same_manifest_edit(a: &PlannedMutation, b: &PlannedMutation) -> bool {
-    fn delta<'a>(
-        before: &'a ToggleMap,
-        after: &'a ToggleMap,
-    ) -> impl Iterator<Item = (&'a String, Option<bool>, Option<bool>)> {
+    fn delta<'a, T: PartialEq>(
+        before: &'a BTreeMap<String, T>,
+        after: &'a BTreeMap<String, T>,
+    ) -> impl Iterator<Item = (&'a String, Option<&'a T>, Option<&'a T>)> {
         before
-            .0
             .keys()
-            .chain(after.0.keys().filter(|key| !before.0.contains_key(*key)))
+            .chain(after.keys().filter(|key| !before.contains_key(*key)))
             .filter_map(|key| {
-                let old = before.0.get(key).map(|entry| entry.enabled);
-                let new = after.0.get(key).map(|entry| entry.enabled);
+                let old = before.get(key);
+                let new = after.get(key);
                 (old != new).then_some((key, old, new))
             })
     }
@@ -318,13 +317,9 @@ fn same_manifest_edit(a: &PlannedMutation, b: &PlannedMutation) -> bool {
             .eq(replay.agents.difference(&fresh.agents))
         && (old.gitignore != new.gitignore).then_some(new.gitignore)
             == (fresh.gitignore != replay.gitignore).then_some(replay.gitignore)
-        && [
-            (&old.skills, &new.skills, &fresh.skills, &replay.skills),
-            (&old.mcps, &new.mcps, &fresh.mcps, &replay.mcps),
-            (&old.presets, &new.presets, &fresh.presets, &replay.presets),
-        ]
-        .into_iter()
-        .all(|(a, b, c, d)| delta(a, b).eq(delta(c, d)))
+        && delta(&old.skills.0, &new.skills.0).eq(delta(&fresh.skills.0, &replay.skills.0))
+        && delta(&old.mcps.0, &new.mcps.0).eq(delta(&fresh.mcps.0, &replay.mcps.0))
+        && delta(&old.presets, &new.presets).eq(delta(&fresh.presets, &replay.presets))
 }
 
 #[derive(Default)]
@@ -675,7 +670,6 @@ mod tests {
                 tags: vec![],
                 source_type: None,
                 source_ref: None,
-                deployed_to: vec![],
             }
         };
         Registry {

@@ -76,7 +76,7 @@ fn project_mcp_status_card(
             r.selection.enabled
                 && r.preset
                     .as_ref()
-                    .is_some_and(|preset| preset.contains_member(ResourceKind::McpServer, id))
+                    .is_some_and(|preset| preset.saved_member(ResourceKind::McpServer, id))
         })
         .map(|(_, r)| {
             (

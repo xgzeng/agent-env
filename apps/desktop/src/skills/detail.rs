@@ -134,45 +134,25 @@ fn skill_metadata_card(
         meta_card = meta_card.child(ui::kv_custom_row("Presets", META_LABEL_WIDTH, false, pills));
     }
 
-    if let Some(skill) = skill {
-        if !skill.tags.is_empty() {
-            let mut pills = view().flex_row().flex_wrap().items_center().gap(px(6.0));
-            for tag in &skill.tags {
-                pills = pills.child(
-                    view()
-                        .px_2()
-                        .py(px(2.0))
-                        .rounded_md()
-                        .bg(ui::WORKSPACE_SURFACE)
-                        .child(
-                            text(format!("#{tag}"))
-                                .text_size(px(12.0))
-                                .text_color(|| theme().muted_foreground),
-                        ),
-                );
-            }
-            meta_card = meta_card.child(ui::kv_custom_row("Tags", META_LABEL_WIDTH, false, pills));
+    if let Some(skill) = skill
+        && !skill.tags.is_empty()
+    {
+        let mut pills = view().flex_row().flex_wrap().items_center().gap(px(6.0));
+        for tag in &skill.tags {
+            pills = pills.child(
+                view()
+                    .px_2()
+                    .py(px(2.0))
+                    .rounded_md()
+                    .bg(ui::WORKSPACE_SURFACE)
+                    .child(
+                        text(format!("#{tag}"))
+                            .text_size(px(12.0))
+                            .text_color(|| theme().muted_foreground),
+                    ),
+            );
         }
-
-        if skill.deployed_to.is_empty() {
-            meta_card = meta_card.child(ui::kv_row(
-                "Global deployments",
-                META_LABEL_WIDTH,
-                "None".into(),
-            ));
-        } else {
-            let mut agents_row = view().flex_row().flex_wrap().items_center().gap(px(6.0));
-            for agent_key in &skill.deployed_to {
-                let display_name = agent_env::agent::display_name(agent_key);
-                agents_row = agents_row.child(ui::agent_badge(agent_key, display_name));
-            }
-            meta_card = meta_card.child(ui::kv_custom_row(
-                "Global deployments",
-                META_LABEL_WIDTH,
-                false,
-                agents_row,
-            ));
-        }
+        meta_card = meta_card.child(ui::kv_custom_row("Tags", META_LABEL_WIDTH, false, pills));
     }
 
     for (field, value) in extra_frontmatter {
@@ -245,7 +225,7 @@ fn project_status_card(
             r.selection.enabled
                 && r.preset
                     .as_ref()
-                    .is_some_and(|preset| preset.contains_member(ResourceKind::Skill, id))
+                    .is_some_and(|preset| preset.saved_member(ResourceKind::Skill, id))
         })
         .map(|(_, r)| {
             (

@@ -291,7 +291,7 @@ fn skill_command_preserves_v2_mcp_selections() {
     fs::create_dir(&project).unwrap();
 
     let mut manifest = Manifest::default();
-    manifest.presets.enable("tools");
+    manifest.presets.insert("tools".into(), Default::default());
     manifest.mcps.enable("shared-server");
     manifest.mcps.disable("missing-server");
     manifest.save(&project, &[]).unwrap();
@@ -393,7 +393,7 @@ fn mcp_cli_previews_adopts_and_reconciles_unified_workflows() {
     fs::write(
         Manifest::path_in(&project),
         format!(
-            "{}\n[presets]\ntools = true\n",
+            "{}\n[presets.tools]\nmcps = ['example']\n",
             String::from_utf8(initial_manifest).unwrap()
         ),
     )
@@ -571,7 +571,14 @@ fn selection_matches_both_catalogs_and_unifies_presets() {
     assert!(load().mcps.disabled_keys().next().is_none());
 
     ok(&["preset", "enable", "Core"]);
-    assert_eq!(load().presets.enabled_keys().collect::<Vec<_>>(), ["Core"]);
+    assert_eq!(
+        load()
+            .presets
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["Core"]
+    );
     let report = ok(&["preset", "list"]);
     assert!(report.contains("[x] Core (2/2 active)"), "{report}");
     ok(&["disable", "alpha"]);
@@ -652,7 +659,11 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
     run(&two, &["enable", "original-name"]);
     let one_manifest = Manifest::load(&one).unwrap();
     assert_eq!(
-        one_manifest.presets.enabled_keys().collect::<Vec<_>>(),
+        one_manifest
+            .presets
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
         ["tools", "uncertain"]
     );
     assert!(one_manifest.mcps.is_empty());
@@ -683,7 +694,7 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
     )
     .unwrap();
     let preview = run(&one, &["sync", "--dry-run"]);
-    assert!(preview.contains("Create MCP server 'updated-name'"));
+    assert!(!preview.contains("Create MCP server 'updated-name'"));
     assert!(preview.contains("missing preset 'uncertain'"));
     assert!(!preview.contains("Remove MCP server 'local'"));
     assert!(!preview.contains("Remove MCP server 'original-name'"));
@@ -693,6 +704,8 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
             .contains("local-tool")
     );
     let preview = run(&one, &["preset", "disable", "uncertain"]);
+    assert!(!preview.contains("Remove MCP server 'original-name'"));
+    let preview = run(&one, &["preset", "enable", "tools"]);
     assert!(preview.contains("Remove MCP server 'local'"));
     assert!(preview.contains("Remove MCP server 'original-name'"));
     assert!(preview.contains("Create MCP server 'updated-name'"));
@@ -778,7 +791,13 @@ fn mcp_blocks_mixed_capabilities_and_shares_the_skill_project_lock() {
     };
     let mut manifest = Manifest::default();
     manifest.agents.insert("codex".into());
-    manifest.presets.enable("pair");
+    manifest.presets.insert(
+        "pair".into(),
+        agent_env::project::PresetMembership {
+            skills: [].into(),
+            mcps: ["normal".into(), "renamed".into()].into(),
+        },
+    );
     manifest.save(&project, &[]).unwrap();
     let files_before = fs::read_dir(&project).unwrap().count();
     let manifest_before = fs::read(project.join(".agent-env.toml")).unwrap();
@@ -1004,7 +1023,8 @@ fn canonical_agents_keep_mcp_deployments_after_uninstall() {
         Manifest::load(&project)
             .unwrap()
             .presets
-            .enabled_keys()
+            .keys()
+            .map(String::as_str)
             .collect::<Vec<_>>(),
         ["Core"]
     );

@@ -88,7 +88,6 @@ impl fmt::Debug for FilePlan {
 pub enum DeploymentStatus {
     InSync,
     MissingDefinition,
-    UnresolvedPreset,
     UnmanagedConflict,
     RecoveryConflict,
     ConfirmationRequired,
@@ -103,7 +102,6 @@ impl DeploymentStatus {
             Self::ConfirmationRequired => "Confirmation required",
             Self::InSync => "In sync",
             Self::MissingDefinition => "Retained (missing definition)",
-            Self::UnresolvedPreset => "Retained (unresolved preset)",
             Self::UnmanagedConflict => "Unmanaged conflict",
             Self::RecoveryConflict => "Recovery conflict",
             Self::UnsupportedMapping => "Unsupported mapping",
@@ -297,7 +295,7 @@ fn plan_from(
         }
     };
 
-    let needs_registry = manifest.presets.has_enabled()
+    let needs_registry = manifest.presets.values().any(|p| !p.mcps.is_empty())
         || manifest.mcps.has_enabled()
         || state.owned.values().any(|owned| !owned.is_empty());
     let empty = Registry::default();
@@ -348,11 +346,6 @@ fn plan_from(
         .iter()
         .map(|id| registry.server_key(id).to_owned())
         .collect();
-    let disabled_keys: BTreeSet<String> = selection
-        .disabled_servers
-        .iter()
-        .map(|id| registry.server_key(id).to_owned())
-        .collect();
     for adapter in agent::mcp_agents() {
         let key = adapter.key();
         let wants = plan.eligible_targets.contains(key);
@@ -368,8 +361,6 @@ fn plan_from(
             owned,
             desired: &desired,
             selected: &selected_keys,
-            unresolved_preset: !selection.missing_presets.is_empty(),
-            disabled: &disabled_keys,
         };
         match inspect(adapter).and_then(|inspected| {
             plan_agent(inputs, inspected, &mut plan.blockers, &mut plan.warnings)
@@ -390,8 +381,6 @@ struct AgentPlanInputs<'a> {
     owned: BTreeMap<String, OwnedEntry>,
     desired: &'a BTreeMap<String, &'a McpServer>,
     selected: &'a BTreeSet<String>,
-    unresolved_preset: bool,
-    disabled: &'a BTreeSet<String>,
 }
 
 struct PlannedEntry {
@@ -483,19 +472,9 @@ fn plan_removed_server(
     file: &mut FilePlan,
     blockers: &mut Vec<String>,
 ) -> Option<PlannedEntry> {
-    if inputs.wants
-        && crate::project::selection::retain_unresolved(
-            inputs.selected.contains(id),
-            inputs.unresolved_preset,
-            inputs.disabled.contains(id),
-        )
-    {
-        let status = if inputs.selected.contains(id) {
-            DeploymentStatus::MissingDefinition
-        } else {
-            DeploymentStatus::UnresolvedPreset
-        };
-        file.statuses.insert(id.to_owned(), status);
+    if inputs.wants && inputs.selected.contains(id) {
+        file.statuses
+            .insert(id.to_owned(), DeploymentStatus::MissingDefinition);
         return None;
     }
     if !inputs.capabilities.removal {
@@ -744,7 +723,13 @@ bearer_token_env_var = "FIXTURE_TOKEN"
         write_reg("agent-mail");
 
         let mut manifest = Manifest::new(["codex".into(), "claude_code".into()].into());
-        manifest.presets.enable("Core");
+        manifest.presets.insert(
+            "Core".into(),
+            crate::project::PresetMembership {
+                skills: [].into(),
+                mcps: ["agent-mail".into()].into(),
+            },
+        );
 
         let lock = match ProjectLock::try_acquire(&project, &[]).unwrap() {
             LockOutcome::Acquired(lock) => lock,
@@ -766,8 +751,9 @@ bearer_token_env_var = "FIXTURE_TOKEN"
         let state = State::load(&project, &[]).unwrap();
         assert!(state.owned["codex"].contains_key("agent-mail"));
 
-        // Rename server in registry -> next sync atomically removes old entry and writes new one.
+        // Refresh the saved membership after renaming the server.
         write_reg("mail-hub");
+        manifest.presets.get_mut("Core").unwrap().mcps = ["mail-hub".into()].into();
         let rename = plan(&project, &reg_dir, &manifest, &[]);
         assert!(rename.blockers.is_empty(), "{:?}", rename.blockers);
         for file in &rename.files {

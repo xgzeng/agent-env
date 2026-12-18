@@ -185,7 +185,7 @@ fn acceptance_4_concurrency_locked_replay_and_tui_re_preflight() {
         Manifest::load(&ws3.project)
             .unwrap()
             .presets
-            .is_enabled("P")
+            .contains_key("P")
     );
 
     // Lock contention test via ProjectLock (even with --force, Phase 3a aborts on LockHeld)

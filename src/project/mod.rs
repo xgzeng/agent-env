@@ -20,7 +20,7 @@ pub use edit::{Edit, Refresh, Request, resolve_cli_items};
 pub use exec::{CommitOutcome, ExecutionSummary, commit_mutation};
 pub use items::{ItemSelection, PresetData, ProjectItem, ProjectItems, StatusFilter, TargetStatus};
 pub use ledger::StateLedger;
-pub use manifest::Manifest;
+pub use manifest::{Manifest, PresetMembership};
 pub use plan::ProjectSnapshot;
 pub use plan::{
     GitignorePlan, PlannedMutation, PlannedSkillOp, SkillOpKind, plan_mutation,

@@ -123,7 +123,7 @@ impl Request {
         })
     }
 
-    /// Repairs/refreshes a single project item (`Preset`, `Skill`, or `McpServer`) without changing selection.
+    /// Repairs one item. For an enabled preset this also accepts current registry membership.
     #[must_use]
     pub fn repair(kind: ResourceKind, name: impl Into<String>) -> Self {
         Self {
@@ -265,14 +265,8 @@ pub fn resolve_cli_items(
         let in_skills = catalog.find_skill(name).is_some()
             || (!enabled && (manifest.skills.contains(name) || state.skills.contains_key(name)));
 
-        let in_registry = loaded_reg.is_some_and(|reg| {
-            reg.resolve_server_id(name).is_some()
-                || (!enabled
-                    && manifest.presets.enabled_keys().any(|key| {
-                        reg.find_preset(key)
-                            .is_some_and(|(_, preset)| preset.mcps.contains(name))
-                    }))
-        });
+        let in_registry = loaded_reg.is_some_and(|reg| reg.resolve_server_id(name).is_some())
+            || (!enabled && manifest.presets.values().any(|p| p.mcps.contains(name)));
         let configured_mcp = manifest.mcps.contains(name)
             || (!enabled && owned_mcps.contains(name))
             || loaded_reg.is_some_and(|reg| {
@@ -317,7 +311,6 @@ pub fn resolve_cli_items(
 pub(crate) struct EditOutcome {
     pub ensure_manifest_saved: bool,
     pub explicit_disable_skills: BTreeSet<String>,
-    pub explicit_disable_mcps: BTreeSet<String>,
     pub update_all: bool,
     pub update_skills: BTreeSet<String>,
     pub gitignore_override: Option<GitignorePlan>,
@@ -329,8 +322,6 @@ pub(crate) struct EditContext<'a> {
     pub catalog: &'a Registry,
     pub registry_load: Option<&'a RegistryLoad>,
     pub registry_path: Option<&'a Path>,
-    pub deployed_skills: &'a BTreeSet<String>,
-    pub owned_mcps: &'a BTreeSet<String>,
     pub manifest_exists: bool,
 }
 
@@ -394,6 +385,9 @@ pub(crate) fn apply_request(
                     },
                     ResourceKind::Preset => {
                         if let Some((_, preset)) = loaded_reg.and_then(|reg| reg.find_preset(id)) {
+                            if let Some(saved) = manifest.presets.get_mut(preset.name.trim()) {
+                                *saved = preset.into();
+                            }
                             out.update_skills.extend(preset.skills.iter().cloned());
                         }
                     }
@@ -436,7 +430,7 @@ fn apply_set(
                 if reg_id != canonical {
                     manifest.presets.remove(reg_id);
                 }
-                manifest.presets.enable(canonical.to_owned());
+                manifest.presets.insert(canonical.to_owned(), preset.into());
             } else {
                 manifest.presets.remove(name);
                 if let Some((reg_id, preset)) = loaded_reg.and_then(|reg| reg.find_preset(name)) {
@@ -459,14 +453,11 @@ fn apply_set(
                 }
                 out.explicit_disable_skills.remove(name);
                 let covered = covered_by_preset(manifest, loaded_reg, ResourceKind::Skill, name);
-                set_override(&mut manifest.skills, name, true, covered, false);
+                set_override(&mut manifest.skills, name, true, covered);
             } else {
                 out.explicit_disable_skills.insert(name.to_owned());
                 let covered = covered_by_preset(manifest, loaded_reg, ResourceKind::Skill, name);
-                let any_missing = has_missing_preset(manifest, loaded_reg);
-                let retained = any_missing
-                    && (ctx.deployed_skills.contains(name) || manifest.skills.is_disabled(name));
-                set_override(&mut manifest.skills, name, false, covered, retained);
+                set_override(&mut manifest.skills, name, false, covered);
             }
         }
         ResourceKind::McpServer => {
@@ -502,14 +493,13 @@ fn apply_set(
                         if name != canonical {
                             manifest.mcps.remove(name);
                         }
-                        out.explicit_disable_mcps.remove(&canonical);
                         let covered = covered_by_preset(
                             manifest,
                             Some(reg),
                             ResourceKind::McpServer,
                             &canonical,
                         );
-                        set_override(&mut manifest.mcps, &canonical, true, covered, false);
+                        set_override(&mut manifest.mcps, &canonical, true, covered);
                     }
                 }
             } else {
@@ -522,14 +512,9 @@ fn apply_set(
                 if name != canonical {
                     manifest.mcps.remove(name);
                 }
-                out.explicit_disable_mcps.insert(canonical.clone());
                 let covered =
                     covered_by_preset(manifest, loaded_reg, ResourceKind::McpServer, &canonical);
-                let any_missing = has_missing_preset(manifest, loaded_reg);
-                let retained = any_missing
-                    && (ctx.owned_mcps.contains(&canonical)
-                        || manifest.mcps.is_disabled(&canonical));
-                set_override(&mut manifest.mcps, &canonical, false, covered, retained);
+                set_override(&mut manifest.mcps, &canonical, false, covered);
             }
         }
     }
@@ -538,18 +523,7 @@ fn apply_set(
 /// Unified override rule shared by skills and MCP servers:
 /// if `desired` matches what presets already provide (`inherited`), remove any explicit entry;
 /// otherwise store `desired` explicitly.
-pub(crate) fn set_override(
-    map: &mut ToggleMap,
-    name: &str,
-    desired: bool,
-    covered: bool,
-    retained_by_missing_preset: bool,
-) {
-    let inherited = if desired {
-        covered
-    } else {
-        covered || retained_by_missing_preset
-    };
+pub(crate) fn set_override(map: &mut ToggleMap, name: &str, desired: bool, inherited: bool) {
     if desired == inherited {
         map.remove(name);
     } else if desired {
@@ -565,28 +539,14 @@ fn covered_by_preset(
     kind: ResourceKind,
     name: &str,
 ) -> bool {
-    let Some(registry) = registry else {
-        return false;
-    };
-    manifest.presets.enabled_keys().any(|preset_key| {
-        registry
-            .find_preset(preset_key)
-            .is_some_and(|(_, preset)| match kind {
-                ResourceKind::Skill => preset.skills.contains(name),
-                ResourceKind::McpServer => preset
-                    .mcps
-                    .iter()
-                    .any(|id| id == name || registry.server_key(id) == name),
-                ResourceKind::Preset => false,
-            })
+    manifest.presets.values().any(|preset| match kind {
+        ResourceKind::Skill => preset.skills.contains(name),
+        ResourceKind::McpServer => preset
+            .mcps
+            .iter()
+            .any(|id| id == name || registry.is_some_and(|reg| reg.server_key(id) == name)),
+        ResourceKind::Preset => false,
     })
-}
-
-fn has_missing_preset(manifest: &Manifest, registry: Option<&Registry>) -> bool {
-    manifest
-        .presets
-        .enabled_keys()
-        .any(|preset_key| registry.is_none_or(|reg| reg.find_preset(preset_key).is_none()))
 }
 
 #[cfg(test)]
@@ -595,27 +555,23 @@ mod tests {
     use crate::project::manifest::ToggleMap;
 
     #[test]
-    fn set_override_removes_redundant_entries_and_preserves_missing_preset_exclusions() {
+    fn set_override_removes_redundant_entries() {
         let mut map = ToggleMap::default();
 
         // Direct enable when not covered -> true
-        set_override(&mut map, "item", true, false, false);
+        set_override(&mut map, "item", true, false);
         assert!(map.is_enabled("item"));
 
         // Disable when not covered and not retained -> removed
-        set_override(&mut map, "item", false, false, false);
+        set_override(&mut map, "item", false, false);
         assert!(!map.contains("item"));
 
         // Disable when covered by preset -> false override
-        set_override(&mut map, "item", false, true, false);
+        set_override(&mut map, "item", false, true);
         assert!(map.is_disabled("item"));
 
         // Re-enable when covered by preset -> override removed (inherits from preset)
-        set_override(&mut map, "item", true, true, false);
+        set_override(&mut map, "item", true, true);
         assert!(!map.contains("item"));
-
-        // Disable when missing preset retains deployment -> false override
-        set_override(&mut map, "item", false, false, true);
-        assert!(map.is_disabled("item"));
     }
 }

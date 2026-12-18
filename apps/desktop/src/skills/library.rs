@@ -41,8 +41,6 @@ fn preset_filter_select(presets: Vec<String>, filter: Signal<Filter>) -> impl In
 fn skill_card(ui: &Ui, skill: &Skill, presets: &[String]) -> impl IntoElement + use<> {
     let name = skill.name.clone();
     let description = non_empty_description(skill.description.as_deref());
-    let is_global = !skill.deployed_to.is_empty();
-    let global_count = skill.deployed_to.len();
     let source = skill.source_type.clone();
     let presets = presets.to_vec();
     let tags = skill.tags.clone();
@@ -55,13 +53,6 @@ fn skill_card(ui: &Ui, skill: &Skill, presets: &[String]) -> impl IntoElement + 
     );
 
     let mut badges = view().flex_row().items_center().gap(px(6.0));
-    if is_global {
-        badges = badges.child(ui::pill_badge(
-            "GLOBAL",
-            ui::SUCCESS_SURFACE,
-            ui::SUCCESS_FOREGROUND,
-        ));
-    }
     if let Some(src) = source.as_deref().filter(|s| !s.trim().is_empty()) {
         badges = badges.child(ui::pill_badge(
             src.to_uppercase(),
@@ -152,15 +143,6 @@ fn skill_card(ui: &Ui, skill: &Skill, presets: &[String]) -> impl IntoElement + 
                 ),
         );
     }
-    footer = footer.child(view().flex_1());
-    if is_global {
-        footer = footer.child(
-            text(ui::plural(global_count, "global agent", "global agents"))
-                .text_size(px(11.5))
-                .text_color(|| theme().muted_foreground),
-        );
-    }
-
     view()
         .key(name)
         .flex_1()
@@ -218,10 +200,6 @@ pub(super) fn library_page(
 
     let total = skills.len();
     let preset_count = registry.map_or(0, |r| r.presets.len());
-    let global_count = skills
-        .iter()
-        .filter(|(s, _)| !s.deployed_to.is_empty())
-        .count();
     let in_presets_count = skills.iter().filter(|(_, p)| !p.is_empty()).count();
     let standalone_count = total - in_presets_count;
 
@@ -241,7 +219,7 @@ pub(super) fn library_page(
                 )
                 .child(
                     text(format!(
-                        "{} · {} · {global_count} deployed globally · browse-only from Skills Manager",
+                        "{} · {} · browse-only from Skills Manager",
                         ui::plural(total, "skill", "skills"),
                         ui::plural(preset_count, "preset", "presets"),
                     ))
@@ -274,11 +252,6 @@ pub(super) fn library_page(
                 format!("All · {total}"),
                 current.scope == ScopeFilter::All,
                 move || filter.update(|f| f.scope = ScopeFilter::All),
-            ))
-            .child(ui::filter_chip(
-                format!("Global · {global_count}"),
-                current.scope == ScopeFilter::Global,
-                move || filter.update(|f| f.scope = ScopeFilter::Global),
             ))
             .child(ui::filter_chip(
                 format!("In presets · {in_presets_count}"),

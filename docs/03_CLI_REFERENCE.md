@@ -48,7 +48,7 @@ or `$HOME/.config/agent-env/` otherwise (with sibling advisory lockfile
 
 Renaming a server in the desktop app renames `mcps/<old>.toml` to
 `mcps/<new>.toml` and updates referencing presets atomically; renaming a preset
-re-keys `[presets.<name>]` in `presets.toml`.
+re-keys `[presets.<name>]` in `presets.toml`. These edits leave project snapshots unchanged.
 
 The empty `.agent-env.lock` coordinates writers. Local deployment records live
 in `.agent-env.state.toml`. The managed ignore block covers these files,
@@ -101,7 +101,7 @@ blockers. Use `sync --dry-run` to preview the full reconciliation plan.
 ### list
 
 ```text
-agent-env list [--enabled] [--global] [--drifted] [--preset <NAME>] [--tag <TAG>]
+agent-env list [--enabled] [--drifted] [--preset <NAME>] [--tag <TAG>]
 ```
 
 Plain `list` shows skills, unified presets, MCP servers, and MCP deployment
@@ -113,9 +113,8 @@ condition to match.
 | Skill filter | Matches |
 | --- | --- |
 | `--enabled` | Skills selected for the project, including those enabled through a preset. |
-| `--global` | Skills with a global deployment in Skills Manager. |
 | `--drifted` | Skills with stale or outdated copies, local edits, unmanaged conflicts, missing library entries, or repairs pending. |
-| `--preset <NAME>` | Skills in the named `agent-env` preset from `presets.toml`. |
+| `--preset <NAME>` | Saved skill members of an enabled preset, or current registry members for an unselected preset. |
 | `--tag <TAG>` | Skills with the specified Skills Manager tag. |
 
 ### enable and disable
@@ -133,8 +132,7 @@ removed.
 
 For either kind of item, enabling clears an exclusion and adds a direct
 selection only when no enabled preset supplies the item. Disabling removes
-the direct selection and records an exclusion if a preset covers the item
-or an unresolved preset could retain its deployment. A blocker on a requested
+the direct selection and records an exclusion if a saved preset covers the item. A blocker on a requested
 item prevents saving the batch. Removing edited copies or overwriting edited
 managed connections requires `--force`.
 
@@ -146,14 +144,18 @@ agent-env preset enable <PRESET>...
 agent-env preset disable <PRESET>...
 ```
 
-`preset list` shows all unified presets from `presets.toml` and their project
-skill and MCP member counts. `preset enable` and `preset disable` match presets
-in `presets.toml` by exact name.
+`preset list` shows active counts, marks registry changes as `[New]` and
+`[Removed]`, and lists saved members when a preset is missing.
 
-Both commands reconcile skills and MCP servers immediately. Disabling a
-preset preserves direct selections and explicit overrides. A missing enabled
-preset pauses passive removals. Disabling the last missing preset allows
-cleanup of orphaned deployments, subject to the usual review.
+`preset enable` saves the current skill and MCP member names under
+`[presets.<name>]` in `.agent-env.toml`. The table itself enables the preset.
+Run the command again to accept membership changes. The TUI offers `r` on
+the preset and the desktop project offers **Update preset**.
+
+`preset disable` removes the saved table, even for a missing preset. Direct
+selections, exclusions and other presets remain intact. Both commands
+reconcile the project immediately. A missing preset continues to supply
+its saved members and allows unrelated cleanup.
 
 ### sync
 
@@ -163,15 +165,14 @@ agent-env sync [--update] [--dry-run]
 
 Reconciles both skills (copies, symlinks, and skill deployment records) and MCP
 (agent-native MCP entries and ownership records). Both domains must pass
-preflight before project changes begin. Projects with no active presets/MCP
+preflight before project changes begin. Projects with no saved preset MCP members or direct MCP
 selections, no managed MCP entries, and no pending MCP recovery skip MCP
 reconciliation cleanly.
 
 Full sync reviews every item. Missing selected definitions retain existing
 deployments on eligible targets with a warning. `--update` also refreshes
-outdated or modified skill copies. Replacing local edits requires approval. Every
-`sync` uses the current `mcps/<name>.toml` and `presets.toml` definitions for
-MCP servers and preset membership.
+outdated or modified skill copies. Replacing local edits requires approval. Both sync modes use current MCP
+definitions and keep the project’s saved preset membership.
 
 `--dry-run` reports planned actions, warnings, and blockers. It performs zero
 project writes and takes no project lock. A hard blocker makes the preview

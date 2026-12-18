@@ -30,7 +30,6 @@ pub(super) fn skill_presets(
 pub(crate) enum ScopeFilter {
     #[default]
     All,
-    Global,
     InPresets,
     Standalone,
 }
@@ -47,7 +46,6 @@ impl Filter {
     pub(crate) fn matches(&self, skill: &Skill, presets: &[String]) -> bool {
         let scope_ok = match self.scope {
             ScopeFilter::All => true,
-            ScopeFilter::Global => !skill.deployed_to.is_empty(),
             ScopeFilter::InPresets => !presets.is_empty(),
             ScopeFilter::Standalone => presets.is_empty(),
         };
@@ -206,7 +204,7 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn sample_skill(name: &str, desc: Option<&str>, tags: &[&str], deployed_to: &[&str]) -> Skill {
+    fn sample_skill(name: &str, desc: Option<&str>, tags: &[&str]) -> Skill {
         Skill {
             name: name.into(),
             description: desc.map(str::to_owned),
@@ -214,51 +212,45 @@ mod tests {
             tags: tags.iter().map(|t| (*t).to_owned()).collect(),
             source_type: Some("local".into()),
             source_ref: None,
-            deployed_to: deployed_to.iter().map(|a| (*a).to_owned()).collect(),
         }
     }
 
     #[test]
     fn filter_matches_scope_preset_tag_and_query() {
-        let global_in_preset = sample_skill(
+        let in_preset = sample_skill(
             "rust-best-practices",
             Some("Write idiomatic Rust"),
             &["rust", "lint"],
-            &["codex"],
         );
-        let standalone = sample_skill("de-slopify", Some("Polish public copy"), &["writing"], &[]);
+        let standalone = sample_skill("de-slopify", Some("Polish public copy"), &["writing"]);
         let rust_presets = vec!["Rust".to_owned()];
         let no_presets: Vec<String> = Vec::new();
 
         let mut filter = Filter::default();
-        assert!(filter.matches(&global_in_preset, &rust_presets));
+        assert!(filter.matches(&in_preset, &rust_presets));
         assert!(filter.matches(&standalone, &no_presets));
 
-        filter.scope = ScopeFilter::Global;
-        assert!(filter.matches(&global_in_preset, &rust_presets));
-        assert!(!filter.matches(&standalone, &no_presets));
-
         filter.scope = ScopeFilter::InPresets;
-        assert!(filter.matches(&global_in_preset, &rust_presets));
+        assert!(filter.matches(&in_preset, &rust_presets));
         assert!(!filter.matches(&standalone, &no_presets));
 
         filter.scope = ScopeFilter::Standalone;
-        assert!(!filter.matches(&global_in_preset, &rust_presets));
+        assert!(!filter.matches(&in_preset, &rust_presets));
         assert!(filter.matches(&standalone, &no_presets));
 
         filter.scope = ScopeFilter::All;
         filter.preset = Some("Rust".into());
-        assert!(filter.matches(&global_in_preset, &rust_presets));
+        assert!(filter.matches(&in_preset, &rust_presets));
         assert!(!filter.matches(&standalone, &no_presets));
 
         filter.preset = None;
         filter.tag = Some("writing".into());
-        assert!(!filter.matches(&global_in_preset, &rust_presets));
+        assert!(!filter.matches(&in_preset, &rust_presets));
         assert!(filter.matches(&standalone, &no_presets));
 
         filter.tag = None;
         filter.query = "idiomatic".into();
-        assert!(filter.matches(&global_in_preset, &rust_presets));
+        assert!(filter.matches(&in_preset, &rust_presets));
         assert!(!filter.matches(&standalone, &no_presets));
     }
 }

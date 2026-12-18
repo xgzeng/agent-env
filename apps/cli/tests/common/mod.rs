@@ -132,7 +132,6 @@ impl TestWorkspace {
             tags: vec![],
             source_type: Some("local".to_string()),
             source_ref: None,
-            deployed_to: vec![],
         }
     }
 
@@ -174,7 +173,6 @@ impl TestWorkspace {
                         "tags": skill.tags,
                         "source_type": skill.source_type,
                         "source_ref": skill.source_ref,
-                        "deployed_to": skill.deployed_to,
                     })
                 })
                 .collect(),

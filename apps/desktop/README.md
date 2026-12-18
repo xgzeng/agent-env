@@ -37,9 +37,9 @@ The sidebar's **Library** section lists **Skills** above **MCP**, showing the
 installed skill count on the right. Click the sidebar toggle button (or press
 `Ctrl+B` / `Cmd+B`) to hide or show the sidebar; its state is remembered across
 launches. Open **Skills** to search and filter your
-central Skills Manager catalog by scope (`All`, `Global`, `In presets`,
+central Skills Manager catalog by scope (`All`, `In presets`,
 `Standalone`), preset, or tag. Click any skill card to inspect its metadata,
-global agent deployments, frontmatter, and rendered `SKILL.md` documentation.
+frontmatter, and rendered `SKILL.md` documentation.
 Under **Presets**, Skills Manager presets (`S`) open a read-only member list,
 while presets that share an exact name with an MCP preset (`S+M`) combine the
 editable MCP preset with a read-only **Skills** member list. All Skill Library

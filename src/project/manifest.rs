@@ -164,6 +164,23 @@ impl ToggleMap {
     }
 }
 
+/// Membership accepted by the project when a preset was enabled or refreshed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PresetMembership {
+    pub skills: BTreeSet<String>,
+    pub mcps: BTreeSet<String>,
+}
+
+impl From<&crate::preset::Preset> for PresetMembership {
+    fn from(preset: &crate::preset::Preset) -> Self {
+        Self {
+            skills: preset.skills.clone(),
+            mcps: preset.mcps.clone(),
+        }
+    }
+}
+
 /// Declarative project manifest stored at `<project-root>/.agent-env.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -173,8 +190,8 @@ pub struct Manifest {
     #[serde(default = "default_gitignore")]
     pub gitignore: bool,
     /// Enabled presets shared across Skills and MCP.
-    #[serde(default, skip_serializing_if = "ToggleMap::is_empty")]
-    pub presets: ToggleMap,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub presets: BTreeMap<String, PresetMembership>,
     /// Explicit skill selections (`true`) and overrides (`false`).
     #[serde(default, skip_serializing_if = "ToggleMap::is_empty")]
     pub skills: ToggleMap,
@@ -213,7 +230,7 @@ impl Default for Manifest {
         Self {
             version: default_version(),
             gitignore: true,
-            presets: ToggleMap::default(),
+            presets: BTreeMap::new(),
             skills: ToggleMap::default(),
             mcps: ToggleMap::default(),
             agents: BTreeSet::new(),
@@ -294,6 +311,24 @@ impl Manifest {
                 path.display(),
                 CURRENT_MANIFEST_VERSION
             );
+        }
+
+        for (name, preset) in &manifest.presets {
+            if !crate::preset::valid_preset_name(name)
+                || preset
+                    .skills
+                    .iter()
+                    .any(|skill| crate::fs_ops::validate_skill_name(skill).is_err())
+                || preset
+                    .mcps
+                    .iter()
+                    .any(|server| !crate::mcp::valid_id(server))
+            {
+                bail!(
+                    "invalid preset or member name in '{}' for preset {name:?}",
+                    path.display()
+                );
+            }
         }
 
         Ok(Some(manifest))
@@ -396,8 +431,8 @@ mod tests {
 
         // Deterministic sorted keys and preservation of unknown items
         let mut m = Manifest::default();
-        m.presets.enable("Rust");
-        m.presets.enable("Alpha");
+        m.presets.insert("Rust".into(), Default::default());
+        m.presets.insert("Alpha".into(), Default::default());
         m.skills.enable("zeta");
         m.skills.enable("unknown-skill");
         m.skills.enable("alpha");
@@ -410,7 +445,7 @@ mod tests {
 
         m.save(&proj, &[]).unwrap();
         let raw = fs::read_to_string(Manifest::path_in(&proj)).unwrap();
-        assert!(raw.contains("[presets]\nAlpha = true\nRust = true"));
+        assert!(raw.find("[presets.Alpha]").unwrap() < raw.find("[presets.Rust]").unwrap());
         assert!(raw.contains(
             "[skills]\na = false\nalpha = true\nb = false\nunknown-skill = true\nzeta = true"
         ));
@@ -420,7 +455,11 @@ mod tests {
         let reloaded = Manifest::load(&proj).unwrap();
         assert_eq!(reloaded, m);
         assert_eq!(
-            reloaded.presets.enabled_keys().collect::<Vec<_>>(),
+            reloaded
+                .presets
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
             vec!["Alpha", "Rust"]
         );
         assert_eq!(
@@ -462,12 +501,12 @@ mod tests {
             r#"
 version = 1
 
-[presets]
-Rust = true
-search = { enabled = true }
+[presets.Rust]
+skills = ["alpha", "beta"]
+mcps = ["local"]
 
-[presets.extra]
-enabled = false
+[presets.search]
+mcps = ["remote"]
 
 [skills]
 alpha = true
@@ -488,9 +527,9 @@ cursor = true
         .unwrap();
 
         let manifest = Manifest::load(tmp.path()).unwrap();
-        assert!(manifest.presets.is_enabled("Rust"));
-        assert!(manifest.presets.is_enabled("search"));
-        assert!(manifest.presets.is_disabled("extra"));
+        assert!(manifest.presets.contains_key("Rust"));
+        assert!(manifest.presets.contains_key("search"));
+        assert!(manifest.presets["Rust"].skills.contains("beta"));
         assert!(manifest.skills.is_enabled("alpha"));
         assert!(manifest.skills.is_disabled("beta"));
         assert!(manifest.skills.is_enabled("gamma"));
@@ -502,7 +541,7 @@ cursor = true
         // Re-saving writes canonical boolean form
         manifest.save(tmp.path(), &[]).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
-        assert!(saved.contains("search = true"));
+        assert!(saved.contains("[presets.search]"));
         assert!(saved.contains("beta = false"));
         assert!(saved.contains("gamma = true"));
         assert!(saved.contains("local = true"));
@@ -524,6 +563,16 @@ cursor = true
         assert!(!saved.contains("[presets]"));
         assert!(!saved.contains("[mcps]"));
         assert!(!saved.contains("[agents]"));
+
+        for invalid in [
+            "[presets]\nRust = true",
+            "[presets.Rust]\nenabled = false",
+            "[presets.Rust]\nskills = ['../outside']",
+            "[presets.Rust]\nmcps = ['bad/key']",
+        ] {
+            fs::write(&path, invalid).unwrap();
+            assert!(Manifest::load(tmp.path()).is_err(), "{invalid}");
+        }
 
         // Legacy [mcp] section is rejected
         fs::write(&path, "version = 1\n[mcp.mcp_servers]\nfoo = true\n").unwrap();

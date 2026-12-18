@@ -18,7 +18,7 @@ The desktop project page places Refresh in the project header and groups agent a
 
 The Projects sidebar reserves a trailing slot for the remove button. The trash icon appears on row hover, with its own hover and press feedback. Delete on a focused project row performs the same action. Removal persists the revised recent-project list and clears the workspace if the removed project was active. The reveal and removal are immediate, so the icon tracks hover and the list reflects the saved order without motion.
 
-The desktop **Library** section provides a browse-only **Skills** view (`apps/desktop/src/skills/`) alongside the editable **MCP** registry view. `skills::Viewer` loads the central Skills Manager catalog via `registry::load_skills(None)` (performing pure read-only preflight checks so an uninitialized machine shows an actionable warning card with zero writes under `$HOME/.skills-manager/`). The Skill Library renders a searchable 2-column card grid with scope filter chips (`All`, `Global`, `In presets`, `Standalone`), a preset dropdown sourced from `agent-env`'s `presets.toml`, and clickable tag/preset pills. Clicking any skill—from Skill Library, a Preset's Skills card, or a Project Library row—opens the unified skill detail view (`apps/desktop/src/skills/detail.rs`) displaying central path, source, clickable `agent-env` preset badges, tags, global agent badges, frontmatter, and natively rendered `SKILL.md` Markdown via `nsh_base::text_view()`; when entered from a project, the view also shows a header status pill, a live `Enabled` switch (for editable skills), a `PROJECT` deployment card (status, selection source, local `.agents/skills/<name>` copy path, and link diagnostics), and the local project `SKILL.md` when deployed. The sidebar **Presets** section lists all `agent-env` presets from `presets.toml` sorted by name beneath a clickable `PRESETS` header (showing preset count) that opens the **Presets** overview page (`apps/desktop/src/presets/overview.rs`) with search, composition filter chips, a 2-column card grid previewing member skills, MCP servers, and missing references, `Import from Skills Manager…` (`apps/desktop/src/presets/import_dialog.rs`, running on-demand sequential `skills list` + `presets list` in the background and committing selected presets atomically via `Edit::ImportPresets` with `Skip` or `MergeSkills`), `Add preset`, and card action menus. Selecting a preset opens the unified editable **Preset** detail page (`apps/desktop/src/presets/detail.rs`) with a `< Presets` back breadcrumb, inline Name and Description fields, a `Delete` button, an editable **Skills** card (listing all Skills Manager skills plus any missing referenced skills, with clickable rows to inspect `SKILL.md` and immediate enable switches), and an editable **MCP Servers** card.
+The desktop **Library** section provides a browse-only **Skills** view (`apps/desktop/src/skills/`) alongside the editable **MCP** registry view. `skills::Viewer` loads the central Skills Manager catalog via `registry::load_skills(None)` (performing pure read-only preflight checks so an uninitialized machine shows an actionable warning card with zero writes under `$HOME/.skills-manager/`). The Skill Library renders a searchable 2-column card grid with scope filter chips (`All`, `In presets`, `Standalone`), a preset dropdown sourced from `agent-env`'s `presets.toml`, and clickable tag/preset pills. Clicking any skill—from Skill Library, a Preset's Skills card, or a Project Library row—opens the unified skill detail view (`apps/desktop/src/skills/detail.rs`) displaying central path, source, clickable `agent-env` preset badges, tags, frontmatter, and natively rendered `SKILL.md` Markdown via `nsh_base::text_view()`; when entered from a project, the view also shows a header status pill, a live `Enabled` switch (for editable skills), a `PROJECT` deployment card (status, selection source, local `.agents/skills/<name>` copy path, and link diagnostics), and the local project `SKILL.md` when deployed. The sidebar **Presets** section lists all `agent-env` presets from `presets.toml` sorted by name beneath a clickable `PRESETS` header (showing preset count) that opens the **Presets** overview page (`apps/desktop/src/presets/overview.rs`) with search, composition filter chips, a 2-column card grid previewing member skills, MCP servers, and missing references, `Import from Skills Manager…` (`apps/desktop/src/presets/import_dialog.rs`, running on-demand sequential `skills list` + `presets list` in the background and committing selected presets atomically via `Edit::ImportPresets` with `Skip` or `MergeSkills`), `Add preset`, and card action menus. Selecting a preset opens the unified editable **Preset** detail page (`apps/desktop/src/presets/detail.rs`) with a `< Presets` back breadcrumb, inline Name and Description fields, a `Delete` button, an editable **Skills** card (listing all Skills Manager skills plus any missing referenced skills, with clickable rows to inspect `SKILL.md` and immediate enable switches), and an editable **MCP Servers** card.
 
 ```mermaid
 flowchart TD
@@ -67,7 +67,7 @@ We evaluated four integration strategies against upstream `xingkongliang/skills-
    - Agents scanning `.agents/skills/` natively read the canonical directory directly; non-canonical agents traverse portable relative symlinks that remain valid across machines, Git worktrees, and container mounts.
 2. **Root-level deployment state (`.agent-env.state.toml`)**
    - Placing the file beside the project manifest keeps deployment metadata outside directories that agents scan for skills.
-   - Without a deployment ledger, `sync` cannot distinguish a **stale previously deployed skill** (removed from `.agent-env.toml` or dropped from an upstream preset — should be cleaned up) from an **unmanaged user-authored local skill** in `.agents/skills/` (must never be touched). Recording `content_hash` and `links` per deployed skill solves stale vs. unmanaged ownership, 3-way drift classification (`In Sync` / `Outdated` / `Modified` / crash-reconciled `NeedRepair`), and cleanup of obsolete symlinks when an agent's target directory changes.
+   - Without a deployment ledger, `sync` cannot distinguish a **stale previously deployed skill** (removed from `.agent-env.toml` or dropped during a preset membership update — should be cleaned up) from an **unmanaged user-authored local skill** in `.agents/skills/` (must never be touched). Recording `content_hash` and `links` per deployed skill solves stale vs. unmanaged ownership, 3-way drift classification (`In Sync` / `Outdated` / `Modified` / crash-reconciled `NeedRepair`), and cleanup of obsolete symlinks when an agent's target directory changes.
 
 ### 1.4 Why Manifest-First Commits & Persistent Lock File?
 
@@ -109,7 +109,7 @@ Repair (`r`) refreshes the selected skill or the skills in the selected preset. 
 | Data | Source | Fields Consumed |
 |---|---|---|
 | Built-in coding agents & host install state | Built-in `agent::BUILTIN` adapters + merged process & login-shell `PATH` executable check (`codex`, `claude`, `agy`) | `key`, `display_name`, `skill_install_dir`, `binary_names`, MCP capabilities & operations |
-| Central skill catalog & global deployments | `skills-manager-cli --json skills list` | `name`, `description`, `path`, `tags`, `source_type`, `source_ref`, `deployed_to` |
+| Central skill catalog | `skills-manager-cli --json skills list` | `name`, `description`, `path`, `tags`, `source_type`, `source_ref` |
 | Unified presets & MCP servers | Per-user `~/.config/agent-env/mcps/<name>.toml` & `~/.config/agent-env/presets.toml` | Per-server flat TOML (`version`, `description`, `transport`, stdio/HTTP fields keyed by filename stem); presets (`version`, `[presets.<name>]` with `description`, `skills`, `mcps`) |
 | Skill documentation & content hash | Direct filesystem read of `<skill.path>/SKILL.md` and skill directory tree | YAML frontmatter, markdown body, deterministic SHA-256 directory hash |
 
@@ -141,9 +141,13 @@ version = 1
 # Automatically keep the managed .gitignore block synced on changes (default: true).
 gitignore = true
 
-[presets]
-Rust = true
-search = true
+[presets.Rust]
+skills = ["rust-best-practices", "rust-review"]
+mcps = []
+
+[presets.search]
+skills = []
+mcps = ["remote-search"]
 
 [skills]
 idea-wizard = true
@@ -163,7 +167,8 @@ codex = true
 - When the file is absent, the project starts with `version = 1`, `gitignore = true`, no selected resources and all installed agents enabled. After approval, the first manifest write (including `agent-env init`) saves this selection with any requested edits. Read-only views leave the file absent.
 - In an existing manifest, `[agents]` is the complete enabled set (`BTreeSet<String>`). Missing or empty means none. Only true entries are retained and written, sorted by key. Installing an agent, refreshing, syncing or repeating `init` never adds a key. Enabling inserts a supported key and disabling removes it. All supported keys are selectable regardless of host installation.
 - Unsupported schema versions (`0` or `> 1`) and unknown top-level fields fail fast with a schema/parse error.
-- Each resource section (`[presets]`, `[skills]`, `[mcps]`) is a `ToggleMap` (`BTreeMap<String, ToggleEntry>`), so keys are automatically deduplicated and sorted lexicographically for deterministic Git diffs. Empty sections are omitted on write.
+- `Manifest.presets` is a `BTreeMap<String, PresetMembership>`. Each present table enables one preset. Its `skills` and `mcps` are sorted sets of names, defaulting to empty. Reject boolean entries and unknown fields including `enabled`. Validate preset and member names using the registry rules. Write both arrays even for an empty preset.
+- The `[skills]` and `[mcps]` sections use `ToggleMap` (`BTreeMap<String, ToggleEntry>`). Empty sections are omitted.
 - On deserialization, each `ToggleEntry` accepts either boolean shorthand (`foo = true` / `foo = false`) or table form (`foo = { enabled = true }` / `[section.foo]\nenabled = true`). Serialization writes the canonical compact boolean form.
 - Unknown/missing presets in `[presets]` and missing skills/servers in `[skills]` / `[mcps]` are **preserved verbatim** on read/write (never silently dropped). Skill links and MCP deployment use enabled agents with the relevant capability, even when the executable is missing. The planner captures native inputs for every MCP adapter so an agent can be enabled in the same edit. Unknown enabled keys are preserved but ignored for deployment.
 
@@ -215,13 +220,13 @@ To detect drift accurately without coupling to Skills Manager's internal databas
 ### 4.1 Effective Skill Set, Preset Resolution & Toggle Transitions
 
 Let:
-- `resolved_presets` = presets in `manifest.presets.enabled` that exist in `agent-env`'s `presets.toml` (matched by exact trimmed `name`).
-- `missing_presets` = presets in `manifest.presets.enabled` absent from `presets.toml` (`Missing Preset`).
-- `any_missing_preset = !missing_presets.is_empty()`.
-- `covered_by_enabled_preset(S)` = true iff `∃ P ∈ resolved_presets` such that `S ∈ P.skills`.
+- `resolved_presets` = presets in `manifest.presets` that exist in `agent-env`'s `presets.toml` (matched by exact trimmed `name`).
+- `missing_presets` = presets in `manifest.presets` absent from `presets.toml` (`Missing Preset`).
+- Both sets contribute their saved members even if registry definitions change or disappear.
+- `covered_by_enabled_preset(S)` = true iff `∃ P ∈ manifest.presets` such that `S ∈ P.skills`.
 - **Effective enabled skill set**:
   ```
-  effective_enabled = ( (⋃_{P ∈ resolved_presets} P.skills) ∪ manifest.skills.enabled ) \ manifest.skills.disabled
+  effective_enabled = ( (⋃_{P ∈ manifest.presets} P.skills) ∪ manifest.skills.enabled ) \ manifest.skills.disabled
   ```
 
 #### Request and reconciliation rules
@@ -233,18 +238,19 @@ Let:
    locally modified skill copies.
 2. Apply edits in memory. For both `[skills]` and `[mcps]`, `set_override`
    removes a key when the desired value matches inherited membership and
-   stores the desired boolean otherwise. On disable, an unresolved preset
-   also counts as coverage for a retained deployment or existing exclusion.
+   stores the desired boolean otherwise. Enabling or explicitly repairing an
+   enabled preset copies its current registry members into the manifest.
+   Disabling it removes the table. Full refresh keeps membership unchanged.
    Preset edits never prune overrides. Direct enable requires a definition.
 3. Diff the complete desired project against observed deployments. Missing
-   selected definitions retain their deployments with warnings. Any missing
-   enabled preset freezes passive removals. Explicit exclusions and MCP
+   selected definitions retain their deployments with warnings. Missing
+   presets retain their saved membership and allow unrelated cleanup. Explicit exclusions and MCP
    target ineligibility still allow guarded removal. Explicit skill disable
    also cleans dangling managed links when no ledger entry exists.
 4. Sync, full refresh, initialization and agent edits review every item.
-   Otherwise focus is the union of selected or refreshed names and resolved
-   preset members, including native server keys. Disabling the last missing
-   preset includes orphaned deployments. Git ignore edits alone focus no
+   Otherwise focus includes requested items and both the previous and
+   proposed members of targeted presets, including native server keys.
+   Git ignore edits alone focus no
    items. Safe work proceeds throughout the project. For unrelated items,
    omit guarded skill operations, confirmable MCP actions and item-level
    conflicts, retain status and warn. This also applies with `--force`.
@@ -277,14 +283,12 @@ Let:
 | `Conflict (Unmanaged)` | `in_eff && in_lib && !in_ledger && on_disk && live_hash != central_hash` | **Never** linked or silently claimed. Raises Class B `Unmanaged Conflict` blocker; requires TUI confirmation or `--force` to overwrite from library and record in ledger. |
 | `Enabled (Outdated)` | `in_eff && in_lib && in_ledger && on_disk && live_hash != central_hash && live_hash == deployed_hash` | Plain `agent-env sync` reconciles symlinks if `!links_ok` and **leaves skill files untouched**. `agent-env sync --update` (or TUI item Repair) updates cleanly from library without edit-loss prompt (unless `has_git`, which raises Class B `Embedded Git Repository`). |
 | `Enabled (Modified)` | `in_eff && in_lib && in_ledger && on_disk && live_hash != central_hash && live_hash != deployed_hash` | Plain `agent-env sync` reconciles symlinks if `!links_ok` and **preserves local edits**. `agent-env sync --update`, TUI item Repair, or `disable` raises Class B `Edit-Loss` blocker (plus `Embedded Git Repository` if `has_git`). |
-| `Stale` | `!in_eff && in_ledger` (**whether `on_disk` is true OR false**) | - If `any_missing_preset`: passive `sync` **blocks stale cleanup**, warns `Missing Preset`, and preserves copy/links/ledger.<br>- If `!any_missing_preset` (or explicit `disable S`): removes managed symlinks (`recorded_links` + active dirs), deletes `.agents/skills/<S>` if `on_disk` (guarded by Class B edit-loss if `live_hash != deployed_hash && (!in_lib || live_hash != central_hash)` and Class B embedded-`.git` if `has_git`), and deletes `S` from `ledger.deployed`. If `!on_disk`, cleans up dangling symlinks and orphaned ledger entry immediately with no guard needed. |
-| `Disabled (Override)` | `!in_eff && S ∈ manifest.skills.disabled && (covered_by_enabled_preset(S) || any_missing_preset)` (once not `Stale`) | Displayed with `override off` badge. |
+| `Stale` | `!in_eff && in_ledger` (**whether `on_disk` is true OR false**) | Removes managed symlinks (`recorded_links` + active dirs), deletes `.agents/skills/<S>` if `on_disk` (guarded by Class B edit-loss if `live_hash != deployed_hash && (!in_lib || live_hash != central_hash)` and Class B embedded-`.git` if `has_git`), and deletes `S` from `ledger.deployed`. If `!on_disk`, cleans up dangling symlinks and orphaned ledger entry immediately with no guard needed. |
+| `Disabled (Override)` | `!in_eff && S ∈ manifest.skills.disabled && covered_by_enabled_preset(S)` (once not `Stale`) | Displayed with `override off` badge. |
 | `Unmanaged` | `!in_eff && !in_ledger && on_disk` (with `SKILL.md`) | Strictly read-only visibility — never symlinked, modified, gitignored, or deleted. |
-| `Enabled + Global` | Any `Enabled (*)` state above where `deployed_to` in Skills Manager is non-empty | Secondary badge indicating global deployment coexists/is shadowed by project copy. |
-| `Global Only` | `!in_eff && !in_ledger && !on_disk && !deployed_to.is_empty()` | Read-only visibility showing global agent badges. |
-| `Library Only` | `!in_eff && !in_ledger && !on_disk && deployed_to.is_empty()` | Available in central library to enable. |
+| `Library Only` | `!in_eff && !in_ledger && !on_disk` | Available in central library to enable. |
 
-The shared project model (`src/project/items.rs`) indexes `ProjectItem` values by `ResourceKind::{Preset, Skill, McpServer}` and stable name/ID, storing combined preset membership (`PresetData { registry_id, skills, mcps }`) on `ResourceKind::Preset` items. Both interactive views show the current selection, including direct pins and exclusions, and derive repair status from the observed deployment. For each selected MCP server the model accounts for all eligible clients, including uninspectable targets, and retains outstanding ownership work for other targets. Recovery takes precedence over an in-sync entry on the same target. The desktop item details show Mixed when target outcomes differ and No eligible target for an enabled server with no deployment destination or outstanding work.
+The shared project model (`src/project/items.rs`) indexes `ProjectItem` values by `ResourceKind::{Preset, Skill, McpServer}` and stable name/ID, storing the union of saved and current members with per-preset additions and removals (`PresetData`) on `ResourceKind::Preset` items. Both interactive views show the current selection, including direct pins and exclusions, and derive repair status from the observed deployment. For each selected MCP server the model accounts for all eligible clients, including uninspectable targets, and retains outstanding ownership work for other targets. Recovery takes precedence over an in-sync entry on the same target. The desktop item details show Mixed when target outcomes differ and No eligible target for an enabled server with no deployment destination or outstanding work.
 
 The shared `ProjectSnapshot` captures the manifest, deployment state,
 evaluated skills, registry read result and native observations. Interactive
@@ -397,7 +401,7 @@ Markers in `<project-root>/.gitignore`:
 1. Compute `managed_ignore_entries` as the sorted, deduplicated union of:
    - Include the advisory lock, state file, state temporary siblings, reserved skill staging and MCP staging patterns shown above whenever either private file exists. Disabling the final skill retains these rules.
    - For every skill `S ∈ effective_enabled`: `/.agents/skills/<S>/` and `/<D>/<S>` for each `D ∈ active_target_dirs`.
-   - For every **deferred/preserved deployment** `S ∈ ledger.deployed` still remaining after the transaction (e.g., preserved due to `any_missing_preset` or unconfirmed edit-loss): `/.agents/skills/<S>/` (if present) and `/<link>` for each `link ∈ ledger.deployed[S].links`.
+   - For every **deferred/preserved deployment** `S ∈ ledger.deployed` still remaining after the transaction (e.g., preserved due to a missing definition or unconfirmed edit-loss): `/.agents/skills/<S>/` (if present) and `/<link>` for each `link ∈ ledger.deployed[S].links`.
 2. **Never** emit a blanket `/.agents/skills/` ignore rule (which would hide `Unmanaged` project-local skills), and **never** emit `/.agent-env.toml`.
 3. **Block update / removal rules**:
    - On `agent-env gitignore --remove`: strip the fenced block (and any single trailing blank line introduced with it) from `.gitignore`, preserving all user lines outside the markers verbatim, and set `gitignore = false` if `.agent-env.toml` exists.
@@ -419,9 +423,9 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
    - Refreshing (`skills list`) against an initialized `skills-manager-cli >= 1.44.0` fixture creates zero new files, leaves central skill files byte-identical, and leaves all logical catalog/setting values unchanged (accounting for `skills-manager-cli`'s own `updated_at`/`added_at` reindex timestamps in `scenarios*`).
 2. **Missing preset safeguards (stale cleanup, override retention, explicit disable & `.gitignore`)**:
    - Deploy preset `Rust` (`rust-best-practices`, `rust-review`) with `gitignore = true`, alongside an `Unmanaged` `.agents/skills/my-local-skill/SKILL.md`. Also enable preset `Jeffrey` and disable `rust-review` (`[skills] rust-review = false`).
-   - Remove `Rust` from the local catalog and run `sync` + `agent-env preset disable Jeffrey`: verify (a) `Missing Preset` is reported and deployed `Rust` skills are preserved, (b) `rust-review = false` remains preserved in `[skills]`, and (c) the `.gitignore` block retains entries for the preserved copies, symlinks, and the shared state file (`git status` reports zero newly untracked managed files).
+   - Remove `Rust` from the local catalog and run `sync` + `agent-env preset disable Jeffrey`: verify (a) `Missing Preset` is reported and deployed `Rust` skills are preserved while Jeffrey-only skills are removed, (b) `rust-review = false` remains preserved in `[skills]`, and (c) the `.gitignore` block retains entries for the preserved copies, symlinks, and the shared state file (`git status` reports zero newly untracked managed files).
    - While `Rust` is still missing, run explicit `agent-env disable rust-best-practices`: verify `rust-best-practices = false` is recorded in `[skills]` and its guarded copy/symlinks/ledger entry are removed (while any other preserved member stays intact).
-   - Restore `Rust` and run `sync` → verify both `rust-review` and `rust-best-practices` remain `Disabled (Override)` and `my-local-skill` survives; also verify a resolved preset dropping a member cleans up that clean member on `sync`.
+   - Restore `Rust` and run `sync`. Check that exclusions and unmanaged skills survive. Show additions and removals until `preset enable Rust` accepts them.
 3. **Embedded `.git` protection**:
    - Deploy a clean skill `S`, run `git init` and commit its existing files inside `.agents/skills/S/` (so `live_hash == deployed_hash == central_hash`).
    - Verify: (a) `agent-env disable S` refuses with a Class B `Embedded Git Repository` blocker (preserving `.git`) unless confirmed / `--force`; (b) `agent-env sync --update` is a clean no-op while `S` is already in sync; (c) after changing a file in the central library copy (making `S` `Outdated`), `agent-env sync --update` refuses with `Embedded Git Repository` unless confirmed / `--force`.
@@ -444,7 +448,7 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
    - Run `agent-env enable A B`, `agent-env enable A B --force`, and TUI confirmation when `A` exists and `B` is missing from the library → verify all fail unconditionally leaving `A`, `.agent-env.toml`, ledger, and disk untouched.
 10. **Effective-set `enable` idempotency & stale-override recovery**:
     - (a) Running `enable S` when `S` is already active via preset `P` leaves `.agent-env.toml` unchanged so disabling `P` later removes `S`.
-    - (b) When `S` has a stale `[skills]` `false` override after upstream removes `S` from `P`, running `enable S` replaces the stale override with `S = true` in `[skills]` and deploys `S`.
+    - (b) When `S` has a stale `[skills]` `false` override after the project accepts removal of `S` from `P`, running `enable S` replaces the stale override with `S = true` in `[skills]` and deploys `S`.
 11. **All-or-nothing preflight on Class B conflicts & TUI cancel**:
     - When a 2-skill preset hits an unmanaged conflict on the 2nd skill (or the user cancels the TUI confirmation dialog), zero changes are written to `.agent-env.toml`, ledger, `.gitignore`, or disk; after resolving or passing `--force`, retrying converges cleanly.
 12. **Obsolete symlink cleanup, shared-directory toggles & final-skill `.gitignore` cleanliness**:
@@ -462,7 +466,7 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
 | Per-user registry | `$XDG_CONFIG_HOME/agent-env/` (or `~/.config/agent-env/`, lockfile `registry.lock`) with one flat TOML file per MCP server (`mcps/<name>.toml`) and unified presets in `presets.toml` (`[presets.<name>]`, `skills`, `mcps`) |
 | Deployment ledger | `.agent-env.state.toml` contains skill hashes and links plus MCP ownership and pending fingerprints. |
 | Concurrency | Replay requests under `.agent-env.lock`, review changed work, and write the manifest before deployments. |
-| Missing preset safety | Any unresolved preset in `[presets]` (`Missing Preset`) blocks passive `sync` stale cleanup, preserves `[skills]` `false` overrides during preset disables, and retains managed `.gitignore` entries for deferred deployments; explicit `disable <skill>` records `<skill> = false` in `[skills]` and removes the guarded deployment |
+| Missing preset safety | Keep saved membership, show missing presets and their children, and clean up unrelated stale deployments. |
 | Agent toggle semantics | Controls `agent-env`-managed symlinks for non-canonical directories (`project_relative_skills_dir != ".agents/skills"`), respecting shared target directories and transparently noting canonical/shared visibility |
 | Empty `<agent>/skills/` directories | Leave intact when empty (do not prune) |
 | Packaging | Single `agent-env` binary |
@@ -479,23 +483,20 @@ The CLI resolves matching skill and MCP names into edits before planning. Preset
 
 Relinquishment (`agent-env relinquish`) clears a conflicted record under lock and binds confirmation to the observed entry or its absence. `agent-env check` reads only the per-user registry directory (and `.agent-env.toml` when checking project selections) without invoking Skills Manager.
 
-Store MCP server selections and overrides in the `[mcps]` key-value table (`true` = enabled, `false` = disabled override) and unified preset selections in `[presets]`, keyed directly by human-readable server and preset names (`mcps/<name>.toml` file stems and `[presets.<name>]` table keys — no UUIDs). Both skills and MCP servers share the same unified `Edit` / `Request` manifest algebra (`project::edit`): enabling clears any `false` override and writes `true` only when no active preset already covers the item; disabling writes `false` when covered by an active preset or retained under an unresolved preset, and removes the key otherwise. Each preset in `presets.toml` holds both `skills = [...]` and `mcps = [...]`. Resolve the union of direct and preset selections, then subtract explicit `false` overrides. Store MCP ownership and pending writes in the `mcp` section of `.agent-env.state.toml`.
+Store MCP server selections and overrides in the `[mcps]` key-value table (`true` = enabled, `false` = disabled override) and unified preset selections in `[presets]`, keyed directly by human-readable server and preset names (`mcps/<name>.toml` file stems and `[presets.<name>]` table keys — no UUIDs). Both skills and MCP servers share the same unified `Edit` / `Request` manifest algebra (`project::edit`): enabling clears any `false` override and writes `true` only when no active preset already covers the item; disabling writes `false` when covered by a saved preset, and removes the key otherwise. Each preset in `presets.toml` holds both `skills = [...]` and `mcps = [...]`. Resolve the union of direct and preset selections, then subtract explicit `false` overrides. Store MCP ownership and pending writes in the `mcp` section of `.agent-env.state.toml`.
 The managed ignore block covers private state and staging files across all mutations. Shared native config paths stay outside that block.
 
 ### 9.2 Planning and rendering
 
-`PlannedMutation` carries the registry path for locked replay. Active presets, selected servers and ownership records require a readable registry. A project with none of these can proceed without a registry. All requests use the full diff and review rules in §4.1.
+`PlannedMutation` carries the registry path for locked replay. Saved presets with MCP members, selected servers and ownership records require a readable registry. A project with none of these can proceed without a registry. All requests use the full diff and review rules in §4.1.
 
 Resolve eligible agents from the catalog and manifest, including agents with
 canonical skill directories. Report unresolved enabled presets separately
 from missing server definitions. If a still-selected server definition is
 missing, retain its verified deployment on eligible agents.
-When any enabled preset is unresolved, retain a verified deployment on an
-eligible agent if its server is otherwise unselected and the missing membership
-could still cover it. Without membership history, treat every otherwise
-unselected server as potentially covered. Reevaluate removals when the preset
-returns or is deselected. Explicit server disables and agent ineligibility take
-precedence, subject to the usual ownership checks.
+Missing presets contribute their saved MCP names. Removing or refreshing a
+preset releases only servers without another selection. Explicit disables and
+agent ineligibility take precedence, subject to the usual ownership checks.
 
 Check containment before reading or replacing MCP native config and private
 state. Reject symlinked components below the resolved project root, including

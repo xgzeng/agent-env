@@ -232,7 +232,7 @@ fn skills_card(
         let skill_name = entry.name().to_owned();
         let enabled = selected_skills.contains(&skill_name);
         let error_key = format!("skill:{skill_name}");
-        let (description, is_global, is_missing) = match entry {
+        let (description, is_missing) = match entry {
             SkillEntry::Available(skill) => (
                 skill
                     .description
@@ -240,14 +240,9 @@ fn skills_card(
                     .filter(|d| !d.trim().is_empty())
                     .unwrap_or("No description")
                     .to_owned(),
-                !skill.deployed_to.is_empty(),
                 false,
             ),
-            SkillEntry::Missing(_) => (
-                "Missing from Skills Manager library".to_owned(),
-                false,
-                true,
-            ),
+            SkillEntry::Missing(_) => ("Missing from Skills Manager library".to_owned(), true),
         };
 
         let inspect_ui = ui.clone();
@@ -322,12 +317,6 @@ fn skills_card(
                 "MISSING",
                 ui::WARNING_BADGE_SURFACE,
                 ui::WARNING_FOREGROUND,
-            ));
-        } else if is_global {
-            row = row.child(ui::pill_badge(
-                "GLOBAL",
-                ui::SUCCESS_SURFACE,
-                ui::SUCCESS_FOREGROUND,
             ));
         }
 
@@ -677,8 +666,9 @@ fn project_preset_status_card(
 fn project_preset_skills_card(
     ui: &Ui,
     rows: &ProjectItems,
-    skills: &BTreeSet<String>,
+    preset: &PresetData,
 ) -> impl IntoElement + use<> {
+    let skills = &preset.skills;
     let total = skills.len();
     let active = skills
         .iter()
@@ -773,15 +763,18 @@ fn project_preset_skills_card(
                     .min_w_0()
                     .gap(px(2.0))
                     .child(
-                        text(skill_name.clone())
-                            .text_size(px(13.5))
-                            .font_weight(if enabled {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .when(!enabled, |t| t.text_color(|| theme().muted_foreground))
-                            .truncate(),
+                        text(format!(
+                            "{skill_name}{}",
+                            preset.change_label(ResourceKind::Skill, skill_name)
+                        ))
+                        .text_size(px(13.5))
+                        .font_weight(if enabled {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .when(!enabled, |t| t.text_color(|| theme().muted_foreground))
+                        .truncate(),
                     )
                     .child(
                         text(description)
@@ -850,8 +843,9 @@ fn project_preset_mcps_card(
     ui: &Ui,
     p: &Project,
     rows: &ProjectItems,
-    mcps: &BTreeSet<String>,
+    preset: &PresetData,
 ) -> impl IntoElement + use<> {
+    let mcps = &preset.mcps;
     let total = mcps.len();
     let active = mcps
         .iter()
@@ -951,15 +945,18 @@ fn project_preset_mcps_card(
                     .min_w_0()
                     .gap(px(2.0))
                     .child(
-                        text(name.clone())
-                            .text_size(px(13.5))
-                            .font_weight(if enabled {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .when(!enabled, |t| t.text_color(|| theme().muted_foreground))
-                            .truncate(),
+                        text(format!(
+                            "{name}{}",
+                            preset.change_label(ResourceKind::McpServer, server_id)
+                        ))
+                        .text_size(px(13.5))
+                        .font_weight(if enabled {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .when(!enabled, |t| t.text_color(|| theme().muted_foreground))
+                        .truncate(),
                     )
                     .child(
                         text(summary)
@@ -1142,10 +1139,10 @@ pub(crate) fn project_preset_page(
         status_text,
     ));
 
-    if let Some(preset) = row.preset.as_ref().filter(|_| row.defined) {
+    if let Some(preset) = row.preset.as_ref() {
         body = body
-            .child(project_preset_skills_card(ui, rows, &preset.skills))
-            .child(project_preset_mcps_card(ui, p, rows, &preset.mcps));
+            .child(project_preset_skills_card(ui, rows, preset))
+            .child(project_preset_mcps_card(ui, p, rows, preset));
     }
 
     scroll().flex_1().child(body)

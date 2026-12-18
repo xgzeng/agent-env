@@ -379,16 +379,26 @@ impl AppState {
     }
 
     pub(super) fn skill_preset_names(&self, skill_name: &str) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .project
-            .registry()
-            .presets
-            .values()
-            .filter(|preset| preset.skills.contains(skill_name))
-            .map(|preset| preset.name.trim().to_owned())
-            .collect();
-        names.sort();
-        names
+        Self::preset_names(&self.items, ResourceKind::Skill, skill_name)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub(super) fn preset_names<'a>(
+        items: &'a ProjectItems,
+        kind: ResourceKind,
+        id: &'a str,
+    ) -> impl Iterator<Item = &'a str> {
+        items
+            .get(&ResourceKind::Preset)
+            .into_iter()
+            .flatten()
+            .filter(move |(_, row)| {
+                row.preset
+                    .as_ref()
+                    .is_some_and(|p| p.contains_member(kind, id))
+            })
+            .map(|(name, _)| name.as_str())
     }
 
     fn rebuild_items(&mut self) {
@@ -408,12 +418,8 @@ impl AppState {
             self.status_filter,
             &mut filter,
         );
-        let matching_servers = Self::matching_mcp_servers(
-            &self.items,
-            self.project.registry(),
-            self.status_filter,
-            &mut filter,
-        );
+        let matching_servers =
+            Self::matching_mcp_servers(&self.items, self.status_filter, &mut filter);
 
         Self::append_presets(
             &self.items,
@@ -424,12 +430,7 @@ impl AppState {
             &mut filter,
             &mut items,
         );
-        Self::append_other_group(
-            self.project.registry(),
-            matching_skills,
-            &matching_servers,
-            &mut items,
-        );
+        Self::append_other_group(&self.items, matching_skills, &matching_servers, &mut items);
 
         self.filtered_items = items;
         self.restore_selection(prev_selected);
@@ -447,12 +448,8 @@ impl AppState {
                 continue;
             }
             if filter.pattern.is_some() {
-                let preset_names: Vec<&str> = registry
-                    .presets
-                    .values()
-                    .filter(|preset| preset.skills.contains(name))
-                    .map(|preset| preset.name.trim())
-                    .collect();
+                let preset_names: Vec<&str> =
+                    Self::preset_names(library, ResourceKind::Skill, name).collect();
                 let hay = registry.find_skill(name).map_or_else(
                     || format!("{name} {}", preset_names.join(" ")),
                     |entry| {
@@ -475,7 +472,6 @@ impl AppState {
 
     fn matching_mcp_servers(
         library: &ProjectItems,
-        registry: &Registry,
         status_filter: StatusFilter,
         filter: &mut FuzzyFilter<'_>,
     ) -> BTreeSet<String> {
@@ -487,11 +483,7 @@ impl AppState {
                 if !row.matches(status_filter) {
                     return false;
                 }
-                let preset_names = registry
-                    .presets
-                    .values()
-                    .filter(|preset| preset.mcps.contains(*id))
-                    .map(|preset| preset.name.trim())
+                let preset_names = Self::preset_names(library, ResourceKind::McpServer, id)
                     .collect::<Vec<_>>()
                     .join(" ");
                 filter.matches_mcp(id, &row.label, row.description.as_deref(), &preset_names)
@@ -571,14 +563,19 @@ impl AppState {
     }
 
     fn append_other_group(
-        registry: &Registry,
+        library: &ProjectItems,
         matching_skills: BTreeSet<String>,
         matching_servers: &BTreeSet<String>,
         items: &mut Vec<ListItem>,
     ) {
         let mut covered_skills: HashSet<&String> = HashSet::new();
         let mut grouped_servers = BTreeSet::new();
-        for preset in registry.presets.values() {
+        for preset in library
+            .get(&ResourceKind::Preset)
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, row)| row.preset.as_ref())
+        {
             covered_skills.extend(&preset.skills);
             grouped_servers.extend(preset.mcps.iter().cloned());
         }
@@ -664,13 +661,11 @@ impl AppState {
 
     pub(super) fn preset_is_folded(&self, item: &ListItem) -> Option<bool> {
         match item {
-            ListItem::Preset {
-                name,
-                missing: false,
-            } if self
-                .item(ResourceKind::Preset, name)
-                .and_then(|row| row.preset.as_ref())
-                .is_some_and(|preset| !preset.is_empty()) =>
+            ListItem::Preset { name, .. }
+                if self
+                    .item(ResourceKind::Preset, name)
+                    .and_then(|row| row.preset.as_ref())
+                    .is_some_and(|preset| !preset.is_empty()) =>
             {
                 Some(self.folded_presets.contains(name))
             }

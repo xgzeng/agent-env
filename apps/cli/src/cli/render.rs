@@ -4,18 +4,17 @@ use std::fmt::Write as _;
 
 use agent_env::blocker::{ConfirmableBlocker, HardBlocker};
 use agent_env::project::git::GitAwareness;
-use agent_env::project::manifest::Manifest;
 use agent_env::project::{
     CommitOutcome, GitignorePlan, PlannedMutation, ProjectState, SkillOpKind, SkillProvenance,
     SkillStatus,
 };
+use agent_env::project::{Manifest, PresetData};
 use agent_env::registry::Registry;
 
 /// Filter criteria for [`format_skill_list`].
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SkillListFilter<'a> {
     pub enabled_only: bool,
-    pub global_only: bool,
     pub drifted_only: bool,
     pub preset: Option<&'a str>,
     pub tag: Option<&'a str>,
@@ -23,11 +22,7 @@ pub struct SkillListFilter<'a> {
 
 impl SkillListFilter<'_> {
     pub fn is_active(&self) -> bool {
-        self.enabled_only
-            || self.global_only
-            || self.drifted_only
-            || self.preset.is_some()
-            || self.tag.is_some()
+        self.enabled_only || self.drifted_only || self.preset.is_some() || self.tag.is_some()
     }
 }
 
@@ -61,26 +56,26 @@ pub fn format_status(
         .values()
         .filter(|s| s.status.is_drifted_or_repair())
         .count();
-    let global_count = state.skills.values().filter(|s| s.is_global).count();
 
     let _ = writeln!(
         out,
-        "Summary: {enabled_count} enabled · {drifted_count} drifted/repair · {global_count} global"
+        "Summary: {enabled_count} enabled · {drifted_count} drifted/repair"
     );
 
     out.push_str("\nPresets:\n");
-    let enabled_presets: Vec<&str> = manifest.presets.enabled_keys().collect();
-    if enabled_presets.is_empty() {
+    if manifest.presets.is_empty() {
         out.push_str("  (none enabled)\n");
     } else {
-        let mcp_selection = registry.map(|reg| manifest.mcp_selection(reg));
-        for p in enabled_presets {
-            if state.missing_presets.contains(p) {
-                let _ = writeln!(out, "  [!] {p} (Missing Preset)");
-            } else if let Some((_, preset)) = registry.and_then(|reg| reg.find_preset(p)) {
-                let name = preset.name.trim();
-                let (active, total) = preset_active_counts(state, preset, mcp_selection.as_ref());
+        let selection = registry.map(|reg| manifest.mcp_selection(reg));
+        for (name, saved) in &manifest.presets {
+            if let Some((_, preset)) = registry.and_then(|reg| reg.find_preset(name)) {
+                let data = PresetData::compare(Some(saved), preset);
+                let (active, total) = preset_active_counts(state, &data, selection.as_ref());
                 let _ = writeln!(out, "  [x] {name} ({active}/{total} active)");
+                write_changes(&mut out, &data);
+            } else {
+                let _ = writeln!(out, "  [!] {name} (Missing Preset)");
+                write_members(&mut out, saved, "Saved");
             }
         }
     }
@@ -119,13 +114,7 @@ pub fn format_status(
     } else {
         for skill in relevant {
             let prov = format_provenance(&skill.provenance);
-            let global = if skill.is_global { " [Global]" } else { "" };
-            let _ = writeln!(
-                out,
-                "  - {}: {}{prov}{global}",
-                skill.name,
-                skill.status.label()
-            );
+            let _ = writeln!(out, "  - {}: {}{prov}", skill.name, skill.status.label());
         }
     }
 
@@ -139,7 +128,6 @@ pub fn format_skill_list(state: &ProjectState, filter: SkillListFilter<'_>) -> S
         .values()
         .filter(|skill| {
             (!filter.enabled_only || skill.status.is_effectively_enabled())
-                && (!filter.global_only || skill.is_global)
                 && (!filter.drifted_only || skill.status.is_drifted_or_repair())
                 && filter.preset.is_none_or(|p| {
                     state
@@ -168,10 +156,9 @@ pub fn format_skill_list(state: &ProjectState, filter: SkillListFilter<'_>) -> S
             "[ ]"
         };
         let prov = format_provenance(&skill.provenance);
-        let global = if skill.is_global { " · Global" } else { "" };
         let _ = writeln!(
             out,
-            "{mark} {:<24} {}{prov}{global}",
+            "{mark} {:<24} {}{prov}",
             skill.name,
             skill.status.label()
         );
@@ -196,12 +183,13 @@ pub fn format_preset_list(
         presets.sort_by(|(_, a), (_, b)| a.name.trim().cmp(b.name.trim()));
         for (reg_id, preset) in presets {
             let name = preset.name.trim();
-            let mark = if manifest.presets.is_enabled(name) || manifest.presets.is_enabled(reg_id) {
-                "[x]"
-            } else {
-                "[ ]"
-            };
-            let (active, total) = preset_active_counts(state, preset, Some(&mcp_selection));
+            let saved = manifest
+                .presets
+                .get(name)
+                .or_else(|| manifest.presets.get(reg_id));
+            let mark = if saved.is_some() { "[x]" } else { "[ ]" };
+            let preset = PresetData::compare(saved, preset);
+            let (active, total) = preset_active_counts(state, &preset, Some(&mcp_selection));
             let skill_overridden = preset
                 .skills
                 .iter()
@@ -222,10 +210,12 @@ pub fn format_preset_list(
                 out,
                 "{mark} {name} ({active}/{total} active{override_note})"
             );
+            write_changes(&mut out, &preset);
         }
     }
     for missing in &state.missing_presets {
         let _ = writeln!(out, "[!] {missing} (Missing Preset)");
+        write_members(&mut out, &manifest.presets[missing], "Saved");
     }
     if out.is_empty() {
         out.push_str("No presets found.\n");
@@ -438,9 +428,22 @@ pub fn render_outcome(
     }
 }
 
+fn write_changes(out: &mut String, data: &PresetData) {
+    write_members(out, &data.added, "New");
+    write_members(out, &data.removed, "Removed");
+}
+
+fn write_members(out: &mut String, members: &agent_env::project::PresetMembership, label: &str) {
+    for (kind, names) in [("skill", &members.skills), ("MCP", &members.mcps)] {
+        for name in names {
+            let _ = writeln!(out, "    [{label}] {kind} {name}");
+        }
+    }
+}
+
 fn preset_active_counts(
     state: &ProjectState,
-    preset: &agent_env::preset::Preset,
+    preset: &PresetData,
     mcp_selection: Option<&agent_env::project::McpSelection>,
 ) -> (usize, usize) {
     let active_skills = preset
