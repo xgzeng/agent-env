@@ -1,6 +1,6 @@
 # Proposal — Simplify Project Resource Mutation & Deployment
 
-**Status:** Implemented (all five decisions confirmed). See [the technical design](../02_DESIGN.md) for the final state format and replay rules.
+**Status:** Implemented (all five decisions confirmed). See [the technical design](../../02_DESIGN.md) for the final state format and replay rules.
 
 ## 1. Problem
 

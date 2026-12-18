@@ -2,7 +2,7 @@
 
 # Handoff — Simplify Project Resource Mutation & Deployment (Steps 3–8)
 
-**Companion Proposal:** [docs/proposals/simplify-mutation.md](../../proposals/simplify-mutation.md)
+**Companion Proposal:** [docs/proposals/archive/simplify-mutation.md](../../proposals/archive/simplify-mutation.md)
 
 **Mandatory Repo Rules:** [AGENTS.md](../../../AGENTS.md)
 - Official docs ([docs/01_PRD.md](../../01_PRD.md), [docs/02_DESIGN.md](../../02_DESIGN.md), [docs/03_CLI_REFERENCE.md](../../03_CLI_REFERENCE.md)) **must always match the code** at the end of any stopping point.
