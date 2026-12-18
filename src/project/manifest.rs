@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::fs_ops::{
     atomic_write_bytes, canonicalize_project_root, check_containment, lexical_normalize,
@@ -288,22 +287,13 @@ pub fn resolve_project_root(explicit: Option<&Path>, cwd: &Path) -> Result<PathB
     Ok(candidate)
 }
 
-/// Computes the SHA-256 hash of raw file bytes at `path`, or `Ok(None)` if absent.
-pub fn snapshot_hash(path: &Path) -> Result<Option<[u8; 32]>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(Sha256::digest(&bytes).into())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("reading snapshot file '{}'", path.display())),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
 
     use tempfile::TempDir;
 
-    use super::{MANIFEST_FILE_NAME, Manifest, resolve_project_root, snapshot_hash};
+    use super::{MANIFEST_FILE_NAME, Manifest, resolve_project_root};
 
     #[test]
     fn resolve_project_root_uses_only_explicit_path_or_cwd() {
@@ -350,7 +340,7 @@ mod tests {
         let empty = Manifest::load(&proj).unwrap();
         assert_eq!(empty, Manifest::default());
         assert_eq!(empty.version, 1);
-        assert_eq!(snapshot_hash(&Manifest::path_in(&proj)).unwrap(), None);
+        assert!(!Manifest::path_in(&proj).exists());
 
         // Deterministic sorted keys and preservation of unknown items
         let mut m = Manifest::default();

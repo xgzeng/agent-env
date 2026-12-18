@@ -12,8 +12,7 @@ use clap::{Parser, Subcommand};
 use crate::tui;
 use agent_env::project::manifest::{Manifest, resolve_project_root};
 use agent_env::project::mcp::{commands as mcp_commands, exec::Approval};
-use agent_env::project::plan::SelectionAction;
-use agent_env::project::{CommitOutcome, MutationIntent, Project, exec::FaultHook};
+use agent_env::project::{CommitOutcome, Project, Request, exec::FaultHook, resolve_cli_items};
 use agent_env::registry::load_skills;
 use agent_env::registry::{self, Registry};
 
@@ -66,13 +65,13 @@ pub enum Command {
         tag: Option<String>,
     },
 
-    /// Enable matching skills and stage matching MCP servers.
+    /// Enable matching skills and MCP servers immediately.
     Enable {
         #[arg(required = true, value_name = "NAME_OR_ID")]
         items: Vec<String>,
     },
 
-    /// Disable matching skills and stage matching MCP server exclusions.
+    /// Disable matching skills and MCP servers immediately.
     Disable {
         #[arg(required = true, value_name = "NAME_OR_ID")]
         items: Vec<String>,
@@ -131,12 +130,12 @@ pub enum Command {
 pub enum PresetCommand {
     /// List presets with project selection and member counts.
     List,
-    /// Enable presets and deploy skill members or stage MCP members for sync.
+    /// Enable presets and deploy skills and MCP servers immediately.
     Enable {
         #[arg(required = true)]
         presets: Vec<String>,
     },
-    /// Disable presets and clean dropped skills or stage MCP changes for sync.
+    /// Disable presets and reconcile skills and MCP servers immediately.
     Disable {
         #[arg(required = true)]
         presets: Vec<String>,
@@ -243,10 +242,10 @@ fn dispatch(ctx: &mut CliContext, command: Command) -> anyhow::Result<()> {
         Command::Preset { action } => match action {
             PresetCommand::List => list_presets(ctx),
             PresetCommand::Enable { presets } => {
-                select_and_print(ctx, SelectionAction::EnablePreset, presets)
+                exec_and_print(ctx, Request::enable_presets(presets), false)
             }
             PresetCommand::Disable { presets } => {
-                select_and_print(ctx, SelectionAction::DisablePreset, presets)
+                exec_and_print(ctx, Request::disable_presets(presets), false)
             }
         },
         Command::Agents {
@@ -256,17 +255,17 @@ fn dispatch(ctx: &mut CliContext, command: Command) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Agents { action } => {
-            let intent = match action {
-                AgentsCommand::Disable { agents } => MutationIntent::DisableAgents(agents),
-                AgentsCommand::Enable { agents } => MutationIntent::EnableAgents(agents),
-                AgentsCommand::Reset => MutationIntent::ResetAgents,
+            let request = match action {
+                AgentsCommand::Disable { agents } => Request::disable_agents(agents),
+                AgentsCommand::Enable { agents } => Request::enable_agents(agents),
+                AgentsCommand::Reset => Request::reset_agents(),
                 AgentsCommand::List => unreachable!(),
             };
-            exec_and_print(ctx, intent, true)
+            exec_and_print(ctx, request, true)
         }
-        Command::Init => exec_and_print(ctx, MutationIntent::Init, false),
-        Command::Enable { items } => select_and_print(ctx, SelectionAction::Enable, items),
-        Command::Disable { items } => select_and_print(ctx, SelectionAction::Disable, items),
+        Command::Init => exec_and_print(ctx, Request::init(), false),
+        Command::Enable { items } => select_items_and_print(ctx, &items, true),
+        Command::Disable { items } => select_items_and_print(ctx, &items, false),
         Command::Sync {
             update,
             dry_run: true,
@@ -274,10 +273,10 @@ fn dispatch(ctx: &mut CliContext, command: Command) -> anyhow::Result<()> {
         Command::Sync {
             update,
             dry_run: false,
-        } => exec_and_print(ctx, sync_intent(update)?, false),
+        } => exec_and_print(ctx, sync_request(update), false),
         Command::Relinquish { .. } => unreachable!("handled before loading skills"),
         Command::Gitignore { remove } => {
-            exec_and_print(ctx, MutationIntent::UpdateGitignore { remove }, false)
+            exec_and_print(ctx, Request::cli_gitignore(!remove), false)
         }
         Command::Check { .. } => unreachable!("handled before loading Skills Manager catalog"),
     }
@@ -312,8 +311,8 @@ fn cmd_list(ctx: &CliContext, filter: render::SkillListFilter<'_>) -> anyhow::Re
 }
 
 fn cmd_sync_dry_run(ctx: &CliContext, update: bool) -> anyhow::Result<()> {
-    let intent = sync_intent(update)?;
-    let plan = ctx.project.plan_command(&intent)?;
+    let request = sync_request(update);
+    let plan = ctx.project.plan(&request)?;
     print!("{}", render::format_sync_preview(&plan));
 
     if !plan.hard_blockers.is_empty() {
@@ -328,11 +327,12 @@ fn cmd_sync_dry_run(ctx: &CliContext, update: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn sync_intent(update: bool) -> anyhow::Result<MutationIntent> {
-    Ok(MutationIntent::Combined {
-        skills: Box::new(MutationIntent::Sync { update }),
-        registry_path: registry::default_dir()?,
-    })
+fn sync_request(update: bool) -> Request {
+    if update {
+        Request::sync_update()
+    } else {
+        Request::sync()
+    }
 }
 
 fn render_mcp_status(project: &Project, listing: bool) -> String {
@@ -361,32 +361,25 @@ fn list_presets(ctx: &CliContext) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn select_and_print(
+fn select_items_and_print(
     ctx: &mut CliContext,
-    action: SelectionAction,
-    names: Vec<String>,
+    names: &[String],
+    enabled: bool,
 ) -> anyhow::Result<()> {
-    let registry_path = registry::default_dir()?;
-    let loaded = ctx.project.definitions();
-    let intent = MutationIntent::Select {
+    let owned_mcps = ctx.project.owned_mcp_keys();
+    let request = match resolve_cli_items(
+        ctx.project.registry(),
+        ctx.project.registry_load(),
+        ctx.project.manifest(),
+        ctx.project.state(),
+        &owned_mcps,
         names,
-        action,
-        registry_path,
+        enabled,
+    ) {
+        Ok(request) => request,
+        Err(blockers) => return Err(anyhow!("{}", render::format_hard_blockers(&blockers))),
     };
-    let plan = ctx.project.plan_command(&intent)?;
-    let staged_mcp = plan.initial_manifest.mcps != plan.target_manifest.mcps
-        || loaded.as_ref().is_some_and(|reg| {
-            plan.initial_manifest.mcp_selection(reg) != plan.target_manifest.mcp_selection(reg)
-        });
-    let outcome = ctx.execute(&plan)?;
-    print!(
-        "{}",
-        render::render_outcome(&outcome, None).map_err(|err| anyhow!(err))?
-    );
-    if staged_mcp {
-        println!("MCP selection saved. Run sync to apply native config changes.");
-    }
-    Ok(())
+    exec_and_print(ctx, request, false)
 }
 
 fn check_mcp(
@@ -467,10 +460,10 @@ fn check_mcp(
 
 fn exec_and_print(
     ctx: &mut CliContext,
-    intent: MutationIntent,
+    request: Request,
     include_agent_notes: bool,
 ) -> anyhow::Result<()> {
-    let plan = ctx.project.plan_command(&intent)?;
+    let plan = ctx.project.plan(&request)?;
     let outcome = ctx.execute(&plan)?;
     let state_after = if include_agent_notes && matches!(outcome, CommitOutcome::Applied(_)) {
         ctx.project.refresh_local()?;
@@ -482,9 +475,6 @@ fn exec_and_print(
     match render::render_outcome(&outcome, state_after) {
         Ok(text) => {
             print!("{text}");
-            if include_agent_notes {
-                println!("MCP targeting reconciles on the next sync.");
-            }
             Ok(())
         }
         Err(err_text) => Err(anyhow!("{err_text}")),

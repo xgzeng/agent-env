@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_env::mcp::health::HealthMonitor;
-use agent_env::project::MutationIntent;
+use agent_env::project::Request;
 use agent_env::project::{ApplyOutcome, Confirmation, Project};
 use inspector::Detail;
 use nsh_base::{button, checkbox, theme};
@@ -228,14 +228,14 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn apply(&mut self, intent: MutationIntent) {
+    pub(crate) fn apply(&mut self, request: Request) {
         if self.prompt.is_some() {
             return;
         }
         let Some(project) = self.project_mut() else {
             return;
         };
-        let result = project.apply(intent);
+        let result = project.apply(request);
         self.handle_apply(result);
     }
 
@@ -465,8 +465,8 @@ impl Ui {
         result
     }
 
-    pub(crate) fn apply(&self, intent: MutationIntent) {
-        self.edit(|workspace| workspace.apply(intent));
+    pub(crate) fn apply(&self, request: Request) {
+        self.edit(|workspace| workspace.apply(request));
     }
 
     pub(crate) fn set_item_enabled(
@@ -476,19 +476,19 @@ impl Ui {
         enabled: bool,
     ) {
         self.edit(|workspace| {
-            if let Some(intent) = workspace
+            if let Some(request) = workspace
                 .project()
-                .map(|p| p.item_intent(kind, id, enabled))
+                .map(|p| p.item_request(kind, id, enabled))
             {
-                workspace.apply(intent);
+                workspace.apply(request);
             }
         });
     }
 
     pub(crate) fn repair_item(&self, kind: agent_env::project::items::ItemKind, id: String) {
         self.edit(|workspace| {
-            if let Some(intent) = workspace.project().map(|p| p.repair_item_intent(kind, id)) {
-                workspace.apply(intent);
+            if let Some(request) = workspace.project().map(|p| p.repair_item_request(kind, id)) {
+                workspace.apply(request);
             }
         });
     }
@@ -525,7 +525,7 @@ fn choice(
     label: &str,
     tip: &'static str,
     enabled: bool,
-    intent: MutationIntent,
+    request: Request,
 ) -> impl IntoElement + use<> {
     let ui = ui.clone();
     checkbox()
@@ -540,7 +540,7 @@ fn choice(
         .px(px(6.0))
         .py_1()
         .tooltip(styled_tooltip(tip))
-        .on_change(move |_: &bool| ui.apply(intent.clone()))
+        .on_change(move |_: &bool| ui.apply(request.clone()))
         .child(selection_mark(enabled))
         .child(
             text(label.to_owned())
@@ -608,9 +608,9 @@ fn project_page(ui: &Ui, p: &Project, health: &HealthMonitor) -> impl IntoElemen
         let key = &agent.key;
         let enabled = !agent.project_disabled;
         let change = if enabled {
-            MutationIntent::DisableAgents(vec![key.clone()])
+            Request::disable_agents([key.clone()])
         } else {
-            MutationIntent::EnableAgents(vec![key.clone()])
+            Request::enable_agents([key.clone()])
         };
         let workspace = ui.clone();
         agents = agents.child(agent_toggle(key, &agent.display_name, enabled, move |_| {
@@ -631,9 +631,7 @@ fn project_page(ui: &Ui, p: &Project, health: &HealthMonitor) -> impl IntoElemen
         "Git ignore skills",
         "Automatically add agent-env managed skill symlinks and config files to this project's .gitignore.",
         manifest.gitignore,
-        MutationIntent::SetGitignore {
-            enabled: !manifest.gitignore,
-        },
+        Request::set_gitignore(!manifest.gitignore),
     ));
     let mut settings = view()
         .flex_row()

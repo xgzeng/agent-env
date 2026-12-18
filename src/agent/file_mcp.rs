@@ -20,9 +20,7 @@ use crate::agent::mcp_capabilities::{Capabilities, Mapping};
 use crate::fs_ops::{canonicalize_project_root, generate_nonce_hex16, sync_directory};
 use crate::mcp::{Connection, McpServer, valid_id};
 use crate::project::mcp::exec::FaultPoint;
-use crate::project::mcp::journal::{
-    FileIdentity, Fingerprint, STAGING_PREFIX, STATE_PATH, Staging,
-};
+use crate::project::mcp::journal::{Fingerprint, STAGING_PREFIX};
 use crate::project::paths::{
     checked_file_path, open_parent, open_parent_if_exists, read_project_file,
 };
@@ -184,7 +182,6 @@ impl FileMcpSpec {
         expected_snapshot: Option<Fingerprint>,
         changes: &[(&str, Option<&McpServer>)],
         capabilities: Capabilities,
-        on_staged: &mut dyn FnMut(Staging) -> Result<()>,
         on_fault: &mut dyn FnMut(FaultPoint) -> Result<()>,
     ) -> Result<()> {
         let relative = Path::new(self.relative_path);
@@ -212,23 +209,12 @@ impl FileMcpSpec {
         let directory = open_parent(root, relative, protected)?;
         let parent = parent_of(&path)?;
         let stage_name = format!("{STAGING_PREFIX}{}", generate_nonce_hex16());
-        on_staged(Staging {
-            filename: stage_name.clone(),
-            identity: None,
-        })?;
         let stage = parent.join(&stage_name);
         let mut staged = create_private(&directory, &stage)?;
         let staged_metadata = staged
             .metadata()
             .map_err(|error| io("inspecting MCP staging file", &stage, error))?;
-        on_fault(FaultPoint::BeforeStagingIdentity)?;
-        on_staged(Staging {
-            filename: stage_name.clone(),
-            identity: Some(FileIdentity {
-                device: staged_metadata.dev(),
-                inode: staged_metadata.ino(),
-            }),
-        })?;
+        on_fault(FaultPoint::AfterStageCreation)?;
         let write = (|| -> Result<()> {
             preserve_restrictions(&staged, &path, &staged_metadata)?;
             staged
@@ -268,45 +254,33 @@ impl FileMcpSpec {
         Ok(())
     }
 
-    pub(super) fn cleanup_staging(
-        &self,
-        root: &Path,
-        protected: &[PathBuf],
-        staging: &Staging,
-        abandoned: &mut Vec<PathBuf>,
-    ) -> Result<()> {
-        if !Staging::is_reserved_filename(&staging.filename) {
-            bail!(
-                "invalid MCP state '{}': invalid staging filename",
-                root.join(STATE_PATH).display()
-            );
-        }
+    pub(super) fn cleanup_staging(&self, root: &Path, protected: &[PathBuf]) -> Result<()> {
         let target = Path::new(self.relative_path);
-        let relative = target.with_file_name(&staging.filename);
-        let path = canonicalize_project_root(root)?.join(relative);
         let Some(directory) = open_parent_if_exists(root, target, protected)? else {
             return Ok(());
         };
-        let name = staging.filename.as_str();
-        let metadata = match statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(meta) => meta,
-            Err(rustix::io::Errno::NOENT) => return Ok(()),
-            Err(error) => return Err(io("checking former MCP staging file", &path, error.into())),
-        };
-        if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
-            || !staging.identity.is_some_and(|identity| {
-                i128::from(identity.device) == i128::from(metadata.st_dev)
-                    && i128::from(identity.inode) == i128::from(metadata.st_ino)
-            })
-        {
-            abandoned.push(path);
-            return Ok(());
+        let parent = root.join(target.parent().unwrap_or(Path::new("")));
+        for entry in fs::read_dir(&parent)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if !name
+                .as_encoded_bytes()
+                .starts_with(STAGING_PREFIX.as_bytes())
+            {
+                continue;
+            }
+            let metadata = statat(&directory, &name, AtFlags::SYMLINK_NOFOLLOW)?;
+            if FileType::from_raw_mode(metadata.st_mode) == FileType::RegularFile {
+                crate::fs_ops::check_containment(
+                    &entry.path(),
+                    &canonicalize_project_root(root)?,
+                    protected,
+                )
+                .map_err(|b| anyhow!("{b}"))?;
+                unlinkat(&directory, &name, AtFlags::empty())?;
+            }
         }
-        unlinkat(&directory, name, AtFlags::empty())
-            .map_err(|error| io("removing former MCP staging file", &path, error.into()))?;
-        File::from(directory)
-            .sync_all()
-            .map_err(|error| io("syncing former MCP staging directory", &path, error))
+        Ok(())
     }
 
     pub(super) fn ignore_patterns(&self, prefix: &str) -> Vec<String> {

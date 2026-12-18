@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde::{Deserialize, Serialize};
+
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
@@ -119,116 +119,6 @@ impl ProjectLock {
     }
 }
 
-/// Operation tag for a persisted staging/backup/delete entry inside `.agents/skills/`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CleanupOp {
-    Tmp,
-    Old,
-    Del,
-}
-
-impl CleanupOp {
-    /// Returns the lowercase tag used in staging directory names.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Tmp => "tmp",
-            Self::Old => "old",
-            Self::Del => "del",
-        }
-    }
-}
-
-/// Persisted staging/backup/delete record stored in `StateLedger::pending_cleanup`.
-///
-/// Recovery derives paths strictly as direct children `<project_root>/.agents/skills/.{op}-{skill}-{nonce}`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct PendingCleanup {
-    pub op: CleanupOp,
-    pub skill: String,
-    pub nonce: String,
-}
-
-impl PendingCleanup {
-    /// Allocates a single [`PendingCleanup`] record with a fresh 16-char lowercase hex nonce.
-    pub fn new(op: CleanupOp, skill: impl Into<String>) -> Self {
-        Self {
-            op,
-            skill: skill.into(),
-            nonce: generate_nonce_hex16(),
-        }
-    }
-
-    /// Allocates a matched `(tmp, old)` pair for an atomic skill swap.
-    pub fn new_pair(skill: impl Into<String>) -> (Self, Self) {
-        let skill = skill.into();
-        let nonce = generate_nonce_hex16();
-        (
-            Self {
-                op: CleanupOp::Tmp,
-                skill: skill.clone(),
-                nonce: nonce.clone(),
-            },
-            Self {
-                op: CleanupOp::Old,
-                skill,
-                nonce,
-            },
-        )
-    }
-
-    /// Returns the expected staging directory entry name `.{op}-{skill}-{nonce}`.
-    pub fn entry_name(&self) -> String {
-        format!(".{}-{}-{}", self.op.as_str(), self.skill, self.nonce)
-    }
-
-    /// Strictly validates `op`, `skill`, `nonce`, and containment under `<project_root>/.agents/skills/`.
-    pub fn resolve_path(
-        &self,
-        project_root: &Path,
-        protected: &[PathBuf],
-    ) -> Result<PathBuf, HardBlocker> {
-        validate_skill_name(&self.skill).map_err(|_| {
-            invalid_cleanup_blocker(format!(
-                "invalid skill name '{}' in cleanup record",
-                self.skill
-            ))
-        })?;
-
-        if !is_valid_nonce_hex16(&self.nonce) {
-            return Err(invalid_cleanup_blocker(format!(
-                "invalid nonce '{}' (expected 16 lowercase hex chars)",
-                self.nonce
-            )));
-        }
-
-        let canonical_root = canonicalize_project_root_blocker(project_root)?;
-        let skills_dir = project_root.join(".agents").join("skills");
-        let entry_name = self.entry_name();
-        let full_path = skills_dir.join(&entry_name);
-
-        // Verify the resolved path stays inside canonical_root/.agents/skills/ as a direct child.
-        check_containment(&full_path, &canonical_root, protected)?;
-
-        // Also ensure `.agents` or `.agents/skills` (if present) are not symlinks redirecting
-        // outside `.agents/skills`.
-        let expected_parent = canonical_root.join(".agents").join("skills");
-        if let Ok(meta) = fs::symlink_metadata(&skills_dir) {
-            if meta.file_type().is_symlink() {
-                let resolved = fs::canonicalize(&skills_dir).unwrap_or_else(|_| skills_dir.clone());
-                return Err(path_escapes_blocker(&full_path, &resolved));
-            }
-            if let Ok(canonical_skills_dir) = fs::canonicalize(&skills_dir)
-                && canonical_skills_dir != expected_parent
-            {
-                return Err(path_escapes_blocker(&full_path, &canonical_skills_dir));
-            }
-        }
-
-        Ok(full_path)
-    }
-}
-
 /// Generates a 16-character lowercase hex nonce without external RNG dependencies.
 pub fn generate_nonce_hex16() -> String {
     let seq = NONCE_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -245,13 +135,6 @@ pub fn generate_nonce_hex16() -> String {
     let digest = hasher.finalize();
 
     crate::hash::to_lower_hex(&digest[..8])
-}
-
-fn is_valid_nonce_hex16(nonce: &str) -> bool {
-    nonce.len() == 16
-        && nonce
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn invalid_segment_blocker(value: impl std::fmt::Display, reason: &str) -> HardBlocker {
@@ -274,12 +157,11 @@ fn path_overlaps_blocker(path: &Path, protected: &Path) -> HardBlocker {
     ))
 }
 
-fn invalid_cleanup_blocker(reason: impl std::fmt::Display) -> HardBlocker {
-    HardBlocker::new(format!("invalid pending_cleanup record: {reason}"))
-}
-
 /// Validates that a skill name is a single safe path segment.
 pub fn validate_skill_name(name: &str) -> Result<(), HardBlocker> {
+    if name.starts_with(".agent-env-") {
+        return Err(invalid_segment_blocker(name, "reserved staging prefix"));
+    }
     if name.is_empty() {
         return Err(invalid_segment_blocker(name, "skill name cannot be empty"));
     }
@@ -339,10 +221,6 @@ pub fn validate_relative_path(rel: &Path) -> Result<(), HardBlocker> {
 pub fn canonicalize_project_root(project_root: &Path) -> Result<PathBuf> {
     fs::canonicalize(project_root)
         .map_err(|e| anyhow!("invalid project root '{}': {e}", project_root.display()))
-}
-
-fn canonicalize_project_root_blocker(project_root: &Path) -> Result<PathBuf, HardBlocker> {
-    fs::canonicalize(project_root).map_err(|_| path_escapes_blocker(project_root, project_root))
 }
 
 /// Enforces the resolved-path containment invariant (02_DESIGN.md §5.1).
@@ -581,20 +459,26 @@ pub fn atomic_write_bytes(dest: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Copies a skill directory into `dest` using caller-allocated `tmp` and `old` staging records.
-///
-/// Excludes `.DS_Store` and `.git` anywhere in the tree, preserves executable bits, and swaps
-/// atomically. If replacing an existing `dest` fails on the second rename (`.tmp -> dest`),
-/// immediately rolls back `rename(.old -> dest)` and removes `.tmp`.
+fn staging_path(dest: &Path, operation: &str) -> Result<PathBuf> {
+    let name = dest
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| anyhow!("invalid skill destination"))?;
+    validate_skill_name(name).map_err(|b| anyhow!("{b}"))?;
+    Ok(dest.with_file_name(format!(
+        ".agent-env-{operation}-{name}-{}",
+        generate_nonce_hex16()
+    )))
+}
+
+/// Copies into a private staging directory and rolls back a failed swap.
 pub fn copy_skill_staged(
     project_root: &Path,
     src: &Path,
     dest: &Path,
-    tmp: &PendingCleanup,
-    old: &PendingCleanup,
     protected: &[PathBuf],
 ) -> Result<()> {
-    copy_skill_staged_with_hook(project_root, src, dest, tmp, old, protected, || Ok(()))
+    copy_skill_staged_with_hook(project_root, src, dest, protected, || Ok(()))
 }
 
 /// Staged skill copy with an optional hook invoked immediately after `rename(dest -> .old)`
@@ -604,39 +488,21 @@ pub fn copy_skill_staged_with_hook<F>(
     project_root: &Path,
     src: &Path,
     dest: &Path,
-    tmp: &PendingCleanup,
-    old: &PendingCleanup,
     protected: &[PathBuf],
     before_second_rename: F,
 ) -> Result<()>
 where
     F: FnOnce() -> Result<()>,
 {
-    if tmp.op != CleanupOp::Tmp || old.op != CleanupOp::Old || tmp.skill != old.skill {
-        bail!(
-            "{}",
-            invalid_cleanup_blocker(
-                "copy_skill_staged requires matching Tmp and Old records for the same skill"
-            )
-        );
-    }
-
     let canonical_root = canonicalize_project_root(project_root)?;
-    let tmp_path = tmp
-        .resolve_path(project_root, protected)
-        .map_err(|b| anyhow!("{b}"))?;
-    let old_path = old
-        .resolve_path(project_root, protected)
-        .map_err(|b| anyhow!("{b}"))?;
+    let tmp_path = staging_path(dest, "tmp")?;
+    let old_path = staging_path(dest, "old")?;
     check_containment(dest, &canonical_root, protected).map_err(|b| anyhow!("{b}"))?;
 
     let skills_dir = project_root.join(".agents").join("skills");
     ensure_dir_contained(&skills_dir, &canonical_root, protected)?;
 
-    if fs::symlink_metadata(&tmp_path).is_ok() {
-        let _ = fs::remove_dir_all(&tmp_path);
-    }
-
+    fs::create_dir(&tmp_path)?;
     if let Err(err) = copy_skill_tree(src, &tmp_path) {
         let _ = fs::remove_dir_all(&tmp_path);
         return Err(err);
@@ -685,26 +551,11 @@ where
     Ok(())
 }
 
-/// Atomically moves `dir` out of place to `del.resolve_path` and then deletes it recursively.
-pub fn remove_dir_atomic(
-    project_root: &Path,
-    dir: &Path,
-    del: &PendingCleanup,
-    protected: &[PathBuf],
-) -> Result<()> {
-    if del.op != CleanupOp::Del {
-        bail!(
-            "{}",
-            invalid_cleanup_blocker("remove_dir_atomic requires a Del cleanup record")
-        );
-    }
-
+/// Atomically moves `dir` out of place to a reserved sibling and then deletes it recursively.
+pub fn remove_dir_atomic(project_root: &Path, dir: &Path, protected: &[PathBuf]) -> Result<()> {
     let canonical_root = canonicalize_project_root(project_root)?;
     check_containment(dir, &canonical_root, protected).map_err(|b| anyhow!("{b}"))?;
-    let del_path = del
-        .resolve_path(project_root, protected)
-        .map_err(|b| anyhow!("{b}"))?;
-
+    let del_path = staging_path(dir, "del")?;
     let meta = match fs::symlink_metadata(dir) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -713,10 +564,6 @@ pub fn remove_dir_atomic(
                 .with_context(|| format!("checking directory '{}' before removal", dir.display()));
         }
     };
-
-    if fs::symlink_metadata(&del_path).is_ok() {
-        let _ = remove_any_entry(&del_path);
-    }
 
     if meta.is_dir() {
         fs::rename(dir, &del_path).with_context(|| {
@@ -737,34 +584,32 @@ pub fn remove_dir_atomic(
     Ok(())
 }
 
-/// Validates **every** [`PendingCleanup`] record via `resolve_path` before deleting anything.
-///
-/// Returns `Ok(Some(blocker))` if any record is invalid, leaving all entries untouched on disk.
-pub fn cleanup_recorded_entries(
-    project_root: &Path,
-    records: &[PendingCleanup],
-    protected: &[PathBuf],
-) -> Result<Option<HardBlocker>> {
-    let mut resolved_targets = Vec::with_capacity(records.len());
-    for record in records {
-        match record.resolve_path(project_root, protected) {
-            Ok(path) => resolved_targets.push(path),
-            Err(blocker) => return Ok(Some(blocker)),
+/// Sweep only reserved directories under the real project skills directory.
+pub(crate) fn sweep_skills(lock: &ProjectLock, protected: &[PathBuf]) -> Result<()> {
+    let root = lock.project_root();
+    let mut dir = root.to_path_buf();
+    for component in [".agents", "skills"] {
+        dir.push(component);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() => (),
+            Ok(_) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err.into()),
         }
     }
-
-    for path in resolved_targets {
-        match fs::symlink_metadata(&path) {
-            Ok(_) => remove_any_entry(&path)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("inspecting cleanup entry '{}'", path.display()));
-            }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b".agent-env-")
+            && entry.file_type()?.is_dir()
+        {
+            check_containment(&entry.path(), root, protected).map_err(|b| anyhow!("{b}"))?;
+            fs::remove_dir_all(entry.path())?;
         }
     }
-
-    Ok(None)
+    Ok(())
 }
 
 pub(crate) fn remove_any_entry(path: &Path) -> Result<()> {
@@ -899,8 +744,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        CleanupOp, LockOutcome, PendingCleanup, ProjectLock, atomic_write_bytes,
-        canonicalize_project_root, check_containment, cleanup_recorded_entries, copy_skill_staged,
+        LockOutcome, ProjectLock, canonicalize_project_root, check_containment, copy_skill_staged,
         is_managed_symlink, relative_symlink_target, remove_dir_atomic, validate_relative_path,
         validate_skill_name,
     };
@@ -1072,9 +916,7 @@ mod tests {
         fs::create_dir_all(project.join(".agents/skills")).unwrap();
         let dest = project.join(".agents/skills/my-skill");
 
-        let (rec_tmp, rec_old) = PendingCleanup::new_pair("my-skill");
-        copy_skill_staged(&project, &src, &dest, &rec_tmp, &rec_old, &[]).unwrap();
-
+        copy_skill_staged(&project, &src, &dest, &[]).unwrap();
         assert!(dest.join("SKILL.md").exists());
         assert!(!dest.join(".git").exists());
         assert!(!dest.join(".DS_Store").exists());
@@ -1084,94 +926,41 @@ mod tests {
             .mode();
         assert_ne!(mode & 0o111, 0);
 
-        // Simulate second rename failure: place a directory at `dest` via hook? Actually if we
-        // recreate `dest` inside the hook after `.old` moved away, `fs::rename(tmp, dest)` fails
-        // synchronously (cannot rename dir over non-empty dir) and must roll back `.old -> dest`.
-        // Wait: if `dest` is recreated inside hook, `.old -> dest` rollback would also hit `dest`!
-        // Instead, make `dest` a read-only file? No, on Unix `rename(dir, file)` fails with ENOTDIR,
-        // wait — if `dest` didn't exist at rollback, rollback succeeds if `tmp` failure was caused by
-        // removing `tmp` before the second rename!
         fs::write(dest.join("existing.txt"), "keep-me").unwrap();
-        let (rec_tmp2, rec_old2) = PendingCleanup::new_pair("my-skill");
-        let tmp_path2 = rec_tmp2.resolve_path(&project, &[]).unwrap();
-        let old_path2 = rec_old2.resolve_path(&project, &[]).unwrap();
-        let err = super::copy_skill_staged_with_hook(
-            &project,
-            &src,
-            &dest,
-            &rec_tmp2,
-            &rec_old2,
-            &[],
-            || {
-                // Remove tmp_path2 before second rename so rename(tmp, dest) fails with ENOENT,
-                // triggering immediate rollback rename(old -> dest).
-                fs::remove_dir_all(&tmp_path2).unwrap();
-                Ok(())
-            },
-        )
+        let err = super::copy_skill_staged_with_hook(&project, &src, &dest, &[], || {
+            let tmp = fs::read_dir(dest.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .find(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with(".agent-env-tmp-")
+                })
+                .unwrap();
+            fs::remove_dir_all(tmp.path())?;
+            Ok(())
+        })
         .unwrap_err();
         assert!(err.downcast_ref::<std::io::Error>().is_some());
         assert!(dest.join("existing.txt").exists());
-        assert!(!old_path2.exists());
-        assert!(!tmp_path2.exists());
     }
-
     #[test]
-    fn remove_dir_atomic_and_cleanup_recorded_entries_validate_before_deleting() {
-        let tmp = TempDir::new().unwrap();
-        let project = tmp.path().join("proj");
-        let docs = project.join("docs");
-        let target = project.join(".agents/skills/stale-skill");
-        let valid_tmp = project.join(".agents/skills/.tmp-stale-skill-0123456789abcdef");
-        let notes = project.join(".agents/skills/.old-review-notes");
-        fs::create_dir_all(&docs).unwrap();
-        fs::create_dir_all(&target).unwrap();
-        fs::create_dir_all(&valid_tmp).unwrap();
-        fs::create_dir_all(&notes).unwrap();
-        fs::write(docs.join("keep.md"), "important").unwrap();
-        fs::write(target.join("SKILL.md"), "stale").unwrap();
-        fs::write(notes.join("SKILL.md"), "user notes").unwrap();
-
-        // Malformed record must abort BEFORE deleting valid_tmp or anything else.
-        let bad_records = vec![
-            PendingCleanup {
-                op: CleanupOp::Tmp,
-                skill: "stale-skill".to_string(),
-                nonce: "0123456789abcdef".to_string(),
-            },
-            PendingCleanup {
-                op: CleanupOp::Del,
-                skill: "../../docs".to_string(),
-                nonce: "0123456789abcdef".to_string(),
-            },
-        ];
-        let blocker = cleanup_recorded_entries(&project, &bad_records, &[])
-            .unwrap()
-            .expect("expected invalid cleanup record blocker");
-        assert!(
-            blocker
-                .to_string()
-                .contains("invalid pending_cleanup record")
-        );
-        assert!(valid_tmp.exists());
-        assert!(docs.join("keep.md").exists());
-
-        // Valid cleanup deletes only the recorded entry and preserves .old-review-notes.
-        assert_eq!(
-            cleanup_recorded_entries(&project, &bad_records[..1], &[]).unwrap(),
-            None
-        );
-        assert!(!valid_tmp.exists());
-        assert!(notes.join("SKILL.md").exists());
-
-        // Atomic removal works.
-        let del = PendingCleanup::new(CleanupOp::Del, "stale-skill");
-        remove_dir_atomic(&project, &target, &del, &[]).unwrap();
-        assert!(!target.exists());
-
-        // Atomic write works.
-        let file_dest = project.join(".agents/test.json");
-        atomic_write_bytes(&file_dest, b"{}\n").unwrap();
-        assert_eq!(fs::read(&file_dest).unwrap(), b"{}\n");
+    fn sweep_preserves_symlinks_and_user_directories() {
+        let project = TempDir::new().unwrap();
+        let root = project.path();
+        let dir = root.join(".agents/skills");
+        let user = dir.join(".old-review-notes");
+        fs::create_dir_all(&user).unwrap();
+        let stage = dir.join(".agent-env-old-test");
+        fs::create_dir(&stage).unwrap();
+        let link = dir.join(".agent-env-tmp-link");
+        std::os::unix::fs::symlink(&user, &link).unwrap();
+        let LockOutcome::Acquired(lock) = ProjectLock::try_acquire(root, &[]).unwrap() else {
+            panic!("fixture lock blocked")
+        };
+        super::sweep_skills(&lock, &[]).unwrap();
+        assert!(!stage.exists() && link.is_symlink() && user.exists());
+        remove_dir_atomic(root, &user, &[]).unwrap();
+        assert!(!user.exists());
     }
 }

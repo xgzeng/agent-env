@@ -11,10 +11,11 @@ use agent_env::hash::{SkillDoc, parse_skill_md};
 use agent_env::mcp::health::{HealthEntry, HealthMonitor};
 use agent_env::project::ExecutionSummary;
 use agent_env::project::Project;
+use agent_env::project::Request;
 use agent_env::project::exec::{CommitOutcome, FaultHook};
 pub use agent_env::project::items::StatusFilter;
 use agent_env::project::items::{ItemKind, ProjectItem, ProjectItems};
-use agent_env::project::plan::{MutationIntent, PlannedMutation};
+use agent_env::project::plan::PlannedMutation;
 use agent_env::registry::Registry;
 use agent_env::registry::load_skills;
 
@@ -815,18 +816,16 @@ impl AppState {
             return;
         };
         let key = agent.key.clone();
-        let intent = if agent.project_disabled {
-            MutationIntent::EnableAgents(vec![key])
+        let request = if agent.project_disabled {
+            Request::enable_agents([key])
         } else {
-            MutationIntent::DisableAgents(vec![key])
+            Request::disable_agents([key])
         };
-        self.apply_change(intent);
+        self.apply_change(request);
     }
 
     pub(super) fn toggle_gitignore(&mut self) {
-        self.apply_change(MutationIntent::SetGitignore {
-            enabled: !self.project.manifest().gitignore,
-        });
+        self.apply_change(Request::set_gitignore(!self.project.manifest().gitignore));
     }
 
     pub(super) fn skill_is_drifted(&self, name: &str) -> bool {
@@ -834,25 +833,24 @@ impl AppState {
     }
 
     /// Applies one UI operation immediately or opens a confirmation modal if required.
-    pub fn apply_change(&mut self, intent: MutationIntent) {
-        self.apply_change_with_hook(intent, &mut FaultHook::None);
+    pub fn apply_change(&mut self, request: Request) {
+        self.apply_change_with_hook(request, &mut FaultHook::None);
     }
 
     #[doc(hidden)]
-    pub fn apply_change_with_hook(&mut self, intent: MutationIntent, hook: &mut FaultHook) {
-        match self.project.plan(intent) {
+    pub fn apply_change_with_hook(&mut self, request: Request, hook: &mut FaultHook) {
+        match self.project.plan(&request) {
             Ok(plan) => self.execute_commit(&plan, None, hook),
             Err(error) => self.toast = Some(format!("Could not apply the change: {error}")),
         }
     }
 
     pub(super) fn apply_item(&mut self, kind: ItemKind, id: String, enabled: Option<bool>) {
-        self.apply_change(MutationIntent::project_item(
-            kind,
-            id,
-            enabled,
-            self.project.registry_path(),
-        ));
+        let request = match enabled {
+            Some(enabled) => Request::set(kind, id, enabled),
+            None => Request::repair(kind, id),
+        };
+        self.apply_change(request);
     }
 
     pub(super) fn display_message(&self, message: &str) -> String {
@@ -953,17 +951,19 @@ impl AppState {
                     return;
                 }
                 let msg = format_applied_toast(&summary);
-                self.toast = Some(match self.toast.take() {
-                    Some(warning) => format!("{msg}. {warning}"),
-                    None => msg,
-                });
+                self.toast = Some(
+                    match summary
+                        .warnings
+                        .into_iter()
+                        .next()
+                        .or_else(|| self.toast.take())
+                    {
+                        Some(warning) => format!("{msg}. {warning}"),
+                        None => msg,
+                    },
+                );
             }
             Ok(CommitOutcome::HardBlocked(blockers)) => {
-                if blockers.iter().any(HardBlocker::is_stale)
-                    && let Err(reason) = self.reload_inputs()
-                {
-                    self.toast = Some(format!("Refresh failed: {reason}"));
-                }
                 self.modal = ModalState::HardError {
                     title: "Blocked (Cannot Proceed)".to_string(),
                     blockers,

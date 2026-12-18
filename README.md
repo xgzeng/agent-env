@@ -36,7 +36,14 @@ agent-env sync --dry-run       # Preview pending changes
 agent-env sync                 # Reconcile skills and MCP
 ```
 
-Skill selections deploy immediately. MCP selections take effect on `agent-env sync`.
+Skill, MCP, preset and agent changes take effect immediately in the CLI, TUI
+and desktop app. Each change also repairs safe drift across the project.
+Unrelated conflicts and changes needing approval are deferred with a warning.
+Use `agent-env sync --dry-run` to review all outstanding work.
+
+Keep `.agent-env.lock` (the advisory lock) and `.agent-env.state.toml`
+(deployment records) local. After an interruption, run `agent-env sync`
+and review any remaining requests for confirmation.
 
 ## Configure the per-user registry (optional)
 
@@ -70,12 +77,11 @@ mcps = ["local-search"]
 ```
 
 Use `agent-env list` (or `agent-env preset list`) to inspect saved servers and
-presets, then enable and sync from a project:
+presets, then enable them from a project.
 
 ```sh
 agent-env enable local-search
 agent-env preset enable Research
-agent-env sync
 ```
 
 MCP deployment supports Codex and Claude Code on Linux and macOS, and

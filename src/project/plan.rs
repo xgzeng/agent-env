@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 
 use crate::blocker::{ConfirmableBlocker, HardBlocker};
 use crate::fs_ops::{
@@ -12,123 +12,16 @@ use crate::fs_ops::{
     validate_skill_name,
 };
 use crate::hash::hash_skill_dir;
+use crate::project::edit::{Edit, EditContext, EditOutcome, Refresh, Request, apply_request};
 use crate::project::git::has_managed_gitignore_block;
 use crate::project::items::ItemKind;
 use crate::project::ledger::StateLedger;
-use crate::project::manifest::{self, Manifest};
-use crate::project::mcp::commands;
+use crate::project::manifest::Manifest;
 use crate::project::state::{
     EvaluatedSkill, ProjectState, RepairReason, SkillStatus, evaluate_project,
 };
 use crate::registry;
 use crate::registry::Registry;
-
-/// The selection operation shared by skill and MCP catalogs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SelectionAction {
-    /// Enable matching skills and servers.
-    Enable,
-    /// Disable matching skills and servers.
-    Disable,
-    /// Enable matching presets.
-    EnablePreset,
-    /// Disable matching presets.
-    DisablePreset,
-}
-
-impl SelectionAction {
-    pub fn skill_intent(self, names: Vec<String>) -> MutationIntent {
-        match self {
-            Self::Enable => MutationIntent::EnableSkills(names),
-            Self::Disable => MutationIntent::DisableSkills(names),
-            Self::EnablePreset => MutationIntent::EnablePresets(names),
-            Self::DisablePreset => MutationIntent::DisablePresets(names),
-        }
-    }
-
-    pub fn mcp_change(self, id: String) -> commands::SelectionChange {
-        match self {
-            Self::Enable => commands::SelectionChange::EnableServer(id),
-            Self::Disable => commands::SelectionChange::DisableServer(id),
-            Self::EnablePreset => commands::SelectionChange::EnablePreset(id),
-            Self::DisablePreset => commands::SelectionChange::DisablePreset(id),
-        }
-    }
-}
-
-/// High-level user or TUI mutation intent executed through the 3-phase transaction engine.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MutationIntent {
-    Init,
-    EnableSkills(Vec<String>),
-    DisableSkills(Vec<String>),
-    EnablePresets(Vec<String>),
-    DisablePresets(Vec<String>),
-    Sync {
-        update: bool,
-    },
-    UpdateSkills(Vec<String>),
-    /// Reconciles one Library item (or a preset's members), optionally changing its selection.
-    ReconcileItem {
-        kind: ItemKind,
-        id: String,
-        enabled: Option<bool>,
-        registry_path: Option<PathBuf>,
-    },
-    DisableAgents(Vec<String>),
-    EnableAgents(Vec<String>),
-    ResetAgents,
-    UpdateGitignore {
-        remove: bool,
-    },
-    SetGitignore {
-        enabled: bool,
-    },
-    /// Matches names across both catalogs, deploying skills and staging MCP selections.
-    Select {
-        names: Vec<String>,
-        action: SelectionAction,
-        registry_path: PathBuf,
-    },
-    /// Applies actions in order, then reconciles their final state in one transaction.
-    Batch(Vec<MutationIntent>),
-    /// Plans skills and MCP together before either domain can apply.
-    Combined {
-        skills: Box<MutationIntent>,
-        registry_path: PathBuf,
-    },
-    /// Disables exactly the confirmed missing selections and reconciles MCP only.
-    DisableMissingMcp {
-        kind: ItemKind,
-        ids: BTreeSet<String>,
-        registry_path: PathBuf,
-    },
-    /// Changes the manifest selection. Combined plans also reconcile native files.
-    McpSelection {
-        change: crate::project::mcp::commands::SelectionChange,
-        registry_path: PathBuf,
-    },
-}
-
-impl MutationIntent {
-    /// Creates an item operation whose registry is loaded for presets and MCP servers.
-    pub fn project_item(
-        kind: ItemKind,
-        id: String,
-        enabled: Option<bool>,
-        registry: Option<&Path>,
-    ) -> Self {
-        Self::ReconcileItem {
-            kind,
-            id,
-            enabled,
-            registry_path: match kind {
-                ItemKind::Preset | ItemKind::McpServer => registry.map(Path::to_owned),
-                ItemKind::Skill => None,
-            },
-        }
-    }
-}
 
 /// Concrete per-skill operation to execute in Phase 3c.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,20 +64,17 @@ pub enum GitignorePlan {
     Remove,
 }
 
-/// Complete Phase 1 plan, concurrency snapshots, and collected blockers.
+/// Complete Phase 1 plan, and collected blockers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedMutation {
-    pub intent: MutationIntent,
+    pub request: Request,
     pub registry_path: Option<PathBuf>,
-    pub toml_snapshot: Option<[u8; 32]>,
-    pub ledger_snapshot: Option<[u8; 32]>,
     pub initial_manifest: Manifest,
     pub initial_state: ProjectState,
     pub target_manifest: Manifest,
     pub manifest_changed: bool,
     pub target_state: ProjectState,
     pub skill_ops: Vec<PlannedSkillOp>,
-    pub pending_cleanup_count: usize,
     pub gitignore_plan: GitignorePlan,
     pub hard_blockers: Vec<HardBlocker>,
     pub confirmable_blockers: Vec<ConfirmableBlocker>,
@@ -205,62 +95,43 @@ impl PlannedMutation {
     }
 }
 
-fn intent_registry_path(intent: &MutationIntent) -> Option<&Path> {
-    match intent {
-        MutationIntent::ReconcileItem { registry_path, .. } => registry_path.as_deref(),
-        MutationIntent::DisableMissingMcp { registry_path, .. }
-        | MutationIntent::Select { registry_path, .. }
-        | MutationIntent::Combined { registry_path, .. }
-        | MutationIntent::McpSelection { registry_path, .. } => Some(registry_path.as_path()),
-        MutationIntent::Batch(children) => children.iter().find_map(intent_registry_path),
-        _ => None,
-    }
-}
-
 /// Plans a mutation purely in memory with zero disk writes (Phase 1).
 pub fn plan_mutation(
     project_root: &Path,
     catalog: &Registry,
-    intent: &MutationIntent,
+    request: &Request,
 ) -> Result<PlannedMutation> {
     let protected = catalog.default_protected_paths();
-    let registry = intent_registry_path(intent)
-        .map(Path::to_path_buf)
-        .or_else(|| registry::default_dir().ok());
+    let registry = registry::default_dir().ok();
     plan_mutation_with_registry_and_protected(
         project_root,
         catalog,
-        intent,
+        request,
         registry.as_deref(),
         &protected,
     )
 }
 
-/// Pure testable variant of [`plan_mutation`] with explicit protected paths.
+/// Pure testable variant of [`plan_mutation`] with explicit protected paths and no MCP registry.
 pub fn plan_mutation_with_protected(
     project_root: &Path,
     catalog: &Registry,
-    intent: &MutationIntent,
+    request: &Request,
     protected: &[PathBuf],
 ) -> Result<PlannedMutation> {
-    plan_mutation_with_registry_and_protected(
-        project_root,
-        catalog,
-        intent,
-        intent_registry_path(intent),
-        protected,
-    )
+    plan_mutation_with_registry_and_protected(project_root, catalog, request, None, protected)
 }
 
-pub(crate) fn plan_mutation_with_registry_and_protected(
+/// Plans a [`Request`] against an explicit optional MCP registry directory and protected paths.
+pub fn plan_mutation_with_registry_and_protected(
     project_root: &Path,
     catalog: &Registry,
-    intent: &MutationIntent,
+    request: &Request,
     registry: Option<&Path>,
     protected: &[PathBuf],
 ) -> Result<PlannedMutation> {
     let snapshot = ProjectSnapshot::load(project_root, catalog, registry, protected)?;
-    plan_intent(&snapshot, catalog, intent, protected, false)
+    snapshot.plan(catalog, request, protected)
 }
 
 /// Observations shared by both interactive frontends until an explicit reload.
@@ -268,8 +139,7 @@ pub struct ProjectSnapshot {
     pub(super) manifest: Manifest,
     pub(super) state: ProjectState,
     ledger: StateLedger,
-    toml_snapshot: Option<[u8; 32]>,
-    ledger_snapshot: Option<[u8; 32]>,
+    manifest_exists: bool,
     native: Option<(PathBuf, crate::project::mcp::plan::Snapshot)>,
 }
 
@@ -294,15 +164,25 @@ impl ProjectSnapshot {
         registry: Option<(&Path, registry::RegistryLoad)>,
         protected: &[PathBuf],
     ) -> Result<Self> {
-        let toml_snapshot = manifest::snapshot_hash(&Manifest::path_in(root))?;
+        let manifest_exists = Manifest::path_in(root).try_exists()?;
         let manifest = Manifest::load(root)?;
-        let (ledger, ledger_snapshot) = StateLedger::read_snapshot(root, protected)?;
-        let native = registry
-            .map(|(path, definitions)| {
-                crate::project::mcp::plan::Snapshot::load(root, definitions, catalog, protected)
-                    .map(|snapshot| (path.to_owned(), snapshot))
-            })
-            .transpose()?;
+        let super::ledger::DeploymentState {
+            skills: ledger,
+            mcp,
+            ..
+        } = super::ledger::DeploymentState::load(root, protected)?;
+        let native = registry.map(|(path, definitions)| {
+            (
+                path.to_owned(),
+                crate::project::mcp::plan::Snapshot::load(
+                    root,
+                    definitions,
+                    catalog,
+                    protected,
+                    mcp,
+                ),
+            )
+        });
         let state = evaluate_project(
             root,
             catalog,
@@ -314,8 +194,7 @@ impl ProjectSnapshot {
             manifest,
             state,
             ledger,
-            toml_snapshot,
-            ledger_snapshot,
+            manifest_exists,
             native,
         })
     }
@@ -324,32 +203,25 @@ impl ProjectSnapshot {
         self.native.as_ref().map(|(_, n)| &n.registry)
     }
 
-    /// Evaluate deployment status without requesting any selection changes.
-    pub fn status(&self, catalog: &Registry, protected: &[PathBuf]) -> Result<PlannedMutation> {
-        self.plan(catalog, MutationIntent::Batch(Vec::new()), protected)
+    pub fn owned_mcp_keys(&self) -> BTreeSet<String> {
+        self.native
+            .as_ref()
+            .map_or_else(BTreeSet::new, |(_, n)| n.owned_keys())
     }
 
-    /// Plan one interactive action against the open snapshot.
+    /// Evaluate deployment status without requesting any selection changes.
+    pub fn status(&self, catalog: &Registry, protected: &[PathBuf]) -> Result<PlannedMutation> {
+        self.plan(catalog, &Request::sync(), protected)
+    }
+
+    /// Plan a [`Request`] against the open snapshot.
     pub fn plan(
         &self,
         catalog: &Registry,
-        intent: MutationIntent,
+        request: &Request,
         protected: &[PathBuf],
     ) -> Result<PlannedMutation> {
-        let intent = match (&self.native, intent) {
-            (
-                _,
-                scoped @ (MutationIntent::ReconcileItem { .. }
-                | MutationIntent::SetGitignore { .. }
-                | MutationIntent::DisableMissingMcp { .. }),
-            ) => scoped,
-            (Some((registry_path, _)), skills) => MutationIntent::Combined {
-                skills: Box::new(skills),
-                registry_path: registry_path.clone(),
-            },
-            (None, intent) => intent,
-        };
-        plan_intent(self, catalog, &intent, protected, true)
+        plan_request(self, catalog, request, protected)
     }
 }
 
@@ -395,7 +267,6 @@ fn validate_project_paths(
     ledger: &StateLedger,
     target_state: &ProjectState,
     protected: &[PathBuf],
-    mcp_only: bool,
     hard_blockers: &mut Vec<HardBlocker>,
 ) {
     for meta_path in [
@@ -404,14 +275,6 @@ fn validate_project_paths(
         project_root.join(".gitignore"),
     ] {
         if let Err(hb) = check_containment(&meta_path, canonical_root, protected) {
-            hard_blockers.push(hb);
-        }
-    }
-    if mcp_only {
-        return;
-    }
-    for rec in &ledger.pending_cleanup {
-        if let Err(hb) = rec.resolve_path(project_root, protected) {
             hard_blockers.push(hb);
         }
     }
@@ -437,52 +300,92 @@ fn validate_project_paths(
     }
 }
 
-fn resolve_reconcile_scope(
-    intent: &MutationIntent,
-    snapshot: &ProjectSnapshot,
-    target_manifest: &Manifest,
-    options: &mut MutationOptions,
-) -> (Option<BTreeSet<String>>, Option<BTreeSet<String>>) {
-    match intent {
-        MutationIntent::ReconcileItem {
-            kind, id, enabled, ..
-        } => match kind {
-            ItemKind::Skill => {
-                let ids = BTreeSet::from([id.clone()]);
-                if enabled.is_none() {
-                    options.update_skills.extend(ids.iter().cloned());
-                }
-                (Some(ids), None)
-            }
-            ItemKind::McpServer => (Some(BTreeSet::new()), Some(BTreeSet::from([id.clone()]))),
-            ItemKind::Preset => {
-                let preset = snapshot
-                    .registry()
-                    .and_then(registry::RegistryLoad::registry)
-                    .and_then(|reg| reg.find_preset(id))
-                    .map(|(_, preset)| preset);
-                let skills = preset.map(|p| p.skills.clone()).unwrap_or_default();
-                if enabled.is_none() {
-                    options.update_skills.extend(skills.iter().cloned());
-                }
-                let mcps = if let Some(preset) = preset {
-                    (!preset.mcps.is_empty()).then(|| preset.mcps.clone())
-                } else if *enabled == Some(false) {
-                    snapshot
-                        .native
-                        .as_ref()
-                        .map(|(_, native)| native.cleanup_scope(target_manifest))
-                        .filter(|ids| !ids.is_empty())
-                } else {
-                    None
-                };
-                (Some(skills), mcps)
-            }
-        },
-        MutationIntent::SetGitignore { .. } | MutationIntent::DisableMissingMcp { .. } => {
-            (Some(BTreeSet::new()), None)
+#[derive(Default)]
+struct Focus {
+    skills: BTreeSet<String>,
+    mcps: BTreeSet<String>,
+}
+
+impl Focus {
+    // None means every item can be reviewed.
+    fn for_request(
+        request: &Request,
+        snapshot: &ProjectSnapshot,
+        target: &ProjectState,
+        manifest: &Manifest,
+    ) -> Option<Self> {
+        if matches!(request.refresh, Refresh::All)
+            || (request.edits.is_empty() && matches!(request.refresh, Refresh::None))
+        {
+            return None;
         }
-        _ => (None, None),
+        let registry = snapshot
+            .registry()
+            .and_then(registry::RegistryLoad::registry);
+        let mut focus = Self::default();
+        let mut include = |kind, name: &str, disabling| match kind {
+            ItemKind::Skill => {
+                focus.skills.insert(name.to_owned());
+            }
+            ItemKind::McpServer => {
+                focus.mcps.insert(name.to_owned());
+            }
+            ItemKind::Preset => {
+                if let Some((_, preset)) = registry.and_then(|reg| reg.find_preset(name)) {
+                    focus.skills.extend(preset.skills.iter().cloned());
+                    focus.mcps.extend(preset.mcps.iter().cloned());
+                } else if disabling
+                    && snapshot.state.any_missing_preset
+                    && !target.any_missing_preset
+                {
+                    focus.skills.extend(
+                        snapshot
+                            .ledger
+                            .deployed
+                            .keys()
+                            .filter(|id| !target.effective_enabled.contains(*id))
+                            .cloned(),
+                    );
+                    if let Some(reg) = registry {
+                        let selected = manifest.mcp_selection(reg);
+                        focus
+                            .mcps
+                            .extend(snapshot.owned_mcp_keys().into_iter().filter(|key| {
+                                !selected
+                                    .enabled_servers
+                                    .iter()
+                                    .any(|id| reg.server_key(id) == key)
+                            }));
+                    }
+                }
+            }
+        };
+        for edit in &request.edits {
+            match edit {
+                Edit::Set {
+                    kind,
+                    name,
+                    enabled,
+                } => include(*kind, name, !enabled),
+                Edit::Gitignore { .. } => (),
+                _ => return None,
+            }
+        }
+        if let Refresh::Items(items) = &request.refresh {
+            for (kind, name) in items {
+                include(*kind, name, false);
+            }
+        }
+        if let Some(reg) = registry {
+            focus.mcps.extend(
+                focus
+                    .mcps
+                    .iter()
+                    .map(|id| reg.server_key(id).to_owned())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        Some(focus)
     }
 }
 
@@ -492,8 +395,9 @@ fn plan_skill_ops(
     canonical_root: &Path,
     ledger: &StateLedger,
     target_state: &ProjectState,
-    skill_scope: Option<&BTreeSet<String>>,
-    options: &MutationOptions,
+    manifest: &Manifest,
+    focus: Option<&Focus>,
+    options: &EditOutcome,
     protected: &[PathBuf],
     hard_blockers: &mut Vec<HardBlocker>,
     confirmable_blockers: &mut Vec<ConfirmableBlocker>,
@@ -507,9 +411,8 @@ fn plan_skill_ops(
         .collect();
 
     for (name, skill) in &target_state.skills {
-        if skill_scope.is_some_and(|ids| !ids.contains(name)) {
-            continue;
-        }
+        let previous = confirmable_blockers.len();
+        let op_count = skill_ops.len();
         if let Err(hb) = validate_skill_name(name) {
             hard_blockers.push(hb);
             continue;
@@ -619,8 +522,12 @@ fn plan_skill_ops(
                 }
             }
             SkillStatus::Stale { on_disk } => {
-                let explicit_disable = options.explicit_disable_targets.contains(name);
-                if target_state.any_missing_preset && !explicit_disable {
+                let explicit_disable = options.explicit_disable_skills.contains(name);
+                if super::selection::retain_unresolved(
+                    false,
+                    target_state.any_missing_preset,
+                    explicit_disable || manifest.skills.is_disabled(name),
+                ) {
                     warnings.push(format!(
                         "Deferred stale cleanup for '{name}' because enabled preset(s) are missing from catalog"
                     ));
@@ -666,10 +573,16 @@ fn plan_skill_ops(
             | SkillStatus::GlobalOnly
             | SkillStatus::LibraryOnly => {}
         }
+        if confirmable_blockers.len() > previous && focus.is_some_and(|f| !f.skills.contains(name))
+        {
+            confirmable_blockers.truncate(previous);
+            skill_ops.truncate(op_count);
+            warnings.push(format!("Deferred skill '{name}': confirmation required"));
+        }
     }
 
     // Disable Branch B dangling managed symlink cleanup for explicitly disabled skills not in ledger.
-    for name in &options.explicit_disable_targets {
+    for name in &options.explicit_disable_skills {
         if ledger.deployed.contains_key(name)
             || target_state.effective_enabled.contains(name)
             || validate_skill_name(name).is_err()
@@ -701,130 +614,42 @@ fn plan_skill_ops(
     Ok(skill_ops)
 }
 
-fn plan_mcp_phase(
-    intent: &MutationIntent,
-    snapshot: &ProjectSnapshot,
-    target_manifest: &Manifest,
-    catalog: &Registry,
-    protected: &[PathBuf],
-    mcp_scope: Option<&BTreeSet<String>>,
-) -> Result<Option<crate::project::mcp::plan::Plan>> {
-    let project_root = &snapshot.state.project_root;
-    match intent {
-        MutationIntent::Combined { registry_path, .. } => {
-            Ok(Some(if let Some((path, native)) = &snapshot.native {
-                native.plan(path, target_manifest, catalog)
-            } else {
-                crate::project::mcp::plan::plan(
-                    project_root,
-                    registry_path,
-                    target_manifest,
-                    catalog,
-                    protected,
-                )
-            }))
-        }
-        MutationIntent::DisableMissingMcp { kind, ids, .. } => {
-            let (path, native) = snapshot
-                .native
-                .as_ref()
-                .ok_or_else(|| anyhow!("MCP apply stopped: MCP registry is unavailable"))?;
-            let scope = if *kind == ItemKind::Preset {
-                native.cleanup_scope(target_manifest)
-            } else {
-                ids.clone()
-            };
-            Ok(Some(native.plan_scoped(
-                path,
-                target_manifest,
-                catalog,
-                Some(&scope),
-            )))
-        }
-        MutationIntent::ReconcileItem {
-            kind: ItemKind::McpServer,
-            ..
-        } => {
-            let (path, native) = snapshot
-                .native
-                .as_ref()
-                .ok_or_else(|| anyhow!("MCP apply stopped: MCP registry is unavailable"))?;
-            Ok(Some(native.plan_scoped(
-                path,
-                target_manifest,
-                catalog,
-                mcp_scope,
-            )))
-        }
-        MutationIntent::ReconcileItem {
-            kind: ItemKind::Preset,
-            ..
-        } => {
-            let Some(scope) = mcp_scope else {
-                return Ok(None);
-            };
-            let (path, native) = snapshot
-                .native
-                .as_ref()
-                .ok_or_else(|| anyhow!("MCP apply stopped: MCP registry is unavailable"))?;
-            Ok(Some(native.plan_scoped(
-                path,
-                target_manifest,
-                catalog,
-                Some(scope),
-            )))
-        }
-        _ => Ok(None),
-    }
-}
-
-pub(super) fn plan_command(
-    snapshot: &ProjectSnapshot,
-    registry: &Registry,
-    intent: &MutationIntent,
-    protected: &[PathBuf],
-) -> Result<PlannedMutation> {
-    plan_intent(snapshot, registry, intent, protected, false)
-}
-
-fn plan_intent(
+fn plan_request(
     snapshot: &ProjectSnapshot,
     catalog: &Registry,
-    intent: &MutationIntent,
+    request: &Request,
     protected: &[PathBuf],
-    interactive: bool,
 ) -> Result<PlannedMutation> {
     let project_root = &snapshot.state.project_root;
     let canonical_root = canonicalize_project_root(project_root)?;
     let ledger = &snapshot.ledger;
     let initial_manifest = &snapshot.manifest;
     let initial_state = &snapshot.state;
-    let toml_snapshot = snapshot.toml_snapshot;
     let mut hard_blockers = Vec::new();
     let mut confirmable_blockers = Vec::new();
     let mut warnings = Vec::new();
 
-    let mcp_only = matches!(intent, MutationIntent::DisableMissingMcp { .. });
     let mut target_manifest = initial_manifest.clone();
-    let manifest_exists = toml_snapshot.is_some();
-    let mut options = MutationOptions::default();
-    apply_intent(
-        intent,
+    let manifest_exists = snapshot.manifest_exists;
+    let deployed_skills: BTreeSet<String> = ledger.deployed.keys().cloned().collect();
+    let owned_mcps = snapshot.owned_mcp_keys();
+    let registry_path = snapshot.native.as_ref().map(|(path, _)| path.as_path());
+    let mut edit_out = apply_request(
+        request,
         &mut target_manifest,
-        &IntentContext {
+        &EditContext {
             catalog,
-            ledger,
-            initial_state,
-            interactive,
-            registry: snapshot.registry(),
+            registry_load: snapshot.registry(),
+            registry_path,
+            deployed_skills: &deployed_skills,
+            owned_mcps: &owned_mcps,
             manifest_exists,
         },
-        &mut options,
-    )?;
-    hard_blockers.append(&mut options.hard_blockers);
+    );
+    hard_blockers.append(&mut edit_out.hard_blockers);
 
-    let manifest_changed =
-        *initial_manifest != target_manifest || (options.init && !manifest_exists);
+    let manifest_changed = *initial_manifest != target_manifest
+        || (edit_out.ensure_manifest_saved && !manifest_exists);
 
     let target_state = if target_manifest == *initial_manifest {
         initial_state.clone()
@@ -846,41 +671,40 @@ fn plan_intent(
         ledger,
         &target_state,
         protected,
-        mcp_only,
         &mut hard_blockers,
     );
 
     if !target_state.missing_presets.is_empty() {
         let missing_list: Vec<_> = target_state.missing_presets.iter().cloned().collect();
         warnings.push(format!(
-            "Missing Preset(s) in registry: {}; passive stale cleanup and override pruning are deferred",
+            "Missing Preset(s) in registry: {}; passive removals are deferred",
             missing_list.join(", ")
         ));
     }
 
-    let (skill_scope, mcp_scope) =
-        resolve_reconcile_scope(intent, snapshot, &target_manifest, &mut options);
+    let focus = Focus::for_request(request, snapshot, &target_state, &target_manifest);
     let skill_ops = plan_skill_ops(
         project_root,
         &canonical_root,
         ledger,
         &target_state,
-        skill_scope.as_ref(),
-        &options,
+        &target_manifest,
+        focus.as_ref(),
+        &edit_out,
         protected,
         &mut hard_blockers,
         &mut confirmable_blockers,
         &mut warnings,
     )?;
 
-    let mcp = plan_mcp_phase(
-        intent,
-        snapshot,
-        &target_manifest,
-        catalog,
-        protected,
-        mcp_scope.as_ref(),
-    )?;
+    let mcp = snapshot.native.as_ref().map(|(path, native)| {
+        native.plan(
+            path,
+            &target_manifest,
+            catalog,
+            focus.as_ref().map(|f| &f.mcps),
+        )
+    });
     if let Some(plan) = &mcp {
         hard_blockers.extend(plan.blockers.iter().cloned().map(HardBlocker::new));
         confirmable_blockers.extend(plan.confirmable_blockers());
@@ -898,16 +722,15 @@ fn plan_intent(
         || !skill_ops.is_empty()
         || mcp_has_changes;
 
-    let gitignore_plan = options.gitignore.unwrap_or({
-        if !mcp_only && (target_manifest.gitignore || has_managed_block) && has_managed_state {
+    let gitignore_plan = edit_out.gitignore_override.unwrap_or({
+        if (target_manifest.gitignore || has_managed_block) && has_managed_state {
             GitignorePlan::Sync
         } else {
             GitignorePlan::None
         }
     });
-    if gitignore_plan == GitignorePlan::Sync
-        && mcp_has_changes
-        && let Err(error) = crate::project::git::mcp_ignore_entries(project_root, protected)
+    if gitignore_plan != GitignorePlan::None
+        && let Err(error) = crate::project::git::check_gitignore_accessible(project_root, protected)
     {
         hard_blockers.push(HardBlocker::new(format!("{error:#}")));
     }
@@ -916,431 +739,20 @@ fn plan_intent(
     dedup_preserve_order(&mut confirmable_blockers);
 
     Ok(PlannedMutation {
-        intent: intent.clone(),
+        request: request.clone(),
         registry_path: snapshot.native.as_ref().map(|(path, _)| path.clone()),
-        toml_snapshot,
-        ledger_snapshot: snapshot.ledger_snapshot,
         initial_manifest: initial_manifest.clone(),
         initial_state: initial_state.clone(),
         target_manifest,
         manifest_changed,
         target_state,
         skill_ops,
-        pending_cleanup_count: if mcp_only {
-            0
-        } else {
-            ledger.pending_cleanup.len()
-        },
         gitignore_plan,
         hard_blockers,
         confirmable_blockers,
         warnings,
         mcp,
     })
-}
-
-#[derive(Default)]
-struct MutationOptions {
-    init: bool,
-    explicit_disable_targets: BTreeSet<String>,
-    update_all: bool,
-    update_skills: HashSet<String>,
-    gitignore: Option<GitignorePlan>,
-    hard_blockers: Vec<HardBlocker>,
-}
-
-struct IntentContext<'a> {
-    interactive: bool,
-    registry: Option<&'a registry::RegistryLoad>,
-    catalog: &'a Registry,
-    ledger: &'a StateLedger,
-    initial_state: &'a ProjectState,
-    manifest_exists: bool,
-}
-
-fn apply_intent(
-    intent: &MutationIntent,
-    target_manifest: &mut Manifest,
-    context: &IntentContext<'_>,
-    options: &mut MutationOptions,
-) -> Result<()> {
-    let loaded_registry = context.registry.and_then(registry::RegistryLoad::registry);
-    let covered_by_preset = |manifest: &Manifest, name: &str| {
-        manifest.presets.enabled_keys().any(|preset| {
-            loaded_registry
-                .and_then(|reg| reg.find_preset(preset))
-                .is_some_and(|(_, p)| p.skills.contains(name))
-        })
-    };
-    let enabled = |manifest: &Manifest, name: &str, covered: bool| {
-        (covered || manifest.skills.is_enabled(name)) && !manifest.skills.is_disabled(name)
-    };
-    let is_missing_preset =
-        |preset: &str| loaded_registry.is_none_or(|reg| reg.find_preset(preset).is_none());
-
-    match intent {
-        MutationIntent::Init => options.init = true,
-        MutationIntent::EnableSkills(names) => {
-            for name in names {
-                if let Err(hb) = validate_skill_name(name) {
-                    options.hard_blockers.push(hb);
-                    continue;
-                }
-                if context.catalog.find_skill(name).is_none() {
-                    options.hard_blockers.push(HardBlocker::new(format!(
-                        "missing skill in Skills Manager library: '{name}'"
-                    )));
-                    continue;
-                }
-                options.explicit_disable_targets.remove(name);
-                let covered = covered_by_preset(target_manifest, name);
-                if !enabled(target_manifest, name, covered) {
-                    if covered {
-                        target_manifest.skills.remove(name);
-                    } else {
-                        target_manifest.skills.enable(name.clone());
-                    }
-                }
-            }
-        }
-        MutationIntent::DisableSkills(names) => {
-            for name in names {
-                if let Err(hb) = validate_skill_name(name) {
-                    options.hard_blockers.push(hb);
-                    continue;
-                }
-                options.explicit_disable_targets.insert(name.clone());
-
-                let covered = covered_by_preset(target_manifest, name);
-                let in_eff = enabled(target_manifest, name, covered);
-                let in_ledger = context.ledger.deployed.contains_key(name);
-                let any_missing = target_manifest
-                    .presets
-                    .enabled_keys()
-                    .any(&is_missing_preset);
-
-                if in_eff || (in_ledger && any_missing) {
-                    if covered || any_missing {
-                        target_manifest.skills.disable(name.clone());
-                    } else {
-                        target_manifest.skills.remove(name);
-                    }
-                } else if !any_missing && !covered && target_manifest.skills.is_disabled(name) {
-                    // Branch B: prune override only when safe (!any_missing && !covered).
-                    target_manifest.skills.remove(name);
-                }
-            }
-        }
-        MutationIntent::EnablePresets(names) => {
-            if let Some(registry::RegistryLoad::Failed(reason)) = context.registry {
-                options.hard_blockers.push(HardBlocker::new(reason.clone()));
-            } else {
-                for preset_name in names {
-                    let Some((reg_id, preset)) =
-                        loaded_registry.and_then(|reg| reg.find_preset(preset_name))
-                    else {
-                        options.hard_blockers.push(HardBlocker::new(format!(
-                            "missing preset in registry: '{preset_name}'"
-                        )));
-                        continue;
-                    };
-                    let canonical = preset.name.trim();
-                    if preset_name != canonical {
-                        target_manifest.presets.remove(preset_name);
-                    }
-                    if reg_id != canonical {
-                        target_manifest.presets.remove(reg_id);
-                    }
-                    target_manifest.presets.enable(canonical.to_owned());
-                }
-            }
-        }
-        MutationIntent::DisablePresets(names) => {
-            let mut remove_set: HashSet<String> = names.iter().cloned().collect();
-            if let Some(reg) = loaded_registry {
-                for name in names {
-                    if let Some((reg_id, preset)) = reg.find_preset(name) {
-                        remove_set.insert(reg_id.to_owned());
-                        remove_set.insert(preset.name.trim().to_owned());
-                    }
-                }
-            }
-            target_manifest
-                .presets
-                .retain(|p, _| !remove_set.contains(p));
-
-            // Recompute missing-preset safeguard on remaining enabled presets before pruning overrides.
-            let remaining_missing = target_manifest
-                .presets
-                .enabled_keys()
-                .any(&is_missing_preset);
-
-            if !remaining_missing {
-                let mut remaining_covered = BTreeSet::new();
-                for preset_name in target_manifest.presets.enabled_keys() {
-                    if let Some((_, preset)) =
-                        loaded_registry.and_then(|reg| reg.find_preset(preset_name))
-                    {
-                        remaining_covered.extend(preset.skills.iter().cloned());
-                    }
-                }
-                target_manifest
-                    .skills
-                    .retain(|s, enabled| enabled || remaining_covered.contains(s));
-            }
-        }
-        MutationIntent::ReconcileItem {
-            kind,
-            id,
-            enabled,
-            registry_path,
-        } => {
-            if let Some(enabled) = enabled {
-                let edit = match (kind, *enabled) {
-                    (ItemKind::Skill, true) => MutationIntent::EnableSkills(vec![id.clone()]),
-                    (ItemKind::Skill, false) => MutationIntent::DisableSkills(vec![id.clone()]),
-                    (ItemKind::Preset, true) => MutationIntent::EnablePresets(vec![id.clone()]),
-                    (ItemKind::Preset, false) => MutationIntent::DisablePresets(vec![id.clone()]),
-                    (ItemKind::McpServer, true) => MutationIntent::McpSelection {
-                        change: commands::SelectionChange::EnableServer(id.clone()),
-                        registry_path: registry_path.clone().ok_or_else(|| {
-                            anyhow!("MCP apply stopped: MCP registry is unavailable")
-                        })?,
-                    },
-                    (ItemKind::McpServer, false) => MutationIntent::McpSelection {
-                        change: commands::SelectionChange::DisableServer(id.clone()),
-                        registry_path: registry_path.clone().ok_or_else(|| {
-                            anyhow!("MCP apply stopped: MCP registry is unavailable")
-                        })?,
-                    },
-                };
-                apply_intent(&edit, target_manifest, context, options)?;
-            }
-        }
-        MutationIntent::Sync { update } => options.update_all |= update,
-        MutationIntent::UpdateSkills(names) => {
-            for name in names {
-                if let Err(hb) = validate_skill_name(name) {
-                    options.hard_blockers.push(hb);
-                } else {
-                    options.update_skills.insert(name.clone());
-                }
-            }
-        }
-        MutationIntent::DisableAgents(keys) => {
-            apply_agent_toggle(keys, context, options, |key| {
-                target_manifest.agents.disable(key.to_owned());
-            })?;
-        }
-        MutationIntent::EnableAgents(keys) => {
-            apply_agent_toggle(keys, context, options, |key| {
-                target_manifest.agents.remove(key);
-            })?;
-        }
-        MutationIntent::ResetAgents => {
-            target_manifest.agents.clear();
-        }
-        MutationIntent::UpdateGitignore { remove } => {
-            options.gitignore = Some(if *remove {
-                GitignorePlan::Remove
-            } else {
-                GitignorePlan::Sync
-            });
-            if context.manifest_exists {
-                target_manifest.gitignore = !*remove;
-            }
-        }
-        MutationIntent::SetGitignore { enabled } => {
-            target_manifest.gitignore = *enabled;
-            options.gitignore = Some(if *enabled {
-                GitignorePlan::Sync
-            } else {
-                GitignorePlan::Remove
-            });
-        }
-        MutationIntent::Select {
-            names,
-            action,
-            registry_path,
-        } => apply_catalog_selection(
-            target_manifest,
-            context,
-            options,
-            names,
-            *action,
-            registry_path,
-        )?,
-        MutationIntent::Batch(intents) => {
-            for intent in intents {
-                apply_intent(intent, target_manifest, context, options)?;
-            }
-        }
-        MutationIntent::Combined { skills, .. } => {
-            apply_intent(skills, target_manifest, context, options)?
-        }
-        MutationIntent::DisableMissingMcp {
-            kind,
-            ids,
-            registry_path,
-        } => {
-            let current = context
-                .registry
-                .and_then(registry::RegistryLoad::registry)
-                .map(|registry| target_manifest.missing_enabled(registry, *kind));
-            if ids.is_empty() || current.as_ref() != Some(ids) {
-                options
-                    .hard_blockers
-                    .push(HardBlocker::stale_snapshot(registry_path.display()));
-            } else {
-                for id in ids {
-                    if *kind == ItemKind::Preset {
-                        target_manifest.presets.remove(id);
-                    } else {
-                        target_manifest.mcps.disable(id.clone());
-                    }
-                }
-            }
-        }
-        MutationIntent::McpSelection {
-            change,
-            registry_path,
-        } => {
-            if let Some(load) = context.registry {
-                if let Err(error) = commands::change_selections_from_registry(
-                    target_manifest,
-                    std::slice::from_ref(change),
-                    load.registry(),
-                    registry_path,
-                ) {
-                    let reason = match load {
-                        registry::RegistryLoad::Failed(reason) => reason.clone(),
-                        _ => format!("{error:#}"),
-                    };
-                    options.hard_blockers.push(HardBlocker::new(reason));
-                }
-            } else {
-                commands::change_selection(target_manifest, change, registry_path)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn apply_agent_toggle(
-    keys: &[String],
-    context: &IntentContext<'_>,
-    options: &mut MutationOptions,
-    mut mutate: impl FnMut(&str),
-) -> Result<()> {
-    for key in keys {
-        if let Err(error) = ensure_agent_eligible(context.catalog, key) {
-            if !context.interactive {
-                return Err(error);
-            }
-            options
-                .hard_blockers
-                .push(HardBlocker::new(format!("{error:#}")));
-            continue;
-        }
-        mutate(key);
-    }
-    Ok(())
-}
-
-fn apply_catalog_selection(
-    manifest: &mut Manifest,
-    context: &IntentContext<'_>,
-    options: &mut MutationOptions,
-    names: &[String],
-    action: SelectionAction,
-    registry_path: &Path,
-) -> Result<()> {
-    let registry = registry::load(registry_path)?;
-    let enabling = matches!(
-        action,
-        SelectionAction::Enable | SelectionAction::EnablePreset
-    );
-    let presets = matches!(
-        action,
-        SelectionAction::EnablePreset | SelectionAction::DisablePreset
-    );
-    if presets {
-        if enabling {
-            let mut matched = Vec::new();
-            for name in names {
-                if registry
-                    .as_ref()
-                    .and_then(|reg| reg.find_preset(name))
-                    .is_some()
-                {
-                    matched.push(name.clone());
-                } else {
-                    options
-                        .hard_blockers
-                        .push(HardBlocker::new(format!("unknown preset: '{name}'")));
-                }
-            }
-            if !matched.is_empty() {
-                apply_intent(
-                    &MutationIntent::EnablePresets(matched),
-                    manifest,
-                    context,
-                    options,
-                )?;
-            }
-        } else {
-            apply_intent(
-                &MutationIntent::DisablePresets(names.to_vec()),
-                manifest,
-                context,
-                options,
-            )?;
-        }
-        return Ok(());
-    }
-
-    let mut skills = Vec::new();
-    let mut mcp = Vec::new();
-    for name in names {
-        let in_skills = context.catalog.find_skill(name).is_some()
-            || (!enabling && context.initial_state.skills.contains_key(name));
-        let in_registry = registry.as_ref().is_some_and(|registry| {
-            registry.resolve_server_id(name).is_some()
-                || (!enabling
-                    && manifest.presets.enabled_keys().any(|key| {
-                        registry
-                            .find_preset(key)
-                            .is_some_and(|(_, preset)| preset.mcps.contains(name))
-                    }))
-        });
-        let configured_mcp = manifest.mcps.contains(name)
-            || registry.as_ref().is_some_and(|registry| {
-                registry
-                    .resolve_server_id(name)
-                    .is_some_and(|id| manifest.mcps.contains(registry.server_key(id)))
-            });
-        let in_mcp = in_registry || (!enabling && configured_mcp);
-
-        if in_skills || (!enabling && !in_mcp) {
-            skills.push(name.clone());
-        }
-        if in_mcp {
-            mcp.push(action.mcp_change(name.clone()));
-        }
-        if enabling && !in_skills && !in_mcp {
-            options.hard_blockers.push(HardBlocker::new(format!(
-                "unknown skill or MCP server: '{name}'"
-            )));
-        }
-    }
-    if !skills.is_empty() {
-        apply_intent(&action.skill_intent(skills), manifest, context, options)?;
-    }
-    commands::change_selections_from_registry(manifest, &mcp, registry.as_ref(), registry_path)
-}
-
-fn ensure_agent_eligible(catalog: &Registry, key: &str) -> Result<()> {
-    crate::agent::check_toggle_eligible(key, &catalog.installed_agents)
 }
 
 fn check_enabled_paths(
@@ -1431,9 +843,10 @@ mod tests {
     use crate::registry::Registry;
     use crate::skill::Skill;
 
+    use crate::project::edit::Request;
+
     use super::{
-        MutationIntent, SkillOpKind, plan_mutation_with_protected,
-        plan_mutation_with_registry_and_protected,
+        SkillOpKind, plan_mutation_with_protected, plan_mutation_with_registry_and_protected,
     };
 
     fn setup_catalog(lib: &Path) -> Registry {
@@ -1491,7 +904,7 @@ mod tests {
         let plan = plan_mutation_with_registry_and_protected(
             &proj,
             &catalog,
-            &MutationIntent::EnableSkills(vec!["rust-best".into()]),
+            &Request::enable_skills(["rust-best"]),
             Some(&reg),
             &[],
         )
@@ -1504,7 +917,7 @@ mod tests {
         let plan_dis = plan_mutation_with_registry_and_protected(
             &proj,
             &catalog,
-            &MutationIntent::DisableSkills(vec!["rust-review".into()]),
+            &Request::disable_skills(["rust-review"]),
             Some(&reg),
             &[],
         )
@@ -1543,7 +956,7 @@ mod tests {
         let branch_b = plan_mutation_with_protected(
             &proj,
             &catalog,
-            &MutationIntent::DisableSkills(vec!["standalone".into()]),
+            &Request::disable_skills(["standalone"]),
             &[],
         )
         .unwrap();
@@ -1585,7 +998,7 @@ mod tests {
         let plan = plan_mutation_with_registry_and_protected(
             &proj,
             &catalog,
-            &MutationIntent::DisablePresets(vec!["Rust".into()]),
+            &Request::disable_presets(["Rust"]),
             Some(&reg),
             &[],
         )
@@ -1616,7 +1029,7 @@ mod tests {
         let preset_plan = plan_mutation_with_registry_and_protected(
             &proj,
             &catalog,
-            &MutationIntent::EnablePresets(vec!["Rust".into()]),
+            &Request::enable_presets(["Rust"]),
             Some(&reg),
             &[],
         )
@@ -1630,7 +1043,7 @@ mod tests {
         let missing_plan = plan_mutation_with_protected(
             &proj,
             &catalog,
-            &MutationIntent::EnableSkills(vec!["standalone".into(), "ghost".into()]),
+            &Request::enable_skills(["standalone", "ghost"]),
             &[],
         )
         .unwrap();
@@ -1668,7 +1081,7 @@ mod tests {
         let upd = plan_mutation_with_protected(
             &proj,
             &catalog,
-            &MutationIntent::UpdateSkills(vec!["standalone".into()]),
+            &Request::update_skills(["standalone"]),
             &[],
         )
         .unwrap();
@@ -1679,14 +1092,19 @@ mod tests {
             SkillOpKind::CopyAndRecord { .. }
         ));
 
-        // Canonical agent cannot be disabled
-        let err = plan_mutation_with_protected(
+        // Unknown/ineligible agent produces a Class A HardBlocker
+        let ineligible = plan_mutation_with_protected(
             &proj,
             &catalog,
-            &MutationIntent::DisableAgents(vec!["unknown-agent".into()]),
+            &Request::disable_agents(["unknown-agent"]),
             &[],
         )
-        .unwrap_err();
-        assert!(format!("{err:#}").contains("not eligible"));
+        .unwrap();
+        assert!(
+            ineligible
+                .hard_blockers
+                .iter()
+                .any(|b| b.to_string().contains("not eligible"))
+        );
     }
 }

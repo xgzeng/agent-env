@@ -208,7 +208,6 @@ pub fn evaluate_project(
 
     let local_skills_dir = project_root.join(".agents").join("skills");
     let (skill_names, local_unmanaged_candidates) = collect_skill_universe(
-        project_root,
         &local_skills_dir,
         catalog,
         manifest,
@@ -359,7 +358,6 @@ fn evaluate_agents(catalog: &Registry, manifest: &Manifest) -> (Vec<AgentState>,
 }
 
 fn collect_skill_universe(
-    project_root: &Path,
     local_skills_dir: &Path,
     catalog: &Registry,
     manifest: &Manifest,
@@ -375,17 +373,15 @@ fn collect_skill_universe(
         .chain(ledger.deployed.keys().cloned())
         .collect();
 
-    let pending_cleanup_paths: BTreeSet<PathBuf> = ledger
-        .pending_cleanup
-        .iter()
-        .filter_map(|rec| rec.resolve_path(project_root, &[]).ok())
-        .collect();
-
     let mut local_unmanaged_candidates = BTreeSet::new();
     if let Ok(read_dir) = fs::read_dir(local_skills_dir) {
         for entry in read_dir.flatten() {
             let path = entry.path();
-            if pending_cleanup_paths.contains(&path) {
+            if entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b".agent-env-")
+            {
                 continue;
             }
             if let Some(name) = entry.file_name().to_str()
@@ -643,7 +639,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use crate::fs_ops::{CleanupOp, PendingCleanup, relative_symlink_target};
+    use crate::fs_ops::relative_symlink_target;
     use crate::hash::hash_skill_dir;
     use crate::preset::Preset;
     use crate::project::ledger::{DeployedSkill, StateLedger};
@@ -669,7 +665,7 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_project_covers_all_11_statuses_shared_dirs_and_pending_cleanup_exclusion() {
+    fn evaluate_project_covers_all_11_statuses_shared_dirs_and_reserved_staging_exclusion() {
         let tmp = TempDir::new().unwrap();
         let proj = tmp.path().join("proj");
         let lib = tmp.path().join("lib");
@@ -845,20 +841,14 @@ mod tests {
             },
         );
 
-        // 10. Unmanaged user skill (.old-review-notes) vs excluded pending_cleanup staging dir
+        // 10. Unmanaged user skill (.old-review-notes) vs excluded reserved_staging staging dir
         let notes = proj.join(".agents/skills/.old-review-notes");
         fs::create_dir_all(&notes).unwrap();
         fs::write(notes.join("SKILL.md"), "# User notes\n").unwrap();
 
-        let pending = PendingCleanup {
-            op: CleanupOp::Old,
-            skill: "s-in-sync".into(),
-            nonce: "0123456789abcdef".into(),
-        };
-        let staged_dir = pending.resolve_path(&proj, &[]).unwrap();
+        let staged_dir = proj.join(".agents/skills/.agent-env-old-s-in-sync-0123456789abcdef");
         fs::create_dir_all(&staged_dir).unwrap();
         fs::write(staged_dir.join("SKILL.md"), "# Interrupted staging\n").unwrap();
-        ledger.pending_cleanup.push(pending);
 
         let state = evaluate_project(&proj, &catalog, Some(&registry), &manifest, &ledger).unwrap();
 
@@ -929,7 +919,11 @@ mod tests {
             state.skills[".old-review-notes"].status,
             SkillStatus::Unmanaged
         );
-        assert!(!state.skills.contains_key(".old-s-in-sync-0123456789abcdef"));
+        assert!(
+            !state
+                .skills
+                .contains_key(".agent-env-old-s-in-sync-0123456789abcdef")
+        );
         assert_eq!(state.skills["s-global"].status, SkillStatus::GlobalOnly);
         assert_eq!(state.skills["s-library"].status, SkillStatus::LibraryOnly);
     }

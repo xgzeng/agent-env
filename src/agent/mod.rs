@@ -27,7 +27,7 @@ use rustix::fs::{Access, access};
 use crate::agent::mcp_capabilities::Capabilities;
 use crate::mcp::McpServer;
 use crate::project::mcp::exec::FaultPoint;
-use crate::project::mcp::journal::{Fingerprint, Staging};
+use crate::project::mcp::journal::Fingerprint;
 
 pub use antigravity::AntigravityAgent;
 pub use claude_code::ClaudeCodeAgent;
@@ -81,7 +81,7 @@ pub struct McpEntry {
 /// Unified adapter describing how `agent-env` integrates with a coding agent
 /// for both skill deployment and MCP server management.
 pub trait AgentAdapter: Send + Sync {
-    /// Stable agent key used in `.agent-env.toml`, `.agent-env.lock`, and CLI commands.
+    /// Stable agent key used in `.agent-env.toml`, `.agent-env.state.toml`, and CLI commands.
     fn key(&self) -> &'static str;
 
     /// Human-readable agent name for CLI, TUI, and desktop UI.
@@ -140,23 +140,17 @@ pub trait AgentAdapter: Send + Sync {
     }
 
     /// Applies a batch of MCP server add/remove changes (`Some` = add/update, `None` = remove)
-    /// atomically, invoking `on_staged` before commit so the recovery journal can persist staging.
+    /// atomically.
     fn apply_mcp_changes(
         &self,
         root: &Path,
         protected: &[PathBuf],
         expected_snapshot: Option<Fingerprint>,
         changes: &[(&str, Option<&McpServer>)],
-        on_staged: &mut dyn FnMut(Staging) -> Result<()>,
     ) -> Result<()> {
-        self.apply_mcp_changes_with_hook(
-            root,
-            protected,
-            expected_snapshot,
-            changes,
-            on_staged,
-            &mut |_| Ok(()),
-        )
+        self.apply_mcp_changes_with_hook(root, protected, expected_snapshot, changes, &mut |_| {
+            Ok(())
+        })
     }
 
     /// Internal test-hooked variant of [`Self::apply_mcp_changes`] for crash-recovery tests.
@@ -167,7 +161,6 @@ pub trait AgentAdapter: Send + Sync {
         _protected: &[PathBuf],
         _expected_snapshot: Option<Fingerprint>,
         _changes: &[(&str, Option<&McpServer>)],
-        _on_staged: &mut dyn FnMut(Staging) -> Result<()>,
         _on_fault: &mut dyn FnMut(FaultPoint) -> Result<()>,
     ) -> Result<()> {
         bail!(
@@ -176,14 +169,8 @@ pub trait AgentAdapter: Send + Sync {
         )
     }
 
-    /// Cleans up a previously recorded staging artifact during crash recovery.
-    fn cleanup_mcp_staging(
-        &self,
-        _root: &Path,
-        _protected: &[PathBuf],
-        _staging: &Staging,
-        _abandoned: &mut Vec<PathBuf>,
-    ) -> Result<()> {
+    /// Cleans up reserved staging files during crash recovery.
+    fn cleanup_mcp_staging(&self, _root: &Path, _protected: &[PathBuf]) -> Result<()> {
         Ok(())
     }
 

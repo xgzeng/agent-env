@@ -6,14 +6,16 @@ use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use agent_env::fs_ops::{CleanupOp, LockOutcome, PendingCleanup, ProjectLock};
+use agent_env::fs_ops::{LockOutcome, ProjectLock};
 use agent_env::project::exec::{
     CommitOutcome, FaultHook, InjectedFault, commit_mutation_with_hook,
 };
 use agent_env::project::ledger::StateLedger;
 use agent_env::project::manifest::Manifest;
-use agent_env::project::plan::{MutationIntent, plan_mutation_with_protected};
-use agent_env::project::{SkillStatus, evaluate_project};
+use agent_env::project::plan::{
+    plan_mutation_with_protected, plan_mutation_with_registry_and_protected,
+};
+use agent_env::project::{Request, SkillStatus, evaluate_project};
 use agent_env::registry;
 use agent_env::registry::Registry;
 use agent_env_cli::tui::app::{AppState, ModalState};
@@ -39,7 +41,7 @@ fn acquire_lock(root: &std::path::Path) -> ProjectLock {
 }
 
 #[test]
-fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
+fn acceptance_4_concurrency_locked_replay_and_tui_re_preflight() {
     let ws = common::TestWorkspace::new();
     let s_a = ws.add_central_skill("skill-a", "# A\n");
     let s_b = ws.add_central_skill("skill-b", "# B\n");
@@ -52,7 +54,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     ws.write_presets("version = 1\n[presets.P]\nskills = [\"skill-a\", \"skill-b\"]\n");
 
     // (a-1) Parallel CLI enable skill-a & enable skill-b: either both survive or one gets clean
-    // lock/stale-snapshot Class A error with zero lost updates.
+    // lock contention error with zero lost updates.
     let c1 = ws.spawn_cli(&["enable", "skill-a"]);
     let c2 = ws.spawn_cli(&["enable", "skill-b"]);
     let o1 = c1.wait_with_output().unwrap();
@@ -69,7 +71,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
         assert!(final_manifest.skills.is_enabled("skill-b"));
     }
 
-    // (a-2) Stale-snapshot TUI commit after CLI modifies manifest
+    // (a-2) Replay a TUI commit after CLI modifies manifest
     let ws2 = common::TestWorkspace::new();
     let sa = ws2.add_central_skill("skill-a", "# A\n");
     let sb = ws2.add_central_skill("skill-b", "# B\n");
@@ -83,14 +85,14 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     let plan_b = plan_mutation_with_protected(
         &ws2.project,
         &cat2,
-        &MutationIntent::EnableSkills(vec!["skill-b".into()]),
+        &Request::enable_skills(["skill-b"]),
         &[],
     )
     .unwrap();
     // CLI enables skill-a concurrently
     assert!(ws2.run_cli(&["enable", "skill-a"]).status.success());
 
-    // Committing stale plan_b must return StaleSnapshot without clobbering skill-a
+    // Replay merges both edits.
     let stale_out = commit_mutation_with_hook(
         &ws2.project,
         &cat2,
@@ -101,10 +103,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
         &mut FaultHook::None,
     )
     .unwrap();
-    assert!(matches!(
-        stale_out,
-        CommitOutcome::HardBlocked(ref v) if v.len() == 1 && v[0].is_stale()
-    ));
+    assert!(matches!(stale_out, CommitOutcome::Applied(_)));
     assert!(
         Manifest::load(&ws2.project)
             .unwrap()
@@ -112,6 +111,12 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
             .is_enabled("skill-a")
     );
 
+    assert!(
+        Manifest::load(&ws2.project)
+            .unwrap()
+            .skills
+            .is_enabled("skill-b")
+    );
     // (b) TUI preset disable {skill-a, skill-b} where skill-a is modified & skill-b is clean;
     // modify skill-b on disk while dialog is open -> Phase 3a aborts with zero writes and
     // returns revised confirmation listing BOTH {skill-a, skill-b}.
@@ -134,7 +139,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
 
     let mut app3 = AppState::new_with_protected(&ws3.project, cat3, None, vec![]).unwrap();
     app3.set_mcp_registry_path(reg3);
-    app3.apply_change(MutationIntent::DisablePresets(vec!["P".into()]));
+    app3.apply_change(Request::disable_presets(["P"]));
 
     match &app3.modal {
         ModalState::Confirm {
@@ -186,7 +191,7 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
 }
 
 #[test]
-fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first() {
+fn acceptance_5_and_6_crash_recovery_mid_swap_staging_and_manifest_first() {
     let ws = common::TestWorkspace::new();
     let s1 = ws.add_central_skill("s1", "# S1 v1\n");
     let s2 = ws.add_central_skill("s2", "# S2 v1\n");
@@ -200,13 +205,11 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     let loaded_reg = registry::load(&reg_path).unwrap();
 
     // #6(a): FailManifestWrite during preset enable leaves zero copies, symlinks, or ledger
-    let p_enable = plan_mutation_with_protected(
+    let p_enable = plan_mutation_with_registry_and_protected(
         &ws.project,
         &catalog,
-        &MutationIntent::Combined {
-            skills: Box::new(MutationIntent::EnablePresets(vec!["P".into()])),
-            registry_path: reg_path.clone(),
-        },
+        &Request::enable_presets(["P"]),
+        Some(&reg_path),
         &[],
     )
     .unwrap();
@@ -252,19 +255,17 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     fs::write(ws.central_lib.join("s1/SKILL.md"), "# S1 v2\n").unwrap();
     fs::write(ws.central_lib.join("s2/SKILL.md"), "# S2 v2\n").unwrap();
 
-    // User-authored .old-review-notes/SKILL.md must survive pending_cleanup recovery!
+    // User-authored .old-review-notes/SKILL.md must survive staging recovery!
     let notes = ws.project.join(".agents/skills/.old-review-notes");
     fs::create_dir_all(&notes).unwrap();
     fs::write(notes.join("SKILL.md"), "# Important review notes\n").unwrap();
 
     // #5 mid-swap: AbortBetweenSwapRenames("s1")
-    let p_upd = plan_mutation_with_protected(
+    let p_upd = plan_mutation_with_registry_and_protected(
         &ws.project,
         &catalog,
-        &MutationIntent::Combined {
-            skills: Box::new(MutationIntent::Sync { update: true }),
-            registry_path: reg_path.clone(),
-        },
+        &Request::sync_update(),
+        Some(&reg_path),
         &[],
     )
     .unwrap();
@@ -282,28 +283,19 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     );
     assert!(!ws.project.join(".agents/skills/s1").exists());
 
-    // Also test malformed pending_cleanup aborts recovery with zero deletions
-    let mut bad_ledger = StateLedger::load(&ws.project).unwrap();
-    let backup_recs = bad_ledger.pending_cleanup.clone();
-    assert!(!backup_recs.is_empty());
-    bad_ledger.pending_cleanup.push(PendingCleanup {
-        op: CleanupOp::Del,
-        skill: "../docs".into(),
-        nonce: "0123456789abcdef".into(),
-    });
-    bad_ledger.save(&acquire_lock(&ws.project), &[]).unwrap();
-
-    let abort_sync = ws.run_cli(&["sync"]);
-    assert!(!abort_sync.status.success());
-    assert!(notes.join("SKILL.md").exists());
-    for rec in &backup_recs {
-        assert!(rec.resolve_path(&ws.project, &[]).unwrap().exists());
-    }
-
-    // Restore valid pending_cleanup and run plain sync -> recovers s1, cleans recorded backups,
-    // preserves .old-review-notes/ and leaves Outdated s2 untouched!
-    bad_ledger.pending_cleanup = backup_recs;
-    bad_ledger.save(&acquire_lock(&ws.project), &[]).unwrap();
+    let staged = || {
+        fs::read_dir(ws.project.join(".agents/skills"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".agent-env-")
+            })
+            .count()
+    };
+    assert_eq!(staged(), 2);
     assert!(ws.run_cli(&["sync"]).status.success());
     assert_eq!(
         fs::read_to_string(ws.project.join(".agents/skills/s1/SKILL.md")).unwrap(),
@@ -314,21 +306,13 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
         "# S2 v1\n"
     );
     assert!(notes.join("SKILL.md").is_file());
-    assert!(
-        StateLedger::load(&ws.project)
-            .unwrap()
-            .pending_cleanup
-            .is_empty()
-    );
-
+    assert_eq!(staged(), 0);
     // #5(a): AbortAfterCopySwap on s2 -> classified as NeedRepair, repaired by plain sync without --force
-    let p_upd_s2 = plan_mutation_with_protected(
+    let p_upd_s2 = plan_mutation_with_registry_and_protected(
         &ws.project,
         &catalog,
-        &MutationIntent::Combined {
-            skills: Box::new(MutationIntent::UpdateSkills(vec!["s2".into()])),
-            registry_path: reg_path.clone(),
-        },
+        &Request::update_skills(["s2"]),
+        Some(&reg_path),
         &[],
     )
     .unwrap();
@@ -362,13 +346,11 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     // plain sync repairs symlink while preserving s2's deployed_hash & Outdated status.
     fs::write(ws.central_lib.join("s1/SKILL.md"), "# S1 v3\n").unwrap();
     fs::write(ws.central_lib.join("s2/SKILL.md"), "# S2 v3\n").unwrap();
-    let p_upd3 = plan_mutation_with_protected(
+    let p_upd3 = plan_mutation_with_registry_and_protected(
         &ws.project,
         &catalog,
-        &MutationIntent::Combined {
-            skills: Box::new(MutationIntent::Sync { update: true }),
-            registry_path: reg_path.clone(),
-        },
+        &Request::sync_update(),
+        Some(&reg_path),
         &[],
     )
     .unwrap();
@@ -413,13 +395,11 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     );
 
     // #5(b): AbortBeforeDirDelete & AbortAfterDirDelete during disable s1 (with dangling symlink)
-    let p_dis1 = plan_mutation_with_protected(
+    let p_dis1 = plan_mutation_with_registry_and_protected(
         &ws.project,
         &catalog,
-        &MutationIntent::Combined {
-            skills: Box::new(MutationIntent::DisableSkills(vec!["s1".into()])),
-            registry_path: reg_path.clone(),
-        },
+        &Request::disable_skills(["s1"]),
+        Some(&reg_path),
         &[],
     )
     .unwrap();
@@ -446,13 +426,11 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     );
 
     // AbortAfterDirDelete on s2 while leaving a dangling symlink -> sync cleans up cleanly
-    let p_dis2 = plan_mutation_with_protected(
+    let p_dis2 = plan_mutation_with_registry_and_protected(
         &ws.project,
         &catalog,
-        &MutationIntent::Combined {
-            skills: Box::new(MutationIntent::DisableSkills(vec!["s2".into()])),
-            registry_path: reg_path,
-        },
+        &Request::disable_skills(["s2"]),
+        Some(&reg_path),
         &[],
     )
     .unwrap();
@@ -506,7 +484,7 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
     use agent_env::project::mcp::plan::{ActionKind, plan};
 
     for point in [
-        FaultPoint::BeforeStagingIdentity,
+        FaultPoint::AfterStageCreation,
         FaultPoint::BeforeRename,
         FaultPoint::AfterRename,
         FaultPoint::BeforeFinalize,
@@ -555,14 +533,17 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
             );
         }
         let journal = State::load(&ws.project, &[]).unwrap();
-        let pending = &journal.pending["codex"];
-        assert!(pending.entries.contains_key("example"));
+        assert!(journal.owned["codex"]["example"].pending.is_some());
         let landed = matches!(point, FaultPoint::AfterRename | FaultPoint::BeforeFinalize);
         assert_eq!(native.exists(), landed);
-        let stage = native.with_file_name(&pending.staging.as_ref().unwrap().filename);
+        let stage = mcp_stage(&native);
         if !landed {
             assert_eq!(
-                std::fs::metadata(&stage).unwrap().permissions().mode() & 0o777,
+                std::fs::metadata(stage.as_ref().unwrap())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
                 0o600
             );
         }
@@ -608,7 +589,7 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
         let lock = acquire_lock(&ws.project);
         let applied = apply_locked(&ws.project, &[], &retry, Approval::None, &lock);
         assert!(applied.failure.is_none(), "{:?}", applied.failure);
-        assert_eq!(stage.exists(), point == FaultPoint::BeforeStagingIdentity);
+        assert!(mcp_stage(&native).is_none());
         assert!(State::load(&ws.project, &[]).unwrap().owned["codex"].contains_key("example"));
         assert!(!plan(&ws.project, &registry, &manifest, &catalog, &[]).has_changes());
     }
@@ -689,9 +670,9 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
     let stale = apply_relinquishment(review, &[], Approval::Confirmed).unwrap_err();
     assert!(stale.to_string().contains("entry changed"));
     assert!(
-        State::load(&ws.project, &[]).unwrap().pending["codex"]
-            .entries
-            .contains_key("second")
+        State::load(&ws.project, &[]).unwrap().owned["codex"]["second"]
+            .pending
+            .is_some()
     );
     let run = |args: &[&str]| {
         std::process::Command::new(common::bin())
@@ -710,9 +691,9 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
     let without_confirmation = run(&["relinquish", "codex", "second"]);
     assert!(!without_confirmation.status.success());
     assert!(
-        State::load(&ws.project, &[]).unwrap().pending["codex"]
-            .entries
-            .contains_key("second")
+        State::load(&ws.project, &[]).unwrap().owned["codex"]["second"]
+            .pending
+            .is_some()
     );
     let relinquished = run(&["relinquish", "codex", "second", "--force"]);
     assert!(
@@ -743,7 +724,7 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
     let state = State::load(&ws.project, &[]).unwrap();
     assert!(state.owned["codex"].contains_key("first"));
     assert!(!state.owned["codex"].contains_key("second"));
-    assert!(state.pending.is_empty());
+    assert!(state.owned["codex"]["first"].pending.is_none());
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -808,7 +789,7 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn mcp_retries_approved_removal_without_persisting_native_credentials() {
+fn mcp_retry_requires_fresh_approval_without_persisting_native_credentials() {
     use agent_env::project::manifest::Manifest;
     use agent_env::project::mcp::exec::{
         Approval, FaultPoint, apply_locked, apply_locked_with_hook,
@@ -873,11 +854,21 @@ fn mcp_retries_approved_removal_without_persisting_native_credentials() {
     );
     let journal = std::fs::read_to_string(ws.project.join(STATE_PATH)).unwrap();
     assert!(!journal.contains(literal));
-    assert!(State::load(&ws.project, &[]).unwrap().pending["codex"].entries["remote"].approved);
+    assert!(
+        State::load(&ws.project, &[]).unwrap().owned["codex"]["remote"]
+            .pending
+            .is_some()
+    );
     let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
-    assert!(retry.confirmable_blockers().is_empty());
+    assert!(!journal.contains("approved"));
+    assert!(!retry.confirmable_blockers().is_empty());
     assert!(
         apply_locked(&ws.project, &[], &retry, Approval::None, &lock)
+            .failure
+            .is_some()
+    );
+    assert!(
+        apply_locked(&ws.project, &[], &retry, Approval::Confirmed, &lock)
             .failure
             .is_none()
     );
@@ -1023,7 +1014,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
         );
     }
     let state = State::load(&ws.project, &[]).unwrap();
-    assert!(state.owned.is_empty() && state.pending.is_empty());
+    assert!(state.owned.is_empty());
     assert_eq!(fs::read(&native).unwrap(), edited);
 }
 
@@ -1049,11 +1040,15 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
     let mut manifest = Manifest::default();
     manifest.mcps.enable("example");
     manifest.save(&ws.project, &[]).unwrap();
-    let intent = MutationIntent::Combined {
-        skills: Box::new(MutationIntent::EnableSkills(vec!["skill-a".into()])),
-        registry_path: registry,
-    };
-    let preview = plan_mutation_with_protected(&ws.project, &catalog, &intent, &[]).unwrap();
+    let request = Request::enable_skills(["skill-a"]);
+    let preview = plan_mutation_with_registry_and_protected(
+        &ws.project,
+        &catalog,
+        &request,
+        Some(&registry),
+        &[],
+    )
+    .unwrap();
     let project = ws.project.clone();
     let home = ws.home.clone();
     let bin_dir = ws.bin_dir.clone();
@@ -1089,7 +1084,14 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
     assert_eq!(summary.copied_or_updated, ["skill-a"]);
     assert_eq!(summary.mcp_actions.len(), 2);
 
-    let retry = plan_mutation_with_protected(&ws.project, &catalog, &intent, &[]).unwrap();
+    let retry = plan_mutation_with_registry_and_protected(
+        &ws.project,
+        &catalog,
+        &request,
+        Some(&registry),
+        &[],
+    )
+    .unwrap();
     assert!(retry.skill_ops.is_empty());
     assert!(!retry.mcp.unwrap().has_changes());
 }
@@ -1112,11 +1114,15 @@ fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() 
     let mut manifest = Manifest::default();
     manifest.mcps.enable("example");
     manifest.save(&ws.project, &[]).unwrap();
-    let intent = MutationIntent::Combined {
-        skills: Box::new(MutationIntent::EnableSkills(vec!["skill-a".into()])),
-        registry_path: registry,
-    };
-    let preview = plan_mutation_with_protected(&ws.project, &catalog, &intent, &[]).unwrap();
+    let request = Request::enable_skills(["skill-a"]);
+    let preview = plan_mutation_with_registry_and_protected(
+        &ws.project,
+        &catalog,
+        &request,
+        Some(&registry),
+        &[],
+    )
+    .unwrap();
     let result = commit_mutation_with_hook(
         &ws.project,
         &catalog,
@@ -1141,7 +1147,14 @@ fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() 
     assert!(ws.project.join(".agents/skills/skill-a/SKILL.md").is_file());
     assert!(!ws.project.join(".codex/config.toml").exists());
 
-    let retry = plan_mutation_with_protected(&ws.project, &catalog, &intent, &[]).unwrap();
+    let retry = plan_mutation_with_registry_and_protected(
+        &ws.project,
+        &catalog,
+        &request,
+        Some(&registry),
+        &[],
+    )
+    .unwrap();
     assert!(retry.skill_ops.is_empty());
     let result = commit_mutation_with_hook(
         &ws.project,
@@ -1210,7 +1223,8 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
     );
     assert!(result.failure.is_some());
     let state = State::load(&ws.project, &[]).unwrap();
-    let stage = native.with_file_name(&state.pending["codex"].staging.as_ref().unwrap().filename);
+    assert!(state.owned["codex"].values().any(|e| e.pending.is_some()));
+    let stage = mcp_stage(&native).unwrap();
     assert!(
         fs::read_to_string(&stage)
             .unwrap()
@@ -1285,8 +1299,10 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
         );
         String::from_utf8(result.stdout).unwrap()
     };
-    run(&["enable", "skill-a", "example"]);
-    let manifest = Manifest::load(&ws.project).unwrap();
+    run(&["enable", "skill-a"]);
+    let mut manifest = Manifest::load(&ws.project).unwrap();
+    manifest.mcps.enable("example");
+    manifest.save(&ws.project, &[]).unwrap();
     let preview = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     {
         let lock = acquire_lock(&ws.project);
@@ -1306,7 +1322,11 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
         );
         assert!(interrupted.failure.is_some());
     }
-    assert!(!State::load(&ws.project, &[]).unwrap().pending.is_empty());
+    assert!(
+        State::load(&ws.project, &[]).unwrap().owned["codex"]["example"]
+            .pending
+            .is_some()
+    );
     let mcp_before = State::load(&ws.project, &[]).unwrap();
     let preserved = [".codex/config.toml", ".agent-env.toml"].map(|path| {
         let path = ws.project.join(path);
@@ -1319,12 +1339,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     let skill_repair = plan_mutation_with_protected(
         &ws.project,
         &catalog,
-        &MutationIntent::project_item(
-            agent_env::project::items::ItemKind::Skill,
-            "skill-a".into(),
-            None,
-            None,
-        ),
+        &Request::repair(agent_env::project::items::ItemKind::Skill, "skill-a"),
         &[],
     )
     .unwrap();
@@ -1351,12 +1366,9 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
 #[cfg(target_os = "macos")]
 #[test]
 fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
-    use std::os::unix::fs::MetadataExt;
-
     use agent_env::project::mcp::journal::{
-        EntryState, FileIdentity, Fingerprint, Ownership, PendingFile, Staging, State, Transition,
+        EntryState, Fingerprint, OwnedEntry, PendingWrite, State,
     };
-
     for scenario in ["owned", "staging", "transition"] {
         let ws = common::TestWorkspace::new();
         let target = "antigravity";
@@ -1366,7 +1378,7 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
         fs::write(&native, native_bytes).unwrap();
         let stage = native.with_file_name(".agent-env-mcp-stage.0123456789abcdef");
         fs::write(&stage, "staging fixture").unwrap();
-        let meta = fs::metadata(&stage).unwrap();
+
         let registry = ws.home.join(".config/agent-env");
         common::write_presets_file(&registry, "version = 1\n");
         let catalog = Registry {
@@ -1374,41 +1386,24 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
             ..Registry::default()
         };
         ws.write_catalog_cli(&catalog);
-        let mut pending = PendingFile {
-            staging: Some(Staging {
-                filename: stage.file_name().unwrap().to_str().unwrap().into(),
-                identity: Some(FileIdentity {
-                    device: meta.dev(),
-                    inode: meta.ino(),
-                }),
-            }),
-            ..PendingFile::default()
-        };
-        if scenario == "transition" {
-            pending.entries.insert(
+        let mut state = State::default();
+        let hash = Fingerprint::from_bytes(b"fixture");
+        if scenario != "staging" {
+            state.owned.entry(target.into()).or_default().insert(
                 "example".into(),
-                Transition {
-                    before: EntryState::Present(Fingerprint::from_bytes(b"fixture")),
-                    after: EntryState::Absent,
-                    ownership: Ownership::Removed,
-                    approved: false,
+                OwnedEntry {
+                    deployed: Some(hash),
+                    pending: (scenario == "transition").then_some(PendingWrite {
+                        before: EntryState::Present(hash),
+                        after: EntryState::Absent,
+                    }),
                 },
             );
-        }
-        let mut state = State::default();
-        if scenario == "owned" {
-            state
-                .owned
-                .entry(target.into())
-                .or_default()
-                .insert("example".into(), Fingerprint::from_bytes(b"fixture"));
-        } else {
-            state.pending.insert(target.into(), pending);
         }
         let ledger = {
             let lock = acquire_lock(&ws.project);
             state.save(&lock, &[]).unwrap();
-            lock.path().to_owned()
+            StateLedger::path_in(&ws.project)
         };
         let initial = fs::read(&ledger).unwrap();
         for args in [
@@ -1427,6 +1422,11 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
                 .args(args)
                 .output()
                 .unwrap();
+            if scenario == "staging" && args.contains(&"sync") {
+                assert!(output.status.success());
+                assert!(stage.is_file());
+                continue;
+            }
             assert!(!output.status.success(), "{args:?}");
             let report = format!(
                 "{}{}",
@@ -1449,7 +1449,7 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn scoped_mcp_sync_preserves_other_native_entries_and_unrelated_drift() {
+fn focused_mcp_repair_defers_unrelated_conflicts() {
     use agent_env::agent;
     use agent_env::project::exec::commit_mutation;
     use agent_env::project::items::ItemKind;
@@ -1489,21 +1489,29 @@ fn scoped_mcp_sync_preserves_other_native_entries_and_unrelated_drift() {
     };
     let second = read_entries()["second"].clone();
 
-    let make_plan = |enabled| {
-        plan_mutation_with_protected(
-            &ws.project,
-            &catalog,
-            &MutationIntent::project_item(
-                ItemKind::McpServer,
-                "first".into(),
-                enabled,
-                Some(&registry),
-            ),
-            &[],
-        )
-        .unwrap()
+    let make_plan = |enabled: Option<bool>| {
+        let req = match enabled {
+            Some(enabled) => Request::set(ItemKind::McpServer, "first", enabled),
+            None => Request::repair(ItemKind::McpServer, "first"),
+        };
+        plan_mutation_with_registry_and_protected(&ws.project, &catalog, &req, Some(&registry), &[])
+            .unwrap()
     };
     let plan = make_plan(None);
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("Deferred MCP server 'second'"))
+    );
+    let full = plan_mutation_with_registry_and_protected(
+        &ws.project,
+        &catalog,
+        &Request::sync(),
+        Some(&registry),
+        &[],
+    )
+    .unwrap();
+    assert!(!full.hard_blockers.is_empty());
     assert!(plan.hard_blockers.is_empty(), "{:?}", plan.hard_blockers);
     assert!(matches!(
         commit_mutation(&ws.project, &catalog, &plan, None, false).unwrap(),
@@ -1528,4 +1536,35 @@ fn scoped_mcp_sync_preserves_other_native_entries_and_unrelated_drift() {
             .collect::<Vec<_>>(),
         ["second"]
     );
+}
+
+fn mcp_stage(native: &std::path::Path) -> Option<std::path::PathBuf> {
+    fs::read_dir(native.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".agent-env-mcp-stage.")
+        })
+        .map(|e| e.path())
+}
+
+#[test]
+fn sweep_orphaned_mcp_files_without_ownership_records() {
+    let ws = common::TestWorkspace::new();
+    ws.write_catalog_cli(&Registry::default());
+    let dir = ws.project.join(".codex");
+    fs::create_dir_all(&dir).unwrap();
+    let orphan = dir.join(".agent-env-mcp-stage.orphan");
+    let link = dir.join(".agent-env-mcp-stage.link");
+    fs::write(&orphan, "stale").unwrap();
+    std::os::unix::fs::symlink(&orphan, &link).unwrap();
+    drop(acquire_lock(&ws.project));
+    assert!(ws.run_cli(&["sync", "--dry-run"]).status.success());
+    assert!(orphan.exists());
+    assert!(ws.run_cli(&["sync"]).status.success());
+    assert!(!orphan.exists());
+    assert!(link.is_symlink());
 }

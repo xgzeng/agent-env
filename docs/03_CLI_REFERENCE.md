@@ -50,10 +50,18 @@ Renaming a server in the desktop app renames `mcps/<old>.toml` to
 `mcps/<new>.toml` and updates referencing presets atomically; renaming a preset
 re-keys `[presets.<name>]` in `presets.toml`.
 
-The project stores local deployment records and recovery metadata as TOML in
-`.agent-env.lock` at the project root. The same file holds the advisory
-lock for mutations. Managed Git ignore rules cover this file and its temporary
-recovery files.
+The empty `.agent-env.lock` coordinates writers. Local deployment records live
+in `.agent-env.state.toml`. The managed ignore block covers these files,
+`.agent-env.state.toml.tmp.*`, `.agents/skills/.agent-env-*` and native
+`.agent-env-mcp-stage.*` files. Reserve these staging names for agent-env.
+
+Every project edit reconciles skills and native MCP entries immediately.
+The planner repairs safe drift throughout the project. For item and preset
+commands it warns and skips unrelated item conflicts and changes needing
+confirmation, even with `--force`. A Git ignore edit alone defers all such
+items. Unsafe paths, malformed target files and missing required registry
+data still block the operation. If the work changes during locked replay,
+review the refreshed plan and retry.
 
 ## Commands
 
@@ -100,18 +108,12 @@ names and server names/IDs. An unknown name in an enable request blocks the
 batch. `disable` can also match a project selection whose definition has been
 removed.
 
-Skills deploy immediately. Enabling clears a skill's disable override and adds
-a direct selection when an active preset does not already include it.
-Disabling records an override when needed to keep a preset member disabled.
-Removing edited managed copies requires `--force`.
-
-MCP changes are staged in `.agent-env.toml`. Enabling adds a direct
-selection and clears its disable override. Disabling removes the direct
-selection and records an exclusion that also applies to preset members. Run
-`agent-env sync` to apply the staged selections to native files. A
-preflight blocker prevents both kinds of selection from being saved.
-The interactive TUI and desktop app apply selections immediately. The TUI
-also offers Repair for individual items with `r`.
+For either kind of item, enabling clears an exclusion and adds a direct
+selection only when no enabled preset supplies the item. Disabling removes
+the direct selection and records an exclusion if a preset covers the item
+or an unresolved preset could retain its deployment. A blocker on a requested
+item prevents saving the batch. Removing edited copies or overwriting edited
+managed connections requires `--force`.
 
 ### preset
 
@@ -125,10 +127,10 @@ agent-env preset disable <PRESET>...
 skill and MCP member counts. `preset enable` and `preset disable` match presets
 in `presets.toml` by exact name.
 
-Enabling or disabling a preset reconciles its member skills immediately (with
-per-skill disable overrides taking precedence) and updates `[presets]` so its
-member MCP servers reconcile on the next `agent-env sync` (preserving direct
-server selections and per-server overrides).
+Both commands reconcile skills and MCP servers immediately. Disabling a
+preset preserves direct selections and explicit overrides. A missing enabled
+preset pauses passive removals. Disabling the last missing preset allows
+cleanup of orphaned deployments, subject to the usual review.
 
 ### sync
 
@@ -142,7 +144,9 @@ preflight before project changes begin. Projects with no active presets/MCP
 selections, no managed MCP entries, and no pending MCP recovery skip MCP
 reconciliation cleanly.
 
-`--update` refreshes eligible outdated skill copies from Skills Manager. Every
+Full sync reviews every item. Missing selected definitions retain existing
+deployments on eligible targets with a warning. `--update` also refreshes
+outdated or modified skill copies. Replacing local edits requires approval. Every
 `sync` uses the current `mcps/<name>.toml` and `presets.toml` definitions for
 MCP servers and preset membership.
 
@@ -150,7 +154,8 @@ MCP servers and preset membership.
 project writes and takes no project lock. A hard blocker makes the preview
 and apply exit unsuccessfully. A confirmation guard also makes either form
 exit unsuccessfully unless `--force` is supplied. After an interrupted apply,
-run `agent-env sync` again to continue recovery.
+run `agent-env sync` again to continue recovery. Approvals expire on interruption.
+Review any remaining destructive changes before supplying `--force` again.
 
 ### agents
 
@@ -169,8 +174,8 @@ globally in Skills Manager, and have a non-canonical skills directory or a
 known MCP target. For Antigravity CLI, an executable `agy` in an absolute
 directory listed in `PATH` also counts as an installation.
 
-Agent changes reconcile managed skill symlinks immediately and take effect for
-MCP on the next `agent-env sync`. A shared skills directory keeps its links
+Agent changes immediately reconcile managed skill symlinks and native MCP
+entries across the project. A shared skills directory keeps its links
 while another active agent uses it. Canonical copies in `.agents/skills/` stay
 available when a supported MCP agent using that directory is excluded.
 

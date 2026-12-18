@@ -9,7 +9,7 @@ use serde_json::{Map, json};
 use crate::agent::mcp_capabilities::{Capabilities, Mapping};
 use crate::mcp::{Connection, McpServer};
 use crate::project::mcp::exec::FaultPoint;
-use crate::project::mcp::journal::{Fingerprint, Staging};
+use crate::project::mcp::journal::Fingerprint;
 
 use super::file_mcp::{FileMcpSpec, Format, NativeEntry};
 use super::{AgentAdapter, McpEntry, RenderOutcome, SkillInstallDir};
@@ -103,7 +103,6 @@ impl AgentAdapter for CodexAgent {
         protected: &[PathBuf],
         expected_snapshot: Option<Fingerprint>,
         changes: &[(&str, Option<&McpServer>)],
-        on_staged: &mut dyn FnMut(Staging) -> Result<()>,
         on_fault: &mut dyn FnMut(FaultPoint) -> Result<()>,
     ) -> Result<()> {
         SPEC.apply_changes(
@@ -112,19 +111,12 @@ impl AgentAdapter for CodexAgent {
             expected_snapshot,
             changes,
             CAPABILITIES,
-            on_staged,
             on_fault,
         )
     }
 
-    fn cleanup_mcp_staging(
-        &self,
-        root: &Path,
-        protected: &[PathBuf],
-        staging: &Staging,
-        abandoned: &mut Vec<PathBuf>,
-    ) -> Result<()> {
-        SPEC.cleanup_staging(root, protected, staging, abandoned)
+    fn cleanup_mcp_staging(&self, root: &Path, protected: &[PathBuf]) -> Result<()> {
+        SPEC.cleanup_staging(root, protected)
     }
 
     fn mcp_ignore_patterns(&self, prefix: &str) -> Vec<String> {

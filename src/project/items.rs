@@ -172,9 +172,11 @@ fn target_statuses(
                 TargetStatus::Conflict
             }
             Some(DeploymentStatus::UnsupportedMapping) => TargetStatus::Unsupported,
-            Some(DeploymentStatus::MissingDefinition | DeploymentStatus::UnresolvedPreset) => {
-                TargetStatus::NeedsRepair
-            }
+            Some(
+                DeploymentStatus::MissingDefinition
+                | DeploymentStatus::UnresolvedPreset
+                | DeploymentStatus::ConfirmationRequired,
+            ) => TargetStatus::NeedsRepair,
             _ if file.actions.iter().any(|a| a.server == id) => TargetStatus::NeedsRepair,
             Some(DeploymentStatus::InSync) => TargetStatus::Deployed,
             None => continue,

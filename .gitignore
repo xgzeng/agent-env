@@ -3,9 +3,10 @@
 # >>> agent-env managed (do not edit) >>>
 /.agent-env-mcp-stage.*
 /.agent-env.lock
-/.agent-env.lock.recovery
-/.agent-env.lock.tmp.*
+/.agent-env.state.toml
+/.agent-env.state.toml.tmp.*
 /.agents/.agent-env-mcp-stage.*
+/.agents/skills/.agent-env-*
 /.agents/skills/agent-mail/
 /.agents/skills/beads-bv/
 /.agents/skills/beads-workflow/

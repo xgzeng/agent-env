@@ -2,6 +2,11 @@
 use super::{ItemKind, Manifest};
 use crate::registry::Registry;
 
+/// Preserve an existing deployment when its definition or preset cannot be resolved.
+pub(super) fn retain_unresolved(selected: bool, missing_preset: bool, disabled: bool) -> bool {
+    !disabled && (selected || missing_preset)
+}
+
 impl Manifest {
     /// Resolves project MCP server selections against the definitions currently available.
     #[must_use]

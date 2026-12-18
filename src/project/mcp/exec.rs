@@ -1,6 +1,5 @@
 //! Durable, per-agent MCP execution. Callers share the project lock with the skill executor.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
@@ -8,7 +7,7 @@ use anyhow::{Result, anyhow, bail};
 use crate::agent::{self, AgentAdapter};
 use crate::fs_ops::{ProjectLock, canonicalize_project_root};
 
-use super::journal::{Ownership, PendingFile, STATE_PATH, State};
+use super::journal::{OwnedEntry, State};
 use super::plan::{Action, ActionKind, FilePlan, Plan};
 
 /// Outcome of applying the MCP portion of a preflighted project plan.
@@ -20,8 +19,6 @@ pub struct Outcome {
     pub pending: Vec<(&'static str, Action)>,
     /// Redacted planning notices to carry through apply.
     pub warnings: Vec<String>,
-    /// Earlier staging records whose identity could not be verified for removal.
-    pub abandoned: Vec<PathBuf>,
     /// Error that stopped the remaining actions, if any.
     pub failure: Option<anyhow::Error>,
 }
@@ -29,7 +26,7 @@ pub struct Outcome {
 /// Approval of the current plan obtained from the CLI or TUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approval {
-    /// Only unguarded or exactly journal-approved actions may proceed.
+    /// Only unguarded actions may proceed.
     None,
     /// The caller has approved the confirmable actions in this exact plan.
     Confirmed,
@@ -40,13 +37,13 @@ pub enum Approval {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaultPoint {
     BeforeFile,
-    BeforeStagingIdentity,
+    AfterStageCreation,
     BeforeRename,
     AfterRename,
     BeforeFinalize,
 }
 
-/// Executes a scoped plan already refreshed while holding the shared project lock.
+/// Executes a plan already refreshed while holding the shared project lock.
 ///
 /// The caller must hold the lock from revalidation through execution. Manifest writes
 /// must be durable before calling this function. All project snapshots are checked
@@ -125,7 +122,7 @@ fn apply_files(
             .files
             .iter()
             .flat_map(|file| &file.actions)
-            .any(|action| action.confirm && !action.transition.approved)
+            .any(|action| action.confirm)
     {
         bail!("MCP apply stopped: confirmation required for MCP actions");
     }
@@ -133,17 +130,20 @@ fn apply_files(
         let adapter = adapter_for(file.agent)?;
         check_snapshot(root, adapter, file, protected)?;
     }
-    if !plan.has_changes() {
-        return crate::project::storage::recover(lock, protected);
+    for adapter in agent::mcp_agents().filter(|a| a.mcp_capabilities().recovery) {
+        adapter.cleanup_mcp_staging(root, protected)?;
     }
-    let (mut state, snapshot) = State::read_snapshot(root, protected)?;
-    if snapshot != plan.state_snapshot {
-        bail!("project state changed on disk since planning ('{STATE_PATH}'); re-run to refresh");
+    if !plan.has_changes() {
+        return Ok(());
+    }
+    let mut state = State::load(root, protected)?;
+    if state != plan.ownership {
+        bail!("MCP ownership changed on disk. Review and retry");
     }
     for file in &plan.files {
         let adapter = adapter_for(file.agent)?;
         let capabilities = adapter.mcp_capabilities();
-        if state.pending.contains_key(file.agent) {
+        if file.actions.iter().any(|a| a.kind == ActionKind::Recover) {
             capabilities.require_recovery(adapter)?;
         }
         if !capabilities.removal
@@ -158,13 +158,13 @@ fn apply_files(
             );
         }
     }
-    crate::project::storage::recover(lock, protected)?;
+
     for file in &plan.files {
-        if !file.pending && file.actions.is_empty() {
+        if file.actions.is_empty() {
             continue;
         }
         hook(FaultPoint::BeforeFile, file.agent)?;
-        apply_agent(protected, file, approval, lock, &mut state, output, hook)?;
+        apply_agent(protected, file, lock, &mut state, hook)?;
         output.completed.extend(
             file.actions
                 .iter()
@@ -179,22 +179,13 @@ fn apply_files(
 fn apply_agent(
     protected: &[PathBuf],
     file: &FilePlan,
-    approval: Approval,
     lock: &ProjectLock,
     state: &mut State,
-    output: &mut Outcome,
     hook: &mut impl FnMut(FaultPoint, &'static str) -> Result<()>,
 ) -> Result<()> {
     let root = lock.project_root();
     let adapter = adapter_for(file.agent)?;
     check_snapshot(root, adapter, file, protected)?;
-    if let Some(staging) = state
-        .pending
-        .get(file.agent)
-        .and_then(|pending| pending.staging.as_ref())
-    {
-        adapter.cleanup_mcp_staging(root, protected, staging, &mut output.abandoned)?;
-    }
     for action in file
         .actions
         .iter()
@@ -204,39 +195,25 @@ fn apply_agent(
     }
 
     if !file.changes.is_empty() {
-        let mut entries = BTreeMap::new();
+        let owned = state.owned.entry(file.agent.into()).or_default();
         for action in &file.actions {
-            if action.kind != ActionKind::Recover
-                && action.transition.before != action.transition.after
-            {
-                let mut transition = action.transition.clone();
-                transition.approved |= action.confirm && approval == Approval::Confirmed;
-                entries.insert(action.server.clone(), transition);
+            if action.kind != ActionKind::Recover && file.changes.contains_key(&action.server) {
+                owned.entry(action.server.clone()).or_default().pending = Some(action.write);
             }
         }
+        state.save(lock, protected)?;
         let changes: Vec<(&str, Option<&crate::mcp::McpServer>)> = file
             .changes
             .iter()
             .map(|(id, server)| (id.as_str(), server.as_ref()))
             .collect();
         let agent_key = file.agent;
-        let mut on_staged = |staging| {
-            state.pending.insert(
-                agent_key.to_owned(),
-                PendingFile {
-                    entries: entries.clone(),
-                    staging: Some(staging),
-                },
-            );
-            state.save(lock, protected)
-        };
         let mut on_fault = |point| hook(point, agent_key);
         adapter.apply_mcp_changes_with_hook(
             root,
             protected,
             file.snapshot,
             &changes,
-            &mut on_staged,
             &mut on_fault,
         )?;
     }
@@ -245,7 +222,7 @@ fn apply_agent(
     for action in &file.actions {
         record_ownership(state, file.agent, action);
     }
-    state.pending.remove(file.agent);
+
     state.save(lock, protected)
 }
 
@@ -272,15 +249,17 @@ fn check_snapshot(
 }
 
 fn record_ownership(state: &mut State, agent: &str, action: &Action) {
-    match action.transition.ownership {
-        Ownership::Managed(hash) => {
-            state
-                .owned
-                .entry(agent.to_owned())
-                .or_default()
-                .insert(action.server.clone(), hash);
+    match action.write.after.fingerprint() {
+        Some(hash) => {
+            state.owned.entry(agent.to_owned()).or_default().insert(
+                action.server.clone(),
+                OwnedEntry {
+                    deployed: Some(hash),
+                    pending: None,
+                },
+            );
         }
-        Ownership::Removed => {
+        None => {
             if let Some(owned) = state.owned.get_mut(agent) {
                 owned.remove(&action.server);
                 if owned.is_empty() {

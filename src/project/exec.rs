@@ -10,16 +10,16 @@ use anyhow::{Context, Result, anyhow};
 
 use crate::blocker::{ConfirmableBlocker, HardBlocker};
 use crate::fs_ops::{
-    CleanupOp, LockOutcome, PendingCleanup, ProjectLock, canonicalize_project_root,
-    check_containment, cleanup_recorded_entries, copy_skill_staged_with_hook, ensure_dir_contained,
-    is_managed_symlink, relative_symlink_target, remove_dir_atomic,
+    LockOutcome, ProjectLock, canonicalize_project_root, check_containment,
+    copy_skill_staged_with_hook, ensure_dir_contained, is_managed_symlink, relative_symlink_target,
+    remove_dir_atomic,
 };
 use crate::project::git::{compute_managed_ignore_entries, remove_gitignore_block, sync_gitignore};
-use crate::project::items::ItemKind;
+
 use crate::project::ledger::{DeployedSkill, StateLedger, now_utc_rfc3339};
-use crate::project::manifest::{self, Manifest};
+use crate::project::manifest::ToggleMap;
 use crate::project::plan::{
-    GitignorePlan, MutationIntent, PlannedMutation, PlannedSkillOp, SkillOpKind,
+    GitignorePlan, PlannedMutation, PlannedSkillOp, SkillOpKind,
     plan_mutation_with_registry_and_protected,
 };
 use crate::registry::Registry;
@@ -157,26 +157,22 @@ pub fn commit_mutation_with_hook(
         return Ok(outcome);
     }
 
-    // Fast path for clean no-op mutations with no leftover pending cleanup and no fault hooks:
-    // avoid creating .agent-env.lock on untouched workspaces.
+    // Avoid creating an advisory lock for an untouched workspace.
     if !plan.has_changes()
         && matches!(hook, FaultHook::None)
-        && !crate::project::storage::recovery_pending(project_root)
+        && !project_root.join(ProjectLock::REL_PATH).try_exists()?
+        && !StateLedger::path_in(project_root).try_exists()?
     {
         let current = plan_mutation_with_registry_and_protected(
             project_root,
             catalog,
-            &plan.intent,
+            &plan.request,
             plan.registry_path.as_deref(),
             protected,
         )?;
         if !current.has_changes()
             && current.hard_blockers.is_empty()
             && current.confirmable_blockers.is_empty()
-            && current.pending_cleanup_count == 0
-            && current.toml_snapshot == plan.toml_snapshot
-            && current.ledger_snapshot == plan.ledger_snapshot
-            && current.mcp == plan.mcp
         {
             return Ok(CommitOutcome::Applied(ExecutionSummary {
                 warnings: current.warnings,
@@ -192,7 +188,7 @@ pub fn commit_mutation_with_hook(
         func()?;
     }
 
-    // Phase 3a: Acquire advisory ProjectLock, verify snapshots, and re-run full preflight.
+    // Phase 3a: Acquire advisory ProjectLock, replay the request, and compare reviewed work.
     let lock = match ProjectLock::try_acquire(project_root, protected)? {
         LockOutcome::Acquired(l) => l,
         LockOutcome::Blocked(hb) => return Ok(CommitOutcome::HardBlocked(vec![hb])),
@@ -210,7 +206,7 @@ pub fn commit_mutation_with_hook(
         callback()?;
     }
 
-    crate::project::storage::recover(&lock, protected)?;
+    crate::fs_ops::sweep_skills(&lock, protected)?;
     let mut progress = ApplyProgress::default();
     progress
         .summary
@@ -243,13 +239,7 @@ pub fn commit_mutation_with_hook(
         &mut progress,
     );
     match remaining {
-        Ok(ApplyOutcome::Applied) => Ok(CommitOutcome::Applied(progress.summary)),
-        Ok(ApplyOutcome::Blocked(blocker)) if refreshed_plan.mcp.is_some() => Ok(partial_outcome(
-            progress,
-            &refreshed_plan,
-            blocker.to_string(),
-        )),
-        Ok(ApplyOutcome::Blocked(blocker)) => Ok(CommitOutcome::HardBlocked(vec![blocker])),
+        Ok(()) => Ok(CommitOutcome::Applied(progress.summary)),
         Err(error) if refreshed_plan.mcp.is_some() => Ok(partial_outcome(
             progress,
             &refreshed_plan,
@@ -267,22 +257,10 @@ fn revalidate_under_lock(
     force: bool,
     protected: &[PathBuf],
 ) -> Result<std::result::Result<PlannedMutation, CommitOutcome>> {
-    let toml_path = Manifest::path_in(project_root);
-    if manifest::snapshot_hash(&toml_path)? != plan.toml_snapshot {
-        return Ok(Err(CommitOutcome::HardBlocked(vec![
-            HardBlocker::stale_snapshot(".agent-env.toml"),
-        ])));
-    }
-    if StateLedger::read_snapshot(project_root, protected)?.1 != plan.ledger_snapshot {
-        return Ok(Err(CommitOutcome::HardBlocked(vec![
-            HardBlocker::stale_snapshot(ProjectLock::REL_PATH),
-        ])));
-    }
-
     let refreshed_plan = plan_mutation_with_registry_and_protected(
         project_root,
         catalog,
-        &plan.intent,
+        &plan.request,
         plan.registry_path.as_deref(),
         protected,
     )?;
@@ -291,20 +269,10 @@ fn revalidate_under_lock(
             refreshed_plan.hard_blockers,
         )));
     }
-    if let Some(registry_path) = stale_registry_path(&plan.intent)
-        && (plan.target_manifest != refreshed_plan.target_manifest
-            || plan.skill_ops != refreshed_plan.skill_ops)
-    {
-        return Ok(Err(CommitOutcome::HardBlocked(vec![
-            HardBlocker::stale_snapshot(registry_path.display()),
-        ])));
-    }
-
-    if plan.mcp.as_ref().map(|p| (&p.files, p.state_snapshot))
-        != refreshed_plan
-            .mcp
-            .as_ref()
-            .map(|p| (&p.files, p.state_snapshot))
+    if plan.skill_ops != refreshed_plan.skill_ops
+        || plan.gitignore_plan != refreshed_plan.gitignore_plan
+        || !same_manifest_edit(plan, &refreshed_plan)
+        || plan.mcp.as_ref().map(|p| &p.files) != refreshed_plan.mcp.as_ref().map(|p| &p.files)
     {
         let blockers = refreshed_plan.confirmable_blockers.clone();
         return Ok(Err(CommitOutcome::NeedsConfirmation {
@@ -321,28 +289,40 @@ fn revalidate_under_lock(
     Ok(Ok(refreshed_plan))
 }
 
-fn stale_registry_path(intent: &MutationIntent) -> Option<&Path> {
-    match intent {
-        MutationIntent::Select { registry_path, .. } => Some(registry_path.as_path()),
-        MutationIntent::ReconcileItem {
-            kind: ItemKind::Preset | ItemKind::McpServer,
-            registry_path: Some(registry_path),
-            ..
-        } => Some(registry_path.as_path()),
-        MutationIntent::Batch(intents) => intents.iter().find_map(stale_registry_path),
-        _ => None,
+// Compare only the keys changed by replay, preserving concurrent independent edits.
+fn same_manifest_edit(a: &PlannedMutation, b: &PlannedMutation) -> bool {
+    fn delta<'a>(
+        before: &'a ToggleMap,
+        after: &'a ToggleMap,
+    ) -> impl Iterator<Item = (&'a String, Option<bool>, Option<bool>)> {
+        before
+            .0
+            .keys()
+            .chain(after.0.keys().filter(|key| !before.0.contains_key(*key)))
+            .filter_map(|key| {
+                let old = before.0.get(key).map(|entry| entry.enabled);
+                let new = after.0.get(key).map(|entry| entry.enabled);
+                (old != new).then_some((key, old, new))
+            })
     }
-}
-
-enum ApplyOutcome {
-    Applied,
-    Blocked(HardBlocker),
+    let (old, new) = (&a.initial_manifest, &a.target_manifest);
+    let (fresh, replay) = (&b.initial_manifest, &b.target_manifest);
+    a.manifest_changed == b.manifest_changed
+        && (old.gitignore != new.gitignore).then_some(new.gitignore)
+            == (fresh.gitignore != replay.gitignore).then_some(replay.gitignore)
+        && [
+            (&old.skills, &new.skills, &fresh.skills, &replay.skills),
+            (&old.mcps, &new.mcps, &fresh.mcps, &replay.mcps),
+            (&old.presets, &new.presets, &fresh.presets, &replay.presets),
+            (&old.agents, &new.agents, &fresh.agents, &replay.agents),
+        ]
+        .into_iter()
+        .all(|(a, b, c, d)| delta(a, b).eq(delta(c, d)))
 }
 
 #[derive(Default)]
 struct ApplyProgress {
     summary: ExecutionSummary,
-    skill_cleanup_done: bool,
     skills_done: usize,
     mcp_done: bool,
 }
@@ -350,9 +330,6 @@ struct ApplyProgress {
 impl ApplyProgress {
     fn pending(&self, plan: &PlannedMutation) -> Vec<String> {
         let mut pending = Vec::new();
-        if !self.skill_cleanup_done && plan.pending_cleanup_count > 0 {
-            pending.push("Recover pending skill cleanup".to_string());
-        }
         pending.extend(
             plan.skill_ops[self.skills_done..]
                 .iter()
@@ -377,9 +354,6 @@ impl ApplyProgress {
                         ));
                     }
                 }
-                if file.pending && file.actions.is_empty() {
-                    pending.push(format!("Recover MCP config for {agent_name}"));
-                }
             }
         }
         if plan.gitignore_plan != GitignorePlan::None {
@@ -397,7 +371,7 @@ fn apply_deployments(
     approval: crate::project::mcp::exec::Approval,
     hook: &FaultHook,
     progress: &mut ApplyProgress,
-) -> Result<ApplyOutcome> {
+) -> Result<()> {
     if refreshed_plan
         .mcp
         .as_ref()
@@ -406,53 +380,33 @@ fn apply_deployments(
         crate::fs_ops::sync_directory(project_root)?;
     }
 
-    // Phase 3c: Recover skill cleanup and deploy skills only for skill-inclusive actions.
+    // Apply skill operations before native MCP replacements.
     let canonical_root = canonicalize_project_root(project_root)?;
     let mut ledger = StateLedger::load(project_root)?;
     let summary = &mut progress.summary;
-    if !matches!(
-        refreshed_plan.intent,
-        MutationIntent::DisableMissingMcp { .. }
-    ) {
-        if !ledger.pending_cleanup.is_empty() {
-            if let Some(blocker) =
-                cleanup_recorded_entries(project_root, &ledger.pending_cleanup, protected)?
-            {
-                return Ok(ApplyOutcome::Blocked(blocker));
-            }
-            ledger.pending_cleanup.clear();
-            ledger.save(lock, protected)?;
-        }
-        progress.skill_cleanup_done = true;
+    for (idx, op) in refreshed_plan.skill_ops.iter().enumerate() {
+        execute_skill_op(
+            &canonical_root,
+            protected,
+            lock,
+            op,
+            &mut ledger,
+            summary,
+            hook,
+        )?;
+        progress.skills_done = idx + 1;
 
-        for (idx, op) in refreshed_plan.skill_ops.iter().enumerate() {
-            execute_skill_op(
-                &canonical_root,
-                protected,
-                lock,
-                op,
-                &mut ledger,
-                summary,
-                hook,
-            )?;
-            progress.skills_done = idx + 1;
-
-            if let FaultHook::FailAfterNthSkill(n) = hook
-                && idx + 1 == *n
-            {
-                return Err(anyhow::Error::new(InjectedFault(format!(
-                    "FailAfterNthSkill({n})"
-                ))));
-            }
+        if let FaultHook::FailAfterNthSkill(n) = hook
+            && idx + 1 == *n
+        {
+            return Err(anyhow::Error::new(InjectedFault(format!(
+                "FailAfterNthSkill({n})"
+            ))));
         }
     }
 
+    let mut mcp_failure = None;
     if let Some(mcp_plan) = &refreshed_plan.mcp {
-        if mcp_plan.has_changes() && refreshed_plan.gitignore_plan == GitignorePlan::Sync {
-            let entries = crate::project::git::mcp_ignore_entries(project_root, protected)?;
-            let result = sync_gitignore(project_root, &entries, protected)?;
-            summary.gitignore_updated |= result.changed;
-        }
         let outcome = crate::project::mcp::exec::apply_locked(
             project_root,
             protected,
@@ -461,19 +415,13 @@ fn apply_deployments(
             lock,
         );
         summary.mcp_actions = outcome.completed;
-        summary.warnings.extend(
-            outcome
-                .abandoned
-                .iter()
-                .map(|path| format!("unverified MCP staging file left at '{}'", path.display())),
-        );
-        if let Some(error) = outcome.failure {
-            return Err(error);
-        }
+        mcp_failure = outcome.failure;
     }
-    progress.mcp_done = true;
+    if mcp_failure.is_none() {
+        progress.mcp_done = true;
+    }
 
-    // Managed .gitignore sync/removal.
+    // Managed .gitignore sync/removal (single pass covering skills, lock, and MCP staging files).
     match refreshed_plan.gitignore_plan {
         GitignorePlan::None => {}
         GitignorePlan::Remove => {
@@ -499,7 +447,11 @@ fn apply_deployments(
         }
     }
 
-    Ok(ApplyOutcome::Applied)
+    if let Some(error) = mcp_failure {
+        return Err(error);
+    }
+
+    Ok(())
 }
 
 fn execute_skill_op(
@@ -524,7 +476,7 @@ fn execute_skill_op(
                 unlink_if_managed(project_root, canonical_root, protected, rel, &op.skill)?;
             }
 
-            // 2. Delete canonical skill directory via recorded PendingCleanup if present.
+            // 2. Delete canonical skill directory if present.
             if *on_disk {
                 if matches!(hook, FaultHook::AbortBeforeDirDelete(s) if s == &op.skill) {
                     return Err(anyhow::Error::new(InjectedFault(format!(
@@ -533,14 +485,7 @@ fn execute_skill_op(
                     ))));
                 }
 
-                let del_rec = PendingCleanup::new(CleanupOp::Del, &op.skill);
-                ledger.pending_cleanup.push(del_rec.clone());
-                ledger.save(lock, protected)?;
-
-                remove_dir_atomic(project_root, &canonical_dest, &del_rec, protected)?;
-
-                ledger.pending_cleanup.retain(|r| r != &del_rec);
-
+                remove_dir_atomic(project_root, &canonical_dest, protected)?;
                 if matches!(hook, FaultHook::AbortAfterDirDelete(s) if s == &op.skill) {
                     ledger.save(lock, protected)?;
                     return Err(anyhow::Error::new(InjectedFault(format!(
@@ -565,28 +510,15 @@ fn execute_skill_op(
             src_dir,
             central_hash,
         } => {
-            let (tmp_rec, old_rec) = PendingCleanup::new_pair(&op.skill);
-            ledger.pending_cleanup.push(tmp_rec.clone());
-            ledger.pending_cleanup.push(old_rec.clone());
-            ledger.save(lock, protected)?;
-
-            copy_skill_staged_with_hook(
-                project_root,
-                src_dir,
-                &canonical_dest,
-                &tmp_rec,
-                &old_rec,
-                protected,
-                || {
-                    if matches!(hook, FaultHook::AbortBetweenSwapRenames(s) if s == &op.skill) {
-                        return Err(anyhow::Error::new(InjectedFault(format!(
-                            "AbortBetweenSwapRenames({})",
-                            op.skill
-                        ))));
-                    }
-                    Ok(())
-                },
-            )?;
+            copy_skill_staged_with_hook(project_root, src_dir, &canonical_dest, protected, || {
+                if matches!(hook, FaultHook::AbortBetweenSwapRenames(s) if s == &op.skill) {
+                    return Err(anyhow::Error::new(InjectedFault(format!(
+                        "AbortBetweenSwapRenames({})",
+                        op.skill
+                    ))));
+                }
+                Ok(())
+            })?;
 
             if matches!(hook, FaultHook::AbortAfterCopySwap(s) if s == &op.skill) {
                 return Err(anyhow::Error::new(InjectedFault(format!(
@@ -596,9 +528,6 @@ fn execute_skill_op(
             }
 
             reconcile_symlinks(project_root, canonical_root, protected, op, &canonical_dest)?;
-            ledger
-                .pending_cleanup
-                .retain(|r| r != &tmp_rec && r != &old_rec);
             record_deployed_skill(ledger, op, central_hash, lock, protected)?;
             summary.copied_or_updated.push(op.skill.clone());
         }
@@ -714,8 +643,9 @@ mod tests {
 
     use crate::blocker::ConfirmableBlocker;
     use crate::fs_ops::LockOutcome;
+    use crate::project::edit::Request;
     use crate::project::manifest::Manifest;
-    use crate::project::plan::{MutationIntent, plan_mutation_with_protected};
+    use crate::project::plan::plan_mutation_with_protected;
     use crate::project::state::{SkillStatus, evaluate_project};
 
     use super::InjectedFault;
@@ -763,7 +693,7 @@ mod tests {
         let plan = plan_mutation_with_protected(
             &proj,
             &catalog,
-            &MutationIntent::EnableSkills(vec!["skill-a".into(), "skill-b".into()]),
+            &Request::enable_skills(["skill-a", "skill-b"]),
             &[],
         )
         .unwrap();
@@ -796,13 +726,8 @@ mod tests {
         assert!(proj.join(".agents/skills/skill-a").exists());
         assert!(!proj.join(".agents/skills/skill-b").exists());
 
-        let sync_plan = plan_mutation_with_protected(
-            &proj,
-            &catalog,
-            &MutationIntent::Sync { update: false },
-            &[],
-        )
-        .unwrap();
+        let sync_plan =
+            plan_mutation_with_protected(&proj, &catalog, &Request::sync(), &[]).unwrap();
         let out = commit_mutation_with_hook(
             &proj,
             &catalog,
@@ -826,13 +751,8 @@ mod tests {
         fs::write(notes.join("SKILL.md"), "# Keep me!\n").unwrap();
 
         // Row 3 (mid-swap): AbortBetweenSwapRenames("skill-a")
-        let upd_plan = plan_mutation_with_protected(
-            &proj,
-            &catalog,
-            &MutationIntent::Sync { update: true },
-            &[],
-        )
-        .unwrap();
+        let upd_plan =
+            plan_mutation_with_protected(&proj, &catalog, &Request::sync_update(), &[]).unwrap();
         let err = commit_mutation_with_hook(
             &proj,
             &catalog,
@@ -866,13 +786,8 @@ mod tests {
 
         // Plain `sync` recovers skill-a, cleans recorded staging dirs, preserves .old-review-notes,
         // and intentionally leaves Outdated skill-b untouched!
-        let sync_rec = plan_mutation_with_protected(
-            &proj,
-            &catalog,
-            &MutationIntent::Sync { update: false },
-            &[],
-        )
-        .unwrap();
+        let sync_rec =
+            plan_mutation_with_protected(&proj, &catalog, &Request::sync(), &[]).unwrap();
         commit_mutation_with_hook(
             &proj,
             &catalog,
@@ -892,13 +807,12 @@ mod tests {
             "# B v1\n"
         );
         assert!(notes.join("SKILL.md").exists());
-        assert!(StateLedger::load(&proj).unwrap().pending_cleanup.is_empty());
 
         // Row 4: AbortAfterCopySwap on skill-b -> NeedRepair (LedgerHashRepair) without --force
         let upd_b = plan_mutation_with_protected(
             &proj,
             &catalog,
-            &MutationIntent::UpdateSkills(vec!["skill-b".into()]),
+            &Request::update_skills(["skill-b"]),
             &[],
         )
         .unwrap();
@@ -927,13 +841,8 @@ mod tests {
         ));
 
         // Plain sync repairs ledger hash without --force
-        let rep_plan = plan_mutation_with_protected(
-            &proj,
-            &catalog,
-            &MutationIntent::Sync { update: false },
-            &[],
-        )
-        .unwrap();
+        let rep_plan =
+            plan_mutation_with_protected(&proj, &catalog, &Request::sync(), &[]).unwrap();
         commit_mutation_with_hook(
             &proj,
             &catalog,
@@ -949,7 +858,7 @@ mod tests {
         let dis_a = plan_mutation_with_protected(
             &proj,
             &catalog,
-            &MutationIntent::DisableSkills(vec!["skill-a".into()]),
+            &Request::disable_skills(["skill-a"]),
             &[],
         )
         .unwrap();
@@ -976,7 +885,7 @@ mod tests {
         let dis_a_retry = plan_mutation_with_protected(
             &proj,
             &catalog,
-            &MutationIntent::DisableSkills(vec!["skill-a".into()]),
+            &Request::disable_skills(["skill-a"]),
             &[],
         )
         .unwrap();
@@ -1000,13 +909,8 @@ mod tests {
         );
 
         // Sync cleans up orphaned ledger entry cleanly
-        let sync_clean = plan_mutation_with_protected(
-            &proj,
-            &catalog,
-            &MutationIntent::Sync { update: false },
-            &[],
-        )
-        .unwrap();
+        let sync_clean =
+            plan_mutation_with_protected(&proj, &catalog, &Request::sync(), &[]).unwrap();
         commit_mutation_with_hook(
             &proj,
             &catalog,
@@ -1037,7 +941,7 @@ mod tests {
         let plan = plan_mutation_with_protected(
             &proj,
             &catalog,
-            &MutationIntent::EnableSkills(vec!["skill-a".into()]),
+            &Request::enable_skills(["skill-a"]),
             &[],
         )
         .unwrap();
@@ -1058,13 +962,8 @@ mod tests {
         fs::write(lib.join("skill-a/SKILL.md"), "# A v2\n").unwrap();
         fs::remove_file(proj.join(".claude/skills/skill-a")).unwrap();
 
-        let link_plan = plan_mutation_with_protected(
-            &proj,
-            &catalog,
-            &MutationIntent::Sync { update: false },
-            &[],
-        )
-        .unwrap();
+        let link_plan =
+            plan_mutation_with_protected(&proj, &catalog, &Request::sync(), &[]).unwrap();
         commit_mutation_with_hook(
             &proj,
             &catalog,
@@ -1086,7 +985,7 @@ mod tests {
         let upd_plan = plan_mutation_with_protected(
             &proj,
             &catalog,
-            &MutationIntent::UpdateSkills(vec!["skill-a".into()]),
+            &Request::update_skills(["skill-a"]),
             &[],
         )
         .unwrap();
@@ -1126,7 +1025,7 @@ mod tests {
         let dis_plan = plan_mutation_with_protected(
             &proj,
             &catalog,
-            &MutationIntent::DisableSkills(vec!["skill-a".into()]),
+            &Request::disable_skills(["skill-a"]),
             &[],
         )
         .unwrap();

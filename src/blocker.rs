@@ -11,35 +11,16 @@ use std::path::{Path, PathBuf};
 /// Class A unconditional hard blocker (never bypassed by `--force` or confirmation).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HardBlocker {
-    stale: bool,
     message: String,
 }
 
 impl HardBlocker {
-    /// Creates a non-stale Class A hard blocker with a human-readable message.
+    /// Creates a Class A hard blocker with a human-readable message.
     #[must_use]
     pub fn new(message: impl Into<String>) -> Self {
         Self {
-            stale: false,
             message: message.into(),
         }
-    }
-
-    /// Creates a Class A stale-snapshot blocker indicating on-disk state changed since planning.
-    #[must_use]
-    pub fn stale_snapshot(changed_file: impl fmt::Display) -> Self {
-        Self {
-            stale: true,
-            message: format!(
-                "project state changed on disk since planning ('{changed_file}'); re-run to refresh"
-            ),
-        }
-    }
-
-    /// Returns `true` when this blocker indicates that on-disk state changed since planning.
-    #[must_use]
-    pub const fn is_stale(&self) -> bool {
-        self.stale
     }
 
     /// Returns the human-readable blocker description.
@@ -94,7 +75,7 @@ pub enum ConfirmableBlocker {
         server: String,
         agent: &'static str,
         action: crate::project::mcp::plan::ActionKind,
-        transition: crate::project::mcp::journal::Transition,
+        write: crate::project::mcp::journal::PendingWrite,
         fields: String,
     },
 }
@@ -188,14 +169,9 @@ mod tests {
 
     #[test]
     fn hard_blocker_messages_never_suggest_force() {
-        let blockers = vec![
-            HardBlocker::new("missing skill in Skills Manager library: 'ghost'"),
-            HardBlocker::stale_snapshot(".agent-env.toml"),
-        ];
-
-        assert!(!blockers[0].is_stale());
-        assert!(blockers[1].is_stale());
-
+        let blockers = vec![HardBlocker::new(
+            "missing skill in Skills Manager library: 'ghost'",
+        )];
         for blocker in blockers {
             let msg = blocker.to_string();
             assert!(

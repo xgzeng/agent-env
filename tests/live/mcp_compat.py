@@ -4,7 +4,6 @@
 import argparse
 import errno
 import fcntl
-from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -164,13 +163,15 @@ def check_config(project, target, env, url, marker, agent_env, mappings, lifecyc
     manager.mkdir()
     (manager / "skills-manager.db").write_text("fixture")
     cli = manager / "fixture-cli"
-    catalog = json.dumps([{"key": target, "display_name": target, "installed": True, "enabled": True}])
-    cli.write_text(f"#!/bin/sh\n[ \"$*\" = '--json agents list' ] || exit 1\ncat <<'CATALOG'\n{catalog}\nCATALOG\n")
+    cli.write_text('#!/bin/sh\n[ "$*" = "--json skills list" ] || exit 1\necho "[]"\n')
+    # Isolate host detection from any other clients installed on the probe machine.
+    (manager / ("claude" if target == "claude_code" else target)).symlink_to(cli)
+    project_env = dict(env, PATH=str(manager), SHELL=str(cli))
     cli.chmod(0o700)
     base = [agent_env, "--project", str(project), "--skills-manager-cli", str(cli)]
 
     def run(*args):
-        result = subprocess.run(base + list(args), env=env, text=True, capture_output=True, timeout=15)
+        result = subprocess.run(base + list(args), env=project_env, text=True, capture_output=True, timeout=15)
         if TOKEN in result.stdout + result.stderr:
             raise RuntimeError("agent-env disclosed the fixture credential")
         if result.returncode != 0:
@@ -192,8 +193,7 @@ def check_config(project, target, env, url, marker, agent_env, mappings, lifecyc
             config.write_text(json.dumps({
                 "fixtureSetting": True, "mcpServers": {"fixture_sibling": sibling},
             }))
-    for args in (("preset", "enable", "--mcp", "fixture"), ("sync", "--mcp", "--dry-run"), ("sync", "--mcp")):
-        run(*args)
+    run("preset", "enable", "fixture")
     if not config.is_file() or TOKEN in config.read_text():
         raise RuntimeError("generated native configuration must contain references only")
     return config, run
@@ -202,12 +202,11 @@ def check_config(project, target, env, url, marker, agent_env, mappings, lifecyc
 def verify_lifecycle(project, target, binary, env, url, marker, config, run):
     probe = probe_codex if target == "codex" else probe_claude
     sibling_marker = Path(f"{marker}_sibling")
-    ledger = project / ".agent-env.lock"
+    ledger = project / ".agent-env.state.toml"
     state = tomllib.loads(ledger.read_text())
-    fingerprint = state["mcp"]["owned"][target]["fixture_stdio"]
+    fingerprint = state["mcp"]["owned"][target]["fixture_stdio"]["deployed"]
 
-    run("preset", "disable", "--mcp", "fixture")
-    run("sync", "--mcp")
+    run("preset", "disable", "fixture")
     native = config.read_bytes()
     parsed = tomllib.loads(native.decode()) if target == "codex" else json.loads(native)
     setting = ("model", "fixture-model") if target == "codex" else ("fixtureSetting", True)
@@ -220,26 +219,19 @@ def verify_lifecycle(project, target, binary, env, url, marker, config, run):
         raise RuntimeError("client did not initialize the unmanaged sibling after removal")
 
     # Recreate the journal left if the recorded deletion landed before ownership finalized.
-    checksum, payload = ledger.read_bytes().split(b"\n", 1)
-    payload += f"""
-[mcp.owned.{target}]
-fixture_stdio = {fingerprint}
-
-[mcp.pending.{target}.entries.fixture_stdio]
-before = {{ present = {fingerprint} }}
-after = "absent"
-ownership = "removed"
-approved = false
-""".encode()
-    prefix, _, _ = checksum.rpartition(b" ")
-    ledger.write_bytes(prefix + b" " + sha256(payload).hexdigest().encode() + b"\n" + payload)
-    preview = run("sync", "--mcp", "--dry-run")
+    with ledger.open("a") as output:
+        output.write(f"""
+[mcp.owned.{target}.fixture_stdio]
+deployed = {fingerprint}
+pending = {{ before = {{ present = {fingerprint} }}, after = "absent" }}
+""")
+    preview = run("sync", "--dry-run")
     if "Recover ownership for MCP server 'fixture_stdio'" not in preview:
         raise RuntimeError("interrupted deletion was not classified as completed")
-    run("sync", "--mcp")
+    run("sync")
     if config.read_bytes() != native:
         raise RuntimeError("ownership recovery changed the native config")
-    if "already in sync" not in run("sync", "--mcp").lower():
+    if "already in sync" not in run("sync").lower():
         raise RuntimeError("second sync still has recovery work")
     sibling_marker.unlink()
     probe(binary, project, env, url, ["fixture_sibling"])

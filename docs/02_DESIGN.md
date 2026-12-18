@@ -14,7 +14,7 @@
 
 The root Cargo package contains the `agent-env` shared Rust library (`src/`), while `apps/cli` builds the `agent-env` CLI/TUI binary and `apps/desktop` builds the Native Shell desktop application (GTK 4 on Linux, AppKit on macOS). The local macOS app bundle wraps the locked release binary for launch through Launch Services. The Native Shell UI calls the same mutation planner and transaction executor as the terminal frontend. Skills come from Skills Manager (`skills-manager-cli --json skills list` only; Skills Manager presets are ignored), while MCP servers and unified presets live in the per-user registry directory (`~/.config/agent-env/`, storing `mcps/<name>.toml` per server and `presets.toml` for unified presets).
 
-The desktop project page places Refresh in the project header and groups agent and Git settings above the Library. Each agent uses one icon-only checkbox. Enabled agents have a full-opacity icon without a border. Disabled agents have a dimmed grayscale icon. The icon updates immediately when the agent is toggled. Hover tooltips show the agent name, and accessibility exposes the name and checked state. Vendor icons are embedded in the desktop executable and matched by catalog key. Custom and unrecognized agents use an initial. The workspace uses a dark sidebar and a separate project Library surface in both appearances. Newly opened projects appear first, and selecting an existing project preserves the order. Unified presets (`project::ItemKind::Preset`) group their indented member skills and MCP servers under a single disclosure and switch, and the inspector shows both member lists and the single selection state. The mutation engine preflights skill and MCP members together and scopes deployment to them. A single collapsible Others group follows the presets and contains matching skills and MCP servers that belong to no preset. Item names use a hue for each type. Enabled names use bold text and a tinted background that updates immediately with the Enabled switch. The shared disclosure controls update their arrow and expanded state immediately to keep the list stable when filtering. The Library begins with search and filters. Rows show catalog or registry descriptions when provided, with the Enabled switch at the right. An inline warning icon appears for actionable deployment states and reveals the reason on hover. Item details use a unified card-based layout across all three project item types: skills (`skills::project_skill_page`), presets (`presets::project_preset_page`, with a `PROJECT` status card, clickable member `Skills` and `MCP Servers` cards with per-project override switches, a live project `Enabled` switch, and an `Edit preset` jump link to the global editor), and MCP servers (`inspector.rs`, with a `PROJECT` deployment-targets card, a `SERVER` connection summary card, `Inspect server`, `Edit server`, and a live project `Enabled` switch). The workspace accent marks the active project. Library selections and project settings apply immediately. Controls use the Native Shell focus and press states. Project switches, row expansion, and deployment warnings update in place.
+The desktop project page places Refresh in the project header and groups agent and Git settings above the Library. Each agent uses one icon-only checkbox. Enabled agents have a full-opacity icon without a border. Disabled agents have a dimmed grayscale icon. The icon updates immediately when the agent is toggled. Hover tooltips show the agent name, and accessibility exposes the name and checked state. Vendor icons are embedded in the desktop executable and matched by catalog key. Custom and unrecognized agents use an initial. The workspace uses a dark sidebar and a separate project Library surface in both appearances. Newly opened projects appear first, and selecting an existing project preserves the order. Unified presets (`project::ItemKind::Preset`) group their indented member skills and MCP servers under a single disclosure and switch, and the inspector shows both member lists and the single selection state. The mutation engine preflights skill and MCP members together and focuses approval on those members. A single collapsible Others group follows the presets and contains matching skills and MCP servers that belong to no preset. Item names use a hue for each type. Enabled names use bold text and a tinted background that updates immediately with the Enabled switch. The shared disclosure controls update their arrow and expanded state immediately to keep the list stable when filtering. The Library begins with search and filters. Rows show catalog or registry descriptions when provided, with the Enabled switch at the right. An inline warning icon appears for actionable deployment states and reveals the reason on hover. Item details use a unified card-based layout across all three project item types: skills (`skills::project_skill_page`), presets (`presets::project_preset_page`, with a `PROJECT` status card, clickable member `Skills` and `MCP Servers` cards with per-project override switches, a live project `Enabled` switch, and an `Edit preset` jump link to the global editor), and MCP servers (`inspector.rs`, with a `PROJECT` deployment-targets card, a `SERVER` connection summary card, `Inspect server`, `Edit server`, and a live project `Enabled` switch). The workspace accent marks the active project. Library selections and project settings apply immediately. Controls use the Native Shell focus and press states. Project switches, row expansion, and deployment warnings update in place.
 
 The Projects sidebar reserves a trailing slot for the remove button. The trash icon appears on row hover, with its own hover and press feedback. Delete on a focused project row performs the same action. Removal persists the revised recent-project list and clears the workspace if the removed project was active. The reveal and removal are immediate, so the icon tracks hover and the list reflects the saved order without motion.
 
@@ -31,19 +31,20 @@ flowchart TD
     Reg --> Files["mcps/*.toml and presets.toml"]
     Engine --> Agents["Agent Adapters (src/agent/: Codex, Claude Code, Antigravity)"]
     Engine --> Config["Manifest Codec (.agent-env.toml)"]
-    Engine --> Ledger["State Ledger (.agent-env.lock)"]
-    Engine --> FS["Safe FS & Symlink Executor + Advisory Lock"]
+    Engine --> Ledger["Deployment state (.agent-env.state.toml)"]
+    Engine --> Lock["Advisory lock (.agent-env.lock)"]
+    Engine --> FS["Safe FS and symlink executor"]
     Engine --> Git["Git Inspector & Fenced .gitignore Manager"]
 ```
 
 - **`agent` adapters (`src/agent/`)**: Built-in implementations of the unified `AgentAdapter` trait (`CodexAgent`, `ClaudeCodeAgent`, `AntigravityAgent`) owning agent identity, `SkillInstallDir` (`Canonical`, `SymlinkDir`, `None`), binary-only host install detection (merging current `PATH` with login-shell `PATH` via `$SHELL -lc 'printf "%s" "$PATH"'`), and encapsulated native MCP config inspection, preview, atomic staged writes, and crash-recovery staging cleanup (hiding native config file paths and formats behind the trait).
 - **`skill::Skill`**, **`mcp::McpServer`** and **`preset::Preset`** are the shared definitions used by the registry, projects and clients. The `mcp` module also defines `Connection` and `McpTransportType` and validates server names and connections.
 - **`registry`** loads and indexes skills, MCP servers and presets by name. Its private `skills_manager` module reads skills through the configured CLI and supports explicit preset imports. The TOML editor operates independently of skill loading. Registry load failures remain visible to project operations that need those definitions.
-- **`project::Project`** owns a project root, a shared registry reference and a snapshot of local state. The CLI uses command planning for manifest-only selection changes. The TUI and desktop use interactive planning for immediate deployment. All three commit through the same lock and revalidation path. Explicit server checks and ownership relinquishment use only the inputs they need.
-- **`project::mcp`** handles manifest selection changes, native deployment plans, writes, ownership journaling, recovery and relinquishment. It shares checked file access in `project::paths` with project locking and state storage.
+- `project::Project` captures project observations. CLI, TUI and desktop use `Project::plan` and the same locked executor for immediate deployment. Health checks and relinquishment use dedicated inputs.
+- `project::edit` resolves CLI names and applies declarative edits. `project::mcp` plans and writes native entries, records ownership and handles recovery and relinquishment.
 - **`mcp`** provides connection probes, inspection and health monitoring independently of project state. Native configuration parsing and platform capability checks belong to `agent`.
 - **`project::manifest` codec**: Parses, normalizes (lexicographically sorted key-value tables), and atomically writes `.agent-env.toml`.
-- **Project state**: Stores skill and MCP deployment state on the same file that holds the project advisory lock. Each domain decodes its own section.
+- `project::ledger` stores the versioned skill and MCP sections together in an atomically replaced state file.
 - **`project` / `sync` engine**: Evaluates effective skill membership, computes deterministic directory hashes, classifies skill/preset/agent states, constructs an all-or-nothing mutation plan, enforces path containment and Class A/B preflight gates, acquires `.agent-env.lock`, re-verifies preflight under lock, and executes manifest-first incremental mutations.
 - **`project::git` inspector & `.gitignore` manager**: Inspects tracking/ignore state for managed paths and maintains the marker-fenced `.gitignore` block.
 - **`cli` & `tui` frontends**: Thin presentation layers over the shared engine.
@@ -64,14 +65,14 @@ We evaluated four integration strategies against upstream `xingkongliang/skills-
 1. **Single canonical copy (`.agents/skills/<name>/`) + relative symlinks (`../../.agents/skills/<name>`)**:
    - Avoids N× file duplication and divergent local edits across `.codex/skills/`, `.claude/skills/`, `.cursor/skills/`, etc.
    - Agents scanning `.agents/skills/` natively read the canonical directory directly; non-canonical agents traverse portable relative symlinks that remain valid across machines, Git worktrees, and container mounts.
-2. **Root-level state and lock file (`.agent-env.lock`)**:
+2. **Root-level deployment state (`.agent-env.state.toml`)**
    - Placing the file beside the project manifest keeps deployment metadata outside directories that agents scan for skills.
    - Without a deployment ledger, `sync` cannot distinguish a **stale previously deployed skill** (removed from `.agent-env.toml` or dropped from an upstream preset — should be cleaned up) from an **unmanaged user-authored local skill** in `.agents/skills/` (must never be touched). Recording `content_hash` and `links` per deployed skill solves stale vs. unmanaged ownership, 3-way drift classification (`In Sync` / `Outdated` / `Modified` / crash-reconciled `NeedRepair`), and cleanup of obsolete symlinks when an agent's target directory changes.
 
 ### 1.4 Why Manifest-First Commits & Persistent Lock File?
 
 - **Manifest-first atomic commit**: If skill files and ledger entries were written *before* `.agent-env.toml` and the manifest write failed, a subsequent `agent-env sync` would read the old manifest, classify the newly deployed skills as `Stale`, and delete them — undoing the operation `sync` is supposed to recover. Writing `.agent-env.toml` atomically **first** (after all preflight checks pass under lock) establishes durable user intent so both retrying the command and running `agent-env sync` converge to the exact same state.
-- **Keeping `.agent-env.lock` on disk**: Unlinking an advisory lock file on unlock introduces a classic Unix `flock` inode race (Process A unlinks while Process B locks the unlinked fd, allowing Process C to create and lock a new inode concurrently). Keeping the lock file on disk and including `/.agent-env.lock` in the managed `.gitignore` block (even after disabling the final skill) eliminates the race without polluting `git status`.
+- The empty advisory lock file stays on disk after unlock. This keeps all writers on the same inode while `.agent-env.state.toml` is replaced by rename. Managed ignore rules cover both files even after the last removal.
 
 ---
 
@@ -81,7 +82,7 @@ The TUI uses a single-view project layout without tabs. The main pane handles un
 
 The `Status` pane sits below the main pane in both list and preview views, followed directly by a dedicated `Agents (Ctrl+)` pane above the two-row footer. Each eligible project agent renders on the left side of the `Agents (Ctrl+)` pane with its enabled/disabled indicator (`●`/`○`) and index (`1`–`9`) to toggle it immediately via `Ctrl+1`–`Ctrl+9`, while the clickable managed `.gitignore` toggle (`●`/`○` + `g`, toggled via `Ctrl+g`) displaying the live Git tracking status aligns to the right edge of the same pane; `TerminalGuard` enables Kitty/CSI-u keyboard disambiguation (`DISAMBIGUATE_ESCAPE_CODES`) when supported by the terminal and restores it on exit or panic. The renderer measures the wrapped `Status` paragraph and wrapped `Agents` rows at the width inside their borders, preserves the main pane's eight-row minimum where possible, and marks clipped content with an ellipsis in the bottom border.
 
-The Repair shortcut (`r`) acts on the selected item. It repairs the links and updates the deployed copy of a selected skill, or reconciles the native configuration of a selected MCP server. For a unified preset it acts on its member skills and MCP servers. Drift labels and filters use observations captured on open, refresh, or after an action. The shared executor runs preflight, requests confirmation for destructive changes when needed, and rechecks the plan under the project lock.
+Repair (`r`) refreshes the selected skill or the skills in the selected preset. The planner also reconciles links and native MCP configurations across the project. The selected items determine which conflicts and destructive changes require review (§4.1).
 
 
 ## 2. Skills Manager Integration Specification
@@ -163,32 +164,27 @@ codex = false
 - On deserialization, each `ToggleEntry` accepts either boolean shorthand (`foo = true` / `foo = false`) or table form (`foo = { enabled = true }` / `[section.foo]\nenabled = true`). Serialization writes the canonical compact boolean form.
 - Unknown/missing presets in `[presets]` and missing skills/servers in `[skills]` / `[mcps]` are **preserved verbatim** on read/write (never silently dropped). Unknown or globally-disabled agent keys in `[agents]` are ignored during symlink and MCP target calculation without erroring.
 
-### 3.3 Private Deployment State (`.agent-env.lock`)
+### 3.3 Private deployment state (`.agent-env.state.toml`)
 
-The file is a versioned TOML document with a SHA-256 checksum in its first comment.
-An empty lock file has empty deployment state. The snapshot can contain a
-`skills` section with deployed skills, their content hashes, timestamps, and
-recorded symlinks. It also records `pending_cleanup` before staged swaps or
-deletions. Each cleanup record specifies an operation (`tmp`, `old`, or `del`),
-a skill name, and a 16-digit hexadecimal nonce. Recovery validates the record
-and containment of the derived path under `.agents/skills/` before deleting it.
+The version 1 TOML document contains `skills.deployed` and `mcp.owned` maps.
+Skill entries store `content_hash`, `deployed_at` and sorted, deduplicated
+project-relative `links`. Each MCP entry is keyed by agent and native server
+name and contains the fingerprints described in §9.3. The document contains
+no raw server settings, credentials, approvals or staging filenames.
 
-The `mcp` section contains ownership fingerprints and pending native file
-replacements. A scoped mutation validates its own section and preserves the
-other section.
+An absent state file means empty ownership. `paths::read_project_file` checks
+the path and reads a regular file without following symlinks. Invalid state
+or an unsupported version stops the operation. No migration from earlier
+private formats is provided.
 
-### 3.4 Advisory Lock and Durable State Updates
+### 3.4 Advisory lock and durable state updates
 
-The file is opened with a non-blocking exclusive OS advisory lock for mutation
-and is kept on the same inode across writes. To persist either section, Agent
-Companion syncs a temporary snapshot, publishes it as
-`.agent-env.lock.recovery`, and syncs the directory. It then
-rewrites and syncs the original locked file in place before removing the recovery
-copy and syncing the directory again.
-
-Read-only operations prefer a published recovery snapshot. If a read overlaps a
-write and the primary checksum fails, it retries. Sync replays the recovery copy
-under the lock before continuing.
+Acquire an exclusive nonblocking lock on `.agent-env.lock`, a regular file
+with one link. Its contents have no role in planning or recovery. Under the
+lock each state update preserves the other section, writes an exclusively
+created `.agent-env.state.toml.tmp.<nonce>` sibling with owner-only access,
+syncs it, renames it over the state file and syncs the project directory.
+Readers see a complete document across a process interruption.
 
 ### 3.5 Deterministic Content Hashing & Embedded `.git` Detection
 
@@ -225,51 +221,34 @@ Let:
   effective_enabled = ( (⋃_{P ∈ resolved_presets} P.skills) ∪ manifest.skills.enabled ) \ manifest.skills.disabled
   ```
 
-#### Exact Manifest & Disk Transition Rules (Idempotent)
+#### Request and reconciliation rules
 
-1. **Enable single skill `S`**:
-   - If `S` is missing from the local Skills Manager library: **Class A hard blocker** (abort before any write).
-   - If `S ∈ effective_enabled`:
-     - **Manifest**: No-op (MUST NOT add `S` to `skills.enabled` if already active via a preset, ensuring a future `preset disable` still removes `S`).
-     - **Disk**: Reconcile if `S` is `Enabled (NeedRepair)` (copy/adopt/repair links & ledger).
-   - If `S ∉ effective_enabled`:
-     - Remove `S` from `skills.disabled` (if present).
-     - If `covered_by_enabled_preset(S)` is true: `S` enters `effective_enabled` via preset inheritance (do not add to `skills.enabled`).
-     - If `covered_by_enabled_preset(S)` is false (including when `S` had a stale `skills.disabled` override after upstream removed `S` from its preset): add `S` to `skills.enabled`.
-     - Materialize `.agents/skills/<S>`, active non-canonical symlinks, and ledger entry.
-
-2. **Disable single skill `S`**:
-   - **Branch A — `S ∈ effective_enabled` OR (`S ∈ ledger.deployed` AND `any_missing_preset`)**:
-     - Remove `S` from `skills.enabled` (if present).
-     - If `covered_by_enabled_preset(S)` OR `any_missing_preset`: add `S` to `skills.disabled` (explicit user disable overrides the passive missing-preset safeguard and guarantees `S` stays disabled when the missing preset returns).
-     - Remove managed symlinks, delete `.agents/skills/<S>` if present (subject to edit-loss & embedded-`.git` Class B guards), and remove `S` from `ledger.deployed`.
-   - **Branch B — `S ∉ effective_enabled` and NOT (`S ∈ ledger.deployed` AND `any_missing_preset`)**:
-     - If `S ∈ ledger.deployed` (e.g., an interrupted prior `disable` after manifest write, whether `.agents/skills/<S>` still exists on disk or was already deleted): run the **exact same guarded removal path** as `sync` / Step 3c — unlink managed symlinks first, delete `.agents/skills/<S>` if present (subject to edit-loss & embedded-`.git` Class B guards, keeping `S` in `ledger.deployed` until `.agents/skills/<S>` is gone), and only then remove `S` from `ledger.deployed`.
-     - Else if dangling managed symlinks exist for `S`: unlink those residual managed symlinks.
-     - Prune `S` from `skills.disabled` **only if** `!any_missing_preset && !covered_by_enabled_preset(S)`; otherwise leave `manifest` untouched.
-
-3. **Enable preset `P`**:
-   - If `P` is missing from `presets.toml`: **Class A hard blocker**.
-   - If `P ∈ manifest.presets.enabled`: no-op on manifest; reconcile any `NeedRepair` member skills on disk (and stage/reconcile MCP members).
-   - Else: add `P`'s `name` to `manifest.presets.enabled` and materialize all `S ∈ P.skills \ manifest.skills.disabled` (all-or-nothing preflight across all member skills and MCP servers).
-
-4. **Disable preset `P`**:
-   - Remove `P` from `manifest.presets.enabled`.
-   - **Override pruning safeguard**: Recompute `any_missing_preset` over remaining `manifest.presets.enabled`.
-     - If `!any_missing_preset`: prune any `X ∈ manifest.skills.disabled` no longer covered by any remaining enabled preset.
-     - If `any_missing_preset`: preserve **all** `manifest.skills.disabled` entries intact (preventing a temporarily missing preset from erasing explicit user exclusions).
-   - Remove skills that dropped out of `effective_enabled` **only if** `!any_missing_preset` (if `any_missing_preset`, passive stale cleanup is deferred per Section 4.3).
-
-5. **Agent symlink toggles (`agents disable`, `agents enable`, `agents reset`)**:
-   - Installed, globally enabled agents with a non-canonical project skills directory can be toggled for symlinking. Installed, globally enabled MCP targets can also be toggled, including targets that use the canonical skill directory. This applies to Antigravity CLI when `agy` is detected. Canonical skill copies stay available, and MCP targeting takes effect on the next MCP-inclusive sync.
-   - **Shared-directory link rule**: Multiple non-canonical agents may share the same `project_relative_skills_dir` (e.g., `trae` and `trae_cn` share `.trae/skills`; `amp` and `replit` share `.config/agents/skills`). A target directory `D` is **actively linked** iff **at least one** installed & globally-enabled agent with `project_relative_skills_dir == D` is **not** in `manifest.agents.disabled`:
-     ```
-     active_target_dirs = { a.project_relative_skills_dir
-                            | a ∈ sm_agents, a.installed, a.enabled,
-                              a.project_relative_skills_dir != ".agents/skills",
-                              a.key ∉ manifest.agents.disabled }
-     ```
-   - When an agent is added to `manifest.agents.disabled` while another active agent still uses the same `D`, symlinks in `D` are preserved and UI/CLI output explicitly notes `disabled (shared dir <D> still linked via <other_agent>)`.
+1. Resolve CLI arguments across both catalogs before planning. A shared name
+   produces both edits. A `Request` contains ordered `Edit` values (`Set`,
+   `Agent`, `ResetAgents`, `Gitignore`, `Init`) and `Refresh::None`, `Items`
+   or `All`. Sync has no edits. Refresh controls replacement of outdated and
+   locally modified skill copies.
+2. Apply edits in memory. For both `[skills]` and `[mcps]`, `set_override`
+   removes a key when the desired value matches inherited membership and
+   stores the desired boolean otherwise. On disable, an unresolved preset
+   also counts as coverage for a retained deployment or existing exclusion.
+   Preset edits never prune overrides. Direct enable requires a definition.
+3. Diff the complete desired project against observed deployments. Missing
+   selected definitions retain their deployments with warnings. Any missing
+   enabled preset freezes passive removals. Explicit exclusions and MCP
+   target ineligibility still allow guarded removal. Explicit skill disable
+   also cleans dangling managed links when no ledger entry exists.
+4. Sync, full refresh, initialization and agent edits review every item.
+   Otherwise focus is the union of selected or refreshed names and resolved
+   preset members, including native server keys. Disabling the last missing
+   preset includes orphaned deployments. Git ignore edits alone focus no
+   items. Safe work proceeds throughout the project. For unrelated items,
+   omit guarded skill operations, confirmable MCP actions and item-level
+   conflicts, retain status and warn. This also applies with `--force`.
+5. Agent edits reconcile native MCP entries and skill links immediately.
+   Installed active agents with noncanonical skill directories contribute
+   to the set of link destinations. A shared directory keeps its links
+   until the last active user leaves. Canonical skill copies remain available.
 
 ### 4.2 Managed Symlink Ownership & Obsolete Link Reconciliation
 
@@ -304,7 +283,12 @@ Let:
 
 The shared project model (`src/project/items.rs`) indexes `ProjectItem` values by `ItemKind::{Preset, Skill, McpServer}` and stable name/ID, storing combined preset membership (`PresetData { registry_id, skills, mcps }`) on `ItemKind::Preset` items. Both interactive views show the current selection, including direct pins and exclusions, and derive repair status from the observed deployment. For each selected MCP server the model accounts for all eligible clients, including uninspectable targets, and retains outstanding ownership work for other targets. Recovery takes precedence over an in-sync entry on the same target. The desktop item details show Mixed when target outcomes differ and No eligible target for an enabled server with no deployment destination or outstanding work.
 
-The shared `Project` keeps a Rust `ProjectSnapshot` for the open project. It holds the manifest and ledger fingerprints, evaluated skills, registry read outcome, and native file observations for eligible or previously managed targets. Each interactive project action plans and applies one intent immediately. A confirmation prompt holds the proposed plan until approval or cancellation. Cancelling drops the plan and leaves the displayed selection intact. An MCP or preset item plan limits native edits and ownership changes to the selected server or preset's `mcps` (skipping the MCP phase entirely when a preset has zero MCP servers and no orphaned MCP cleanup). If an unrelated server has unresolved recovery in a shared native file, run `agent-env sync` to recover that file before retrying the item action. `PlannedMutation` carries the resolved `registry_path` so locked revalidation (`revalidate_under_lock`) reloads the same registry and compares both planned `target_manifest`/`skill_ops` and planned MCP file operations against the locked preflight. Refresh builds a replacement snapshot. A manifest or ledger read failure leaves the previous view available, and a failed reload after an action restricts writes until a successful reload. A malformed registry blocks operations that require it. After partial completion the frontends report completed and outstanding operations and reload committed state. Recovery data persists on disk for retries. Closing the desktop window quits the app.
+The shared `ProjectSnapshot` captures the manifest, deployment state,
+evaluated skills, registry read result and native observations. Interactive
+actions plan against this view. Confirmation holds a reviewed plan until
+approval or cancellation. Refresh replaces the view. After partial completion
+the frontends report outstanding work and reload. If that reload fails, writes
+remain disabled until a successful reload.
 
 ---
 
@@ -312,7 +296,7 @@ The shared `Project` keeps a Rust `ProjectSnapshot` for the open project. It hol
 
 ### 5.1 Resolved-Path Containment Invariant (Class A — Unconditional)
 
-Before writing, creating, unlinking, or deleting **any** path `P` (`.agent-env.toml`, `.agent-env.lock`, its temporary recovery files, `.gitignore`, `.agents/skills/<name>`, temporary staging dirs, `<agent_skills_dir>/<name>`, or obsolete `links` read from `.agent-env.lock`):
+Before writing, creating, unlinking, or deleting **any** path `P` (`.agent-env.toml`, `.agent-env.lock`, `.agent-env.state.toml` and its temporary siblings, `.gitignore`, `.agents/skills/<name>`, temporary staging dirs, `<agent_skills_dir>/<name>`, or obsolete `links` read from `.agent-env.state.toml`):
 
 1. Compute `canonical_project_root = fs::canonicalize(project_root)`.
 2. Validate every skill name is a single safe path segment: non-empty, not `.` or `..`, and contains no `/`, `\`, or NUL bytes.
@@ -324,73 +308,52 @@ Before writing, creating, unlinking, or deleting **any** path `P` (`.agent-env.t
 
 Any violation is a **Class A unconditional hard blocker** — never bypassed by `--force` or TUI confirmation.
 
-### 5.2 Blocker Taxonomy
+### 5.2 Blocker taxonomy
 
-| Class | Bypassable? | Conditions |
-|---|---|---|
-| **Class A — Unconditional Hard Blockers** | **NEVER** (not even with `--force`; CLI must never suggest `--force`; TUI shows error notice with no confirm button) | 1. **Missing source skill, preset, or MCP server**: Requested skill (`enable A B` where `B` is missing) is absent from Skills Manager, or requested preset/server is absent from `presets.toml` / `mcps/<name>.toml`.<br>2. **Path containment / malformed path violation**: Section 5.1 check fails.<br>3. **Concurrent mutation / lock contention**: `.agent-env.lock` is held by another process, OR the manifest, relevant state section, or registry files changed between planning and commit. |
-| **Class B — Confirmable Blockers** | **Yes** — via TUI Confirmation Dialog or CLI `--force`, **only when zero Class A blockers exist** | 1. **Unmanaged conflict**: Foreign file/dir/symlink at `<agent_skills_dir>/<name>`, or `Conflict (Unmanaged)` at `.agents/skills/<name>/` (`!in_ledger && live_hash != central_hash`).<br>2. **Edit-loss guard**: Deleting or overwriting a ledger-tracked `.agents/skills/<name>/` where `live_hash != deployed_hash && live_hash != central_hash`.<br>3. **Embedded Git repository**: Deleting or overwriting `.agents/skills/<name>/` when an embedded `.git` directory or worktree gitfile exists inside it (even if `live_hash == deployed_hash`). |
+- **Class A** blocks apply even with `--force`. Examples include unsafe paths,
+  lock contention, missing requested definitions, invalid required registry
+  data and malformed native files. In-focus unsupported mappings, differing
+  unmanaged MCP entries and recovery conflicts also block apply.
+- **Class B** requires interactive approval or CLI `--force`. Guards cover
+  unmanaged skill collisions, foreign links, loss of local edits, embedded
+  Git repositories and removal of extra native fields. Review binds the
+  item and operation to the observed fingerprints. See §4.1 for deferral.
 
-### 5.3 Three-Phase Transactional Execution Order
+### 5.3 Planning, locked replay and execution
 
-Every mutating operation (`enable`, `disable`, `preset enable`, `preset disable`, `sync [--update]`, `agents enable/disable/reset`, `gitignore`, `init`) executes in three strict phases:
+1. Evaluate a request without writes. Dry runs stop here. Reject hard
+   blockers and obtain required approvals before acquiring the lock.
+2. Under `ProjectLock`, reload the manifest, state and registry definitions,
+   observe the filesystem again and replay the original request. A clean
+   no-op in a workspace without lock or state may return after a second
+   read-only plan, avoiding creation of the lock.
+3. Return fresh hard blockers immediately. Compare skill operations, MCP
+   file plans (including source byte fingerprints), manifest write intent
+   and changed keys, and the Git ignore operation. Independent manifest
+   changes and ledger timestamps alone do not invalidate the plan. If work
+   changes, return the revised plan. New unapproved guards require renewed
+   confirmation. A revision without guards requires a retry.
+4. Sweep reserved skill directories under the lock. Atomically write a
+   changed manifest before deployments. Apply skill operations, recording
+   each completed deployment, then process MCP files (§9.3). Update the
+   managed Git ignore block once using the resulting skill ledger. An I/O
+   failure can leave completed work in place. Report progress for retry.
 
-#### Phase 1 — Snapshot, Plan & Preflight (Zero Writes)
-1. Record a concurrency snapshot `(toml_bytes_hash_or_absent, skill_section_hash_or_absent)` of `.agent-env.toml` and the skill section of `.agent-env.lock`. Both CLI and TUI run Phases 1–2 lock-free so aborted/cancelled operations perform zero disk writes (never creating `.agents/` or `.agent-env.lock`), acquiring the project lock only at Step 3a.
-2. Compute the complete target `.agent-env.toml`, per-skill copy/adopt/update/delete operations, symlink create/unlink operations (including `recorded_links \ desired_links`), target ledger updates, and managed `.gitignore` update.
-3. Evaluate Section 5.1 containment and scan **all** affected paths up front, collecting every Class A and Class B blocker across the entire batch (e.g., if the 2nd skill in a preset has a blocker, find it before touching the 1st skill).
+### 5.4 Skill staging and recovery
 
-`sync --dry-run` uses this same planner with the requested `--update` setting
-and stops before the commit path. It reports planned skill and symlink work,
-manifest changes, pending cleanup, managed `.gitignore` reconciliation, warnings,
-and preflight blockers. It makes zero project writes and never acquires the
-project lock. The preview uses the usual Skills Manager catalog reads described
-in Section 2.3. Hard blockers cause a nonzero exit. Confirmable blockers also
-cause a nonzero exit unless `--force` is present, and are shown in either case.
-An applying sync performs its own preflight and lock-time checks.
+The reserved prefix `.agents/skills/.agent-env-*` is excluded from discovery
+and unavailable as a skill name. Stage copies in `.agent-env-tmp-<skill>-<nonce>`,
+move existing copies to `.agent-env-old-<skill>-<nonce>` before replacement,
+and move deleted directories to `.agent-env-del-<skill>-<nonce>`. Roll back
+a failed second rename where possible. A locked sweep removes only reserved
+directories after containment and type checks. It skips symlinks and leaves
+user directories such as `.old-review-notes` untouched.
 
-#### Phase 2 — Gate on Blockers (Zero Writes on Abort/Cancel)
-- If **any Class A blocker** exists: abort immediately with **zero writes** (even with `--force`).
-- Else if **any Class B blocker** exists:
-  - **CLI without `--force`**: abort with **zero writes**, list all Class B blockers, and mention `--force`.
-  - **CLI with `--force`**: proceed to Phase 3.
-  - **TUI**: display Confirmation Dialog listing the exact set of Class B blockers (`confirmed_blockers`, keyed by `(path, blocker_kind, live_hash_or_meta)`). If cancelled, return with **zero writes**.
-
-#### Phase 3 — Lock, Full Re-Preflight Under Lock, Manifest-First Write & Incremental Materialization
-- **Step 3a (Acquire lock & full re-preflight under lock)**:
-  1. Check the lock path and acquire an exclusive non-blocking `flock` on `.agent-env.lock` in the project root. Keep the file on disk after unlocking. If another process holds the lock, abort with a Class A error.
-  2. Re-read `.agent-env.toml` and the skill section of `.agent-env.lock` and compare against the Phase 1 concurrency snapshot. If either changed, release lock and abort with Class A stale-snapshot error (**zero writes**; TUI auto-refreshes view).
-  3. **Re-run full preflight across every affected disk path under lock** (re-checking containment, live directory hashes, embedded `.git` markers, and foreign symlink/file conflicts):
-     - If any Class A blocker appeared: release lock and abort (**zero writes**).
-     - If any Class B blocker appeared or changed such that `current_blockers ⊈ confirmed_blockers` (for example, an external editor saved an edit to skill `B` while the user was confirming deletion of skill `A` in the TUI): release lock with **zero writes**; in TUI, update the plan and open a **revised Confirmation Dialog** showing the full updated blocker list.
-- **Step 3b (Write `.agent-env.toml` atomically FIRST)**:
-  - If the manifest content changed (or `agent-env init`), write to `.agent-env.toml.tmp.<pid>` in `<project-root>`, `sync_data`, and `fs::rename` over `.agent-env.toml` **before** modifying any skill directory, symlink, or ledger entry.
-  - *Invariant*: If writing `.agent-env.toml` fails, **zero** skill copies, symlinks, ledger records, or `.gitignore` lines have been touched.
-- **Step 3c (Materialize disk state & persist ledger incrementally)**:
-  - **Removals (`disable` / `Stale`)**:
-    1. Unlink all managed symlinks for `<S>` (`recorded_links` ∪ active target dirs) **first** (so agents never observe a symlink pointing at a half-deleted directory).
-    2. Delete `.agents/skills/<S>/` (if present; move to `.agents/skills/.del-<S>-<nonce>` then `remove_dir_all` so directory disappearance is atomic).
-    3. Remove `<S>` from the skill section of `.agent-env.lock`.
-  - **Deployments / Updates / Adoptions**:
-    1. If copying/updating files: copy from `<central_path>` into `.agents/skills/.tmp-<S>-<nonce>`; if replacing an existing `.agents/skills/<S>`, swap via temporary backup `.agents/skills/.old-<S>-<nonce>`, `rename` `.tmp` → `<S>`, and `remove_dir_all(.old)`.
-    2. Reconcile symlinks: unlink obsolete managed links in `recorded_links \ desired_links`, and create/replace symlinks in `desired_links`.
-    3. Update `ledger.deployed[S]` via atomic write + `rename` immediately after each skill completes:
-       - If files were copied/updated from the central library, adopted on fresh clone (`live_hash == central_hash`), or hash-repaired after an interrupted copy swap (`live_hash == central_hash && deployed_hash != central_hash`): set `content_hash = central_hash`, `deployed_at = now`, and `links = desired_links`.
-       - If performing a **link-only reconciliation** without copying/verifying matching central content (e.g., plain `agent-env sync` or agent toggle on an `Enabled (Outdated)` or `Enabled (Modified)` skill): update **only `links = desired_links`** and **preserve the existing `content_hash` and `deployed_at`** unchanged (so an untouched `Outdated` copy stays `Outdated` rather than appearing `Modified`).
-  - **Managed `.gitignore`**: If `manifest.gitignore == true` or `.gitignore` already contains a managed block (whenever managed state or changes exist), or when running `agent-env gitignore`, update `.gitignore` atomically (Section 6.2). On `agent-env gitignore --remove`, strip the managed block and set `gitignore = false`.
-  - Release the advisory lock and leave the state file on disk.
-
-### 5.4 Crash-Recovery & Convergence Matrix
-
-| Interruption Window | On-Disk State After Crash | Recovery on Retry of Original Command | Recovery on `agent-env sync` |
-|---|---|---|---|
-| Crash **before or during Step 3b** (manifest `rename` fails) | Old manifest, untouched skills/links/ledger | Re-plans from clean initial state | No-op (clean initial state) |
-| Crash **after Step 3b** during multi-skill `enable` / `preset enable` (1st skill done, 2nd not copied) | New manifest has both; 1st skill `In Sync`; 2nd skill `Enabled (NeedRepair)` (`!on_disk`) | `enable`/`preset enable` sees manifest already updated, deploys 2nd `NeedRepair` skill | `sync` deploys 2nd `NeedRepair` skill (exact same converged state!) |
-| Crash **between atomic copy swap and ledger write** during `sync --update` | `.agents/skills/<S>` has `live_hash == central_hash`, ledger still has old `deployed_hash` | Classified as `Enabled (NeedRepair)` (`live == central != deployed`), **not** `Modified`; repairs ledger hash without `--force` | Repairs ledger hash and symlinks without `--force` |
-| Crash **during `disable S` after Step 3b manifest write** (either before OR after deleting `.agents/skills/<S>`) | Manifest excludes `S`; `ledger.deployed[S]` still exists (with `.agents/skills/<S>` still on disk or already deleted) and managed symlinks may remain | `disable S` Branch B runs the same guarded removal path: unlinks managed symlinks, deletes `.agents/skills/<S>` if present (keeping ledger entry until gone), then removes `ledger.deployed[S]` | `Stale` (`!in_eff && in_ledger`) runs the exact same guarded removal path and converges to the same clean state |
-| Crash **mid-batch during `sync --update`** (skill 1 updated, skill 2 still `Outdated`) | Skill 1 `In Sync` (or `NeedRepair` if before ledger write); Skill 2 `Enabled (Outdated)` | Retrying `agent-env sync --update` updates Skill 2 | Plain `agent-env sync` repairs any interrupted ledger/links on Skill 1 while intentionally leaving untouched `Outdated` Skill 2 alone |
-
----
+After interruption, a missing selected copy is rebuilt. A copy matching the
+library with outdated metadata needs ledger repair. A stale ledger entry
+allows guarded cleanup even if the directory is already gone. Plain sync
+repairs links without refreshing outdated content. Retry `sync --update`
+for remaining content refreshes.
 
 ## 6. Git Inspection & Managed `.gitignore` Specification
 
@@ -411,9 +374,10 @@ Markers in `<project-root>/.gitignore`:
 # >>> agent-env managed (do not edit) >>>
 /.agent-env-mcp-stage.*
 /.agent-env.lock
-/.agent-env.lock.recovery
-/.agent-env.lock.tmp.*
+/.agent-env.state.toml
+/.agent-env.state.toml.tmp.*
 /.agents/.agent-env-mcp-stage.*
+/.agents/skills/.agent-env-*
 /.agents/skills/rust-best-practices/
 /.agents/skills/rust-review/
 /.codex/.agent-env-mcp-stage.*
@@ -424,7 +388,7 @@ Markers in `<project-root>/.gitignore`:
 
 **Exact entry-generation rules**:
 1. Compute `managed_ignore_entries` as the sorted, deduplicated union of:
-   - `/.agent-env.lock`, its recovery copy, and the reserved temporary state and MCP staging paths whenever the lock exists. Disabling the last skill retains these rules.
+   - Include the advisory lock, state file, state temporary siblings, reserved skill staging and MCP staging patterns shown above whenever either private file exists. Disabling the final skill retains these rules.
    - For every skill `S ∈ effective_enabled`: `/.agents/skills/<S>/` and `/<D>/<S>` for each `D ∈ active_target_dirs`.
    - For every **deferred/preserved deployment** `S ∈ ledger.deployed` still remaining after the transaction (e.g., preserved due to `any_missing_preset` or unconfirmed edit-loss): `/.agents/skills/<S>/` (if present) and `/<link>` for each `link ∈ ledger.deployed[S].links`.
 2. **Never** emit a blanket `/.agents/skills/` ignore rule (which would hide `Unmanaged` project-local skills), and **never** emit `/.agent-env.toml`.
@@ -434,7 +398,7 @@ Markers in `<project-root>/.gitignore`:
    - On any other mutation (`init`, `enable`, `disable`, `preset`, `agents`, `sync`, `update`): automatically update `.gitignore` whenever (`manifest.gitignore == true` or `.gitignore` already contains a managed block) and managed state or changes exist (leaving untouched empty workspaces as pure no-ops on `sync`).
    - Otherwise, when updating `.gitignore`:
      - If `managed_ignore_entries` is non-empty: replace the existing fenced block in-place (or append after a newline if absent; create `.gitignore` if missing) via atomic temp-file write + `rename`.
-     - Remove the fenced block automatically **only when `managed_ignore_entries` is completely empty** (i.e., `effective_enabled` is empty, `ledger.deployed` is empty, AND `.agent-env.lock` is absent).
+     - Remove the fenced block automatically **only when `managed_ignore_entries` is completely empty** (i.e., `effective_enabled` is empty, `ledger.deployed` is empty, and both private files are absent).
 4. **Git index safety**: Never execute `git rm --cached`. If any path in `managed_ignore_entries` is currently tracked in the Git index (`git ls-files`), emit an informational warning explaining that already-committed files remain tracked by Git until manually untracked.
 
 ---
@@ -446,7 +410,7 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
 1. **CLI pre-flight & refresh safety**:
    - Pointing `$HOME` at an uninitialized temp dir fails pre-flight with zero files or directories created.
    - Refreshing (`skills list`) against an initialized `skills-manager-cli >= 1.44.0` fixture creates zero new files, leaves central skill files byte-identical, and leaves all logical catalog/setting values unchanged (accounting for `skills-manager-cli`'s own `updated_at`/`added_at` reindex timestamps in `scenarios*`).
-2. **Missing preset safeguards (stale cleanup, override pruning, explicit disable & `.gitignore`)**:
+2. **Missing preset safeguards (stale cleanup, override retention, explicit disable & `.gitignore`)**:
    - Deploy preset `Rust` (`rust-best-practices`, `rust-review`) with `gitignore = true`, alongside an `Unmanaged` `.agents/skills/my-local-skill/SKILL.md`. Also enable preset `Jeffrey` and disable `rust-review` (`[skills] rust-review = false`).
    - Remove `Rust` from the local catalog and run `sync` + `agent-env preset disable Jeffrey`: verify (a) `Missing Preset` is reported and deployed `Rust` skills are preserved, (b) `rust-review = false` remains preserved in `[skills]`, and (c) the `.gitignore` block retains entries for the preserved copies, symlinks, and the shared state file (`git status` reports zero newly untracked managed files).
    - While `Rust` is still missing, run explicit `agent-env disable rust-best-practices`: verify `rust-best-practices = false` is recorded in `[skills]` and its guarded copy/symlinks/ledger entry are removed (while any other preserved member stays intact).
@@ -455,7 +419,7 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
    - Deploy a clean skill `S`, run `git init` and commit its existing files inside `.agents/skills/S/` (so `live_hash == deployed_hash == central_hash`).
    - Verify: (a) `agent-env disable S` refuses with a Class B `Embedded Git Repository` blocker (preserving `.git`) unless confirmed / `--force`; (b) `agent-env sync --update` is a clean no-op while `S` is already in sync; (c) after changing a file in the central library copy (making `S` `Outdated`), `agent-env sync --update` refuses with `Embedded Git Repository` unless confirmed / `--force`.
 4. **Concurrent mutation serialization & commit-time re-preflight**:
-   - (a) Run concurrent `enable A` and `enable B` (parallel CLI runs and stale-snapshot TUI commit after CLI enables `A`): verify either both `A` and `B` survive, OR one caller cleanly receives a lock/stale-snapshot Class A error with zero lost updates.
+   - (a) Concurrent independent enables preserve both selections when both commits acquire the lock. A contending caller may receive a lock error. Replaying a previously reviewed independent edit must preserve the first selection.
    - (b) Start a TUI preset disable for `{A, B}` where `A` is modified and `B` is clean (confirmation dialog warns only about `A`), then modify `B` on disk before confirming: verify commit-time re-preflight under the lock aborts with zero writes and presents a revised confirmation listing `{A, B}`.
 5. **Crash recovery (copy-swap, interrupted disable & `sync --update` retry)**:
    - (a) Simulate a crash after `sync --update` swaps `.agents/skills/S/` to `central_hash` but before writing the ledger (`live_hash == central_hash != deployed_hash`): verify `S` is classified as `Enabled (NeedRepair)` (not `Modified`), and `agent-env sync` repairs `deployed[S].content_hash` without `--force`.
@@ -489,14 +453,14 @@ All 12 integration & acceptance scenarios below MUST be implemented as automated
 |---|---|
 | Skills Manager integration | Read-only `skills-manager-cli >= 1.44.0 --json skills list` subprocess call (invoked without `--skills-root`, gated by pure read-only pre-flight checks on `$HOME/.skills-manager/skills-manager.db` + binary); Skills Manager presets are ignored |
 | Per-user registry | `$XDG_CONFIG_HOME/agent-env/` (or `~/.config/agent-env/`, lockfile `registry.lock`) with one flat TOML file per MCP server (`mcps/<name>.toml`) and unified presets in `presets.toml` (`[presets.<name>]`, `skills`, `mcps`) |
-| Deployment ledger | Local `.agent-env.lock` records deployed skill names, deployed SHA-256 hashes, and project-relative `links` |
-| Transaction, concurrency, blocker classes & containment | Persistent advisory lock (`.agent-env.lock`) + manifest/ledger snapshot check + full preflight re-check under lock (re-prompts TUI if a new edit/conflict appears while a dialog is open); Class A hard blockers vs. Class B confirmable blockers (including embedded `.git`); **manifest-first** atomic write and crash-reconciled recovery |
+| Deployment ledger | `.agent-env.state.toml` contains skill hashes and links plus MCP ownership and pending fingerprints. |
+| Concurrency | Replay requests under `.agent-env.lock`, review changed work, and write the manifest before deployments. |
 | Missing preset safety | Any unresolved preset in `[presets]` (`Missing Preset`) blocks passive `sync` stale cleanup, preserves `[skills]` `false` overrides during preset disables, and retains managed `.gitignore` entries for deferred deployments; explicit `disable <skill>` records `<skill> = false` in `[skills]` and removes the guarded deployment |
 | Agent toggle semantics | Controls `agent-env`-managed symlinks for non-canonical directories (`project_relative_skills_dir != ".agents/skills"`), respecting shared target directories and transparently noting canonical/shared visibility |
 | Empty `<agent>/skills/` directories | Leave intact when empty (do not prune) |
 | Packaging | Single `agent-env` binary |
 
-## 9. Project MCP milestone — initial design
+## 9. Project MCP deployment
 
 The [MCP requirements](01_PRD.md#10-project-mcp-support) extend the v0.1
 planner and executor. The [archived implementation plan](plans/archive/mcp_implementation_plan.md) records the implementation sequence and acceptance results.
@@ -504,16 +468,16 @@ planner and executor. The [archived implementation plan](plans/archive/mcp_imple
 ### 9.1 Commands and project data
 
 The [CLI reference](03_CLI_REFERENCE.md) defines unified selection and sync commands (without `--skill` or `--mcp` scope flags).
-`enable` and `disable` match Skills Manager skill names and `mcps/<name>.toml` MCP server names in the same plan; `preset` commands match unified presets in `presets.toml`. The locked recheck resolves the matches again before saving one manifest for the batch. Skill deployments are applied during the selection command. MCP deployments and ownership changes are applied at `agent-env sync`.
+The CLI resolves matching skill and MCP names into edits before planning. Preset, agent and direct selection changes reconcile both domains immediately. Sync runs the same reconciliation without selection edits.
 
 Relinquishment (`agent-env relinquish`) clears a conflicted record under lock and binds confirmation to the observed entry or its absence. `agent-env check` reads only the per-user registry directory (and `.agent-env.toml` when checking project selections) without invoking Skills Manager.
 
-Store MCP server selections and overrides in the `[mcps]` key-value table (`true` = enabled, `false` = disabled override) and unified preset selections in `[presets]`, keyed directly by human-readable server and preset names (`mcps/<name>.toml` file stems and `[presets.<name>]` table keys — no UUIDs). Each preset in `presets.toml` holds both `skills = [...]` and `mcps = [...]`. Resolve the union of direct and preset selections, then subtract explicit `false` overrides. Store MCP ownership and pending writes in the `mcp` section of `.agent-env.lock`.
+Store MCP server selections and overrides in the `[mcps]` key-value table (`true` = enabled, `false` = disabled override) and unified preset selections in `[presets]`, keyed directly by human-readable server and preset names (`mcps/<name>.toml` file stems and `[presets.<name>]` table keys — no UUIDs). Both skills and MCP servers share the same unified `Edit` / `Request` manifest algebra (`project::edit`): enabling clears any `false` override and writes `true` only when no active preset already covers the item; disabling writes `false` when covered by an active preset or retained under an unresolved preset, and removes the key otherwise. Each preset in `presets.toml` holds both `skills = [...]` and `mcps = [...]`. Resolve the union of direct and preset selections, then subtract explicit `false` overrides. Store MCP ownership and pending writes in the `mcp` section of `.agent-env.state.toml`.
 The managed ignore block covers private state and staging files across all mutations. Shared native config paths stay outside that block.
 
 ### 9.2 Planning and rendering
 
-`project::plan::PlannedMutation` plans skills and MCP together in a unified transaction (recording `registry_path` so locked revalidation reads the same registry). Projects with no active presets/MCP selections, no managed MCP entries, and no pending MCP recovery skip MCP native file planning cleanly. Interactive item actions scope reconciliation to the selected skill, MCP server, or preset's members (skipping MCP planning when a preset has zero MCP servers and no orphaned MCP cleanup). When updating the managed `.gitignore` block, preserve the other domain's coverage. The rules for shared state and staging files come from their fixed paths.
+`PlannedMutation` carries the registry path for locked replay. Active presets, selected servers and ownership records require a readable registry. A project with none of these can proceed without a registry. All requests use the full diff and review rules in §4.1.
 
 Resolve eligible agents from the catalog and manifest, including agents with
 canonical skill directories. Report unresolved enabled presets separately
@@ -537,7 +501,7 @@ Patch the Codex TOML document in place in memory to preserve unrelated
 comments and formatting. Keep credential references opaque.
 
 Use three comparisons for different decisions. Compare complete parsed
-entries for adoption and interrupted-write recovery. Compare canonical
+entries for adoption and for recognizing a previously observed edit. Compare canonical
 connection fields, including absent optional keys, for ordinary drift.
 Compare the complete file bytes and existence for write concurrency.
 Report actions and field names in the review model. Keep native values and
@@ -546,63 +510,33 @@ a destructive change requires approval.
 
 ### 9.3 Commit and recovery
 
-Extend `project::exec::commit_mutation` to re-read scoped inputs under the
-existing project lock and replan before the manifest-first commit. Compare the
-full reviewed MCP action set with the locked replan, including ownership-only
-adoption. Bind approval to the operation, agent, server ID, path, and before
-and after fingerprints or absence markers. Review also covers any named fields
-the action would discard. Return a revised plan for fresh review when a
-reviewed action changes or the set gains or loses an action. CLI `--force`
-approves confirmable actions in that invocation's plan.
+For each agent, check the complete native file snapshot. Before replacement,
+save pending writes for changing entries in `mcp.owned[agent][server]`. An
+`OwnedEntry` has an optional `deployed` connection fingerprint (absent for
+a new creation) and an optional `pending` write. Its `before` field captures
+the observed whole entry and `after` captures the intended connection. Each
+uses a SHA-256 fingerprint or an explicit absence marker. A pending removal
+has `after = "absent"`. Ownership-only adoption needs no native rewrite.
 
-Use the following persistence order on the supported local filesystems.
+Create a private sibling named `.agent-env-mcp-stage.<nonce>`, preserve
+native access restrictions, write and sync it. Verify that the open staging
+file still matches the directory entry, recheck the full native file and
+parent, atomically replace the file and sync the directory. Finalize each
+deployed fingerprint or remove ownership and clear completed pending work
+in one state update. No inode or approval is persisted.
 
-1. Commit any changed manifest and sync its contents and parent directory
-   before recording deployment work. Sync newly created parent directory
-   entries before relying on files within them.
-2. For each native file, durably record its entry transitions and reserved
-   sibling staging filename before creating the staging file. Record the agent,
-   server ID, ownership action, whole-entry fingerprints or absence markers,
-   and approval for the exact transition. Persist state updates with atomic
-   replacement and sync the state file and its parent directory.
-3. Create the staging file exclusively with owner-only access. Record its
-   filesystem identity in the journal before writing contents. Preserve native
-   access restrictions, sync the completed staging file, and recheck path
-   safety and the full native snapshot just before atomically replacing the
-   destination. Sync the native parent directory before finalizing ownership.
-4. Commit that file's ownership transitions and clear its journal together in
-   one durable state update. For ownership-only adoption, recheck the complete
-   entry under lock and persist ownership directly.
-
-For retry cleanup, accept only the recorded sibling filename and a regular
-file whose filesystem identity matches the journal. Sync the parent directory
-after cleanup before dropping the verified staging record. A crash before
-identity was recorded can leave an unverified empty staging file. Leave it in
-place, report its path, and allocate a fresh staging path when retrying.
-Apply the same path validation used for native files.
-
-| Observed entry on retry | Action |
+| Live observation on retry | Result |
 | --- | --- |
-| Matches journal after state | Use the recorded ownership transition when planning against today's inputs. |
-| Matches before state | Replan. Reuse approval only for the identical transition. |
-| Matches neither | Preserve the file and report the conflict. Explicit relinquishment accepts the reviewed fingerprint or absence marker. |
+| Connection matches the pending target, including absence | Finalize ownership and evaluate current desired state. Recovery alone leaves native bytes intact. |
+| Connection matches the previous deployment or the full entry matches the observed input | Replan against current definitions. Any remaining guard requires fresh confirmation. |
+| Neither matches | Preserve the entry and report a recovery conflict. A focused action on another server may defer it. |
 
-Classify each affected entry against the same live file snapshot. If one entry
-matches the after state and another matches neither state, preview the first
-as recovered and flag the second as a hard blocker. Keep the native file and
-journal intact on that blocked retry. Relinquishment clears only the reviewed
-conflicting entry's ownership and transition record. Retain any verified
-staging record through cleanup. A later unblocked apply syncs the native
-parent directory before persisting recovered transitions and uses current
-inputs for remaining before-state entries. Status and dry run perform this
-classification in memory. Skills-only sync bypasses MCP recovery.
-
-When a conflict or I/O failure occurs after a commit begins, stop remaining
-writes and return a partial outcome with the manifest save status, completed
-actions, and pending actions. Keep unresolved records for retry. Completed
-files retain their finalized ownership. The TUI reloads durable state and
-retains outstanding intent for fresh review. Extend executor fault hooks to
-cover staging creation, native replacement, and ownership finalization.
+Status and preview classify entries without writes. Under the project lock,
+sweep regular `.agent-env-mcp-stage.*` siblings only for adapters with verified
+recovery support. Skip symlinks and leave gated targets untouched. Interrupted
+files recover independently. `agent-env relinquish <agent> <id> --force`
+rechecks the reviewed ownership and live entry and drops only the conflicting
+record. It preserves the native file and project selection.
 
 ### 9.4 Target verification and open design work
 
@@ -642,10 +576,8 @@ when saving. The server row's menu opens the existing delete
 confirmation. Preset membership updates advance the
 metadata form to the committed registry revision and preserve its draft fields.
 
-The project Library exposes missing-selection cleanup for a valid registry.
-The shared engine revalidates the set under the project lock, then reconciles
-the affected MCP deployments using existing ownership and approval checks.
-Skill deployments and pending skill cleanup stay outside the transaction.
+The project Library exposes missing-selection cleanup for a valid registry through `Edit::Set { enabled: false }` requests.
+The shared engine revalidates under the project lock and reconciles the project using existing ownership and approval checks.
 The [v0.3 implementation plan](plans/v0.3_implementation_plan.md#storage-and-project-integration)
 records the workflow and acceptance criteria.
 

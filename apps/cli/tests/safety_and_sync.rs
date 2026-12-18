@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use agent_env::fs_ops::relative_symlink_target;
 use agent_env::project::ledger::StateLedger;
 use agent_env::project::manifest::Manifest;
-use agent_env::project::{MutationIntent, SkillStatus, evaluate_project};
+use agent_env::project::{Request, SkillStatus, evaluate_project};
 use agent_env::registry;
 use agent_env::registry::Registry;
 use agent_env_cli::tui::app::{AppState, ModalState};
@@ -198,7 +198,14 @@ skills = ["jeff-skill"]
     let gi = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
     assert!(gi.contains("/.agents/skills/rust-best-practices/"));
     assert!(gi.contains("/.codex/skills/rust-best-practices"));
-    assert!(gi.contains("/.agent-env.lock"));
+    for private in [
+        "/.agent-env.lock",
+        "/.agent-env.state.toml",
+        "/.agent-env.state.toml.tmp.*",
+        "/.agents/skills/.agent-env-*",
+    ] {
+        assert!(gi.lines().any(|line| line == private));
+    }
 
     let porcelain = common::git_status_porcelain(&ws.project);
     assert!(
@@ -431,10 +438,7 @@ fn acceptance_9_unconditional_missing_source_blocker() {
 
     // TUI path also blocks unconditionally with HardError (no confirm modal)
     let mut app = AppState::new_with_protected(&ws.project, catalog, None, vec![]).unwrap();
-    app.apply_change(MutationIntent::EnableSkills(vec![
-        "skill-a".into(),
-        "missing-b".into(),
-    ]));
+    app.apply_change(Request::enable_skills(["skill-a", "missing-b"]));
     assert!(matches!(app.modal, ModalState::HardError { .. }));
     assert!(!Manifest::path_in(&ws.project).exists());
 }
@@ -505,7 +509,7 @@ fn acceptance_11_all_or_nothing_preflight_and_tui_cancel() {
     // TUI dialog cancel leaves zero writes
     let mut app = AppState::new_with_protected(&ws.project, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(reg_path);
-    app.apply_change(MutationIntent::EnablePresets(vec!["P".into()]));
+    app.apply_change(Request::enable_presets(["P"]));
     assert!(matches!(app.modal, ModalState::Confirm { .. }));
     app.cancel_modal();
     assert!(!Manifest::path_in(&ws.project).exists());
@@ -637,4 +641,30 @@ fn gitignore_stays_synced_with_subsequent_changes_until_removed() {
     let gi6 = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
     assert!(gi6.contains("/.agents/skills/alpha/"));
     assert!(gi6.contains("/.agents/skills/beta/"));
+}
+
+#[test]
+fn focused_enable_repairs_clean_drift_but_defers_unrelated_edit_loss_even_with_force() {
+    let ws = common::TestWorkspace::new();
+    let catalog = Registry {
+        installed_agents: ws.default_installed_agents(),
+        skills: Registry::index_skills(
+            ["first", "edited", "clean"].map(|name| ws.add_central_skill(name, "# Central")),
+        ),
+        ..Registry::default()
+    };
+    ws.write_catalog_cli(&catalog);
+    assert!(ws.run_cli(&["enable", "edited", "clean"]).status.success());
+    let local = ws.project.join(".agents/skills/edited/SKILL.md");
+    fs::write(&local, "local changes").unwrap();
+    fs::write(Manifest::path_in(&ws.project), "[skills]\nclean = true\n").unwrap();
+    let link = ws.project.join(".codex/skills/clean");
+    fs::remove_file(&link).unwrap();
+    let applied = ws.run_cli(&["--force", "enable", "first"]);
+    assert!(applied.status.success());
+    assert!(String::from_utf8_lossy(&applied.stdout).contains("Deferred skill 'edited'"));
+    assert!(link.is_symlink());
+    assert!(ws.project.join(".agents/skills/first/SKILL.md").exists());
+    assert_eq!(fs::read_to_string(local).unwrap(), "local changes");
+    assert!(!ws.run_cli(&["sync"]).status.success());
 }

@@ -264,13 +264,6 @@ pub(super) fn format_sync_preview(plan: &PlannedMutation) -> String {
     if plan.manifest_changed {
         lines.push("  Update .agent-env.toml".to_string());
     }
-    if plan.pending_cleanup_count > 0 {
-        lines.push(format!(
-            "  Recover {} pending cleanup record(s)",
-            plan.pending_cleanup_count
-        ));
-    }
-
     for op in &plan.skill_ops {
         let skill = &plan.target_state.skills[&op.skill];
         let action = match &op.kind {
@@ -346,10 +339,6 @@ pub use agent_env::project::{format_mcp_action, format_summary};
 pub(super) fn format_mcp_plan(plan: &agent_env::project::mcp::plan::Plan) -> String {
     let mut output = String::new();
     for file in &plan.files {
-        let name = agent_env::agent::display_name(file.agent);
-        if file.pending && file.actions.is_empty() {
-            let _ = writeln!(output, "Recover MCP config for {name}");
-        }
         for action in &file.actions {
             let _ = writeln!(output, "{}", format_mcp_action(file.agent, action));
         }
@@ -428,7 +417,10 @@ pub fn render_outcome(
             blockers, revised, ..
         } => {
             if *revised && blockers.is_empty() {
-                Err("The MCP plan changed during preflight. Preview and re-run the command.".into())
+                Err(
+                    "The project plan changed during preflight. Preview and re-run the command."
+                        .into(),
+                )
             } else {
                 Err(format_confirmable_blockers(blockers))
             }

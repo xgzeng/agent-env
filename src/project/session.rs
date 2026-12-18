@@ -9,7 +9,7 @@ use crate::blocker::ConfirmableBlocker;
 use crate::project::exec::{FaultHook, commit_mutation_with_hook};
 use crate::project::items::{self, ProjectItems, Snapshot};
 use crate::project::plan::ProjectSnapshot;
-use crate::project::{CommitOutcome, MutationIntent, PlannedMutation};
+use crate::project::{CommitOutcome, Edit, PlannedMutation, Request};
 
 use crate::registry;
 use crate::registry::{Registry, load_skills};
@@ -153,20 +153,12 @@ impl Project {
         self.reload_required
     }
 
-    pub fn plan(&self, intent: MutationIntent) -> anyhow::Result<PlannedMutation> {
+    pub fn plan(&self, request: &Request) -> anyhow::Result<PlannedMutation> {
         anyhow::ensure!(
             !self.reload_required,
             "Reload the project before trying again."
         );
-        self.snapshot.plan(&self.registry, intent, &self.protected)
-    }
-
-    pub fn plan_command(&self, intent: &MutationIntent) -> anyhow::Result<PlannedMutation> {
-        anyhow::ensure!(
-            !self.reload_required,
-            "Reload the project before trying again."
-        );
-        super::plan::plan_command(&self.snapshot, &self.registry, intent, &self.protected)
+        self.snapshot.plan(&self.registry, request, &self.protected)
     }
 
     pub fn execute(
@@ -190,9 +182,7 @@ impl Project {
             hook,
         );
         self.reload_required = match &result {
-            Ok(CommitOutcome::HardBlocked(blockers)) => {
-                blockers.iter().any(crate::blocker::HardBlocker::is_stale)
-            }
+            Ok(CommitOutcome::HardBlocked(_)) => false,
             Ok(CommitOutcome::NeedsConfirmation { blockers, .. }) => blockers.is_empty(),
             _ => true,
         };
@@ -220,12 +210,16 @@ impl Project {
         Ok(())
     }
 
-    pub fn item_intent(&self, kind: items::ItemKind, id: String, enabled: bool) -> MutationIntent {
-        MutationIntent::project_item(kind, id, Some(enabled), self.registry_path())
+    pub fn item_request(&self, kind: items::ItemKind, id: String, enabled: bool) -> Request {
+        Request::set(kind, id, enabled)
     }
 
-    pub fn repair_item_intent(&self, kind: items::ItemKind, id: String) -> MutationIntent {
-        MutationIntent::project_item(kind, id, None, self.registry_path())
+    pub fn repair_item_request(&self, kind: items::ItemKind, id: String) -> Request {
+        Request::repair(kind, id)
+    }
+
+    pub fn owned_mcp_keys(&self) -> BTreeSet<String> {
+        self.snapshot.owned_mcp_keys()
     }
 
     pub fn registry_load(&self) -> Option<&registry::RegistryLoad> {
@@ -272,15 +266,18 @@ impl Project {
             })
     }
 
-    pub fn disable_missing(
-        &self,
-        kind: items::ItemKind,
-        ids: BTreeSet<String>,
-    ) -> Option<MutationIntent> {
-        Some(MutationIntent::DisableMissingMcp {
-            kind,
-            ids,
-            registry_path: self.registry_path.clone()?,
+    pub fn disable_missing(&self, kind: items::ItemKind, ids: BTreeSet<String>) -> Option<Request> {
+        self.registry_path.as_ref()?;
+        (!ids.is_empty()).then(|| {
+            Request::from_edits(
+                ids.into_iter()
+                    .map(|name| Edit::Set {
+                        kind,
+                        name,
+                        enabled: false,
+                    })
+                    .collect(),
+            )
         })
     }
 
@@ -507,18 +504,18 @@ impl Project {
         )
     }
 
-    pub fn apply(&mut self, intent: MutationIntent) -> Result<ApplyOutcome, String> {
-        self.apply_with_hook(intent, &mut FaultHook::None, Self::refresh)
+    pub fn apply(&mut self, request: Request) -> Result<ApplyOutcome, String> {
+        self.apply_with_hook(request, &mut FaultHook::None, Self::refresh)
     }
 
     #[doc(hidden)]
     pub fn apply_with_hook(
         &mut self,
-        intent: MutationIntent,
+        request: Request,
         hook: &mut FaultHook,
         reload: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<ApplyOutcome, String> {
-        let plan = self.plan(intent).map_err(|e| e.to_string())?;
+        let plan = self.plan(&request).map_err(|e| e.to_string())?;
         self.commit(&plan, None, hook, reload)
     }
 
@@ -541,8 +538,14 @@ impl Project {
     ) -> Result<ApplyOutcome, String> {
         let result = self.execute(plan, approved, false, hook);
         let message = match result {
-            Ok(CommitOutcome::Applied(_)) => {
+            Ok(CommitOutcome::Applied(summary)) => {
                 reload(self).map_err(|e| format!("Change applied. Reload failed: {e}"))?;
+                // The refreshed status uses full focus, so keep warnings from the focused edit.
+                for warning in summary.warnings {
+                    if !self.status.warnings.contains(&warning) {
+                        self.status.warnings.push(warning);
+                    }
+                }
                 return Ok(ApplyOutcome::Applied);
             }
             Ok(CommitOutcome::HardBlocked(items)) => {
@@ -551,19 +554,13 @@ impl Project {
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join("\n");
-                if !items.iter().any(crate::blocker::HardBlocker::is_stale) {
-                    return Err(reason);
-                }
-                format!(
-                    "{reason}. Project changed on disk. Check the refreshed state and retry the action."
-                )
+                return Err(reason);
             }
             Ok(CommitOutcome::NeedsConfirmation { plan, blockers, .. }) if !blockers.is_empty() => {
                 return Ok(ApplyOutcome::Confirm(Confirmation { plan, blockers }));
             }
             Ok(CommitOutcome::NeedsConfirmation { .. }) => {
-                "Native configuration changed on disk. Check the refreshed state and retry the action."
-                    .into()
+                "Project changed on disk. Check the refreshed state and retry the action.".into()
             }
             Ok(CommitOutcome::Partial {
                 summary,

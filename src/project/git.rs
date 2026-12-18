@@ -117,7 +117,7 @@ pub fn compute_managed_ignore_entries(
 ) -> Vec<String> {
     let mut entries = BTreeSet::new();
 
-    if lock_present {
+    if lock_present || StateLedger::path_in(project_root).is_file() {
         entries.extend(private_state_ignore_entries());
     }
 
@@ -153,8 +153,9 @@ pub fn compute_managed_ignore_entries(
 fn private_state_ignore_entries() -> impl Iterator<Item = String> {
     let mut entries = vec![
         format!("/{}", crate::fs_ops::ProjectLock::REL_PATH),
-        format!("/{}", crate::project::storage::RECOVERY_PATH),
-        format!("/{}*", crate::project::storage::STAGE_PREFIX),
+        "/.agent-env.state.toml".into(),
+        "/.agent-env.state.toml.tmp.*".into(),
+        "/.agents/skills/.agent-env-*".into(),
     ];
     entries.extend(crate::agent::mcp_staging_ignore_patterns(
         crate::project::mcp::journal::STAGING_PREFIX,
@@ -162,27 +163,19 @@ fn private_state_ignore_entries() -> impl Iterator<Item = String> {
     entries.into_iter()
 }
 
-/// Adds MCP private ignore rules while preserving rules belonging to the skill scope.
+/// Validates that `<project_root>/.gitignore` is within the project boundary and readable if present.
 ///
 /// # Errors
 ///
-/// Fails if the shared ignore file is unsafe or unreadable.
-pub fn mcp_ignore_entries(root: &Path, protected: &[PathBuf]) -> Result<Vec<String>> {
+/// Fails if `.gitignore` escapes the project boundary or cannot be read as UTF-8.
+pub(crate) fn check_gitignore_accessible(root: &Path, protected: &[PathBuf]) -> Result<()> {
     let path = root.join(".gitignore");
     validate_gitignore_path(root, &path, protected)?;
-    let mut entries = BTreeSet::new();
     match fs::read_to_string(&path) {
-        Ok(content) => {
-            let lines: Vec<_> = content.split('\n').collect();
-            if let Some((start, end)) = find_marker_span(&lines) {
-                entries.extend(lines[start + 1..end].iter().map(|line| (*line).to_owned()));
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-        Err(error) => return Err(error).with_context(|| format!("reading '{}'", path.display())),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("reading '{}'", path.display())),
     }
-    entries.extend(private_state_ignore_entries());
-    Ok(entries.into_iter().collect())
 }
 
 /// Returns `true` if `<project_root>/.gitignore` exists within the project boundary and contains
@@ -524,9 +517,10 @@ mod tests {
             vec![
                 "/.agent-env-mcp-stage.*",
                 "/.agent-env.lock",
-                "/.agent-env.lock.recovery",
-                "/.agent-env.lock.tmp.*",
+                "/.agent-env.state.toml",
+                "/.agent-env.state.toml.tmp.*",
                 "/.agents/.agent-env-mcp-stage.*",
+                "/.agents/skills/.agent-env-*",
                 "/.agents/skills/deferred-skill/",
                 "/.agents/skills/rust-review/",
                 "/.codex/.agent-env-mcp-stage.*",

@@ -1,261 +1,21 @@
-//! Shared MCP command workflows that use the same project lock as skill operations.
+//! Shared MCP relinquishment workflow using the same project lock as skill operations.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 
 use crate::agent::{self, AgentAdapter};
-use crate::fs_ops::{LockOutcome, ProjectLock, sync_directory};
-use crate::project::manifest::{self, Manifest};
-use crate::registry::Registry;
-
-use super::exec::{Approval, Outcome, apply_locked};
-use super::journal::{EntryState, Fingerprint, Recovery, State};
-use super::plan::{Plan, plan};
+use crate::fs_ops::{LockOutcome, ProjectLock};
 use crate::mcp::valid_id;
-use crate::registry;
 
-/// A typed selection change affecting a project's manifest only.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SelectionChange {
-    /// Select a server explicitly and clear any exclusion.
-    EnableServer(String),
-    /// Exclude a server even if a preset includes it.
-    DisableServer(String),
-    /// Select all known members of a preset.
-    EnablePreset(String),
-    /// Remove the preset selection, retaining per-server overrides.
-    DisablePreset(String),
-}
-
-impl SelectionChange {
-    /// Returns the raw selection key (name or ID).
-    #[must_use]
-    pub fn key(&self) -> &str {
-        match self {
-            Self::EnableServer(id)
-            | Self::DisableServer(id)
-            | Self::EnablePreset(id)
-            | Self::DisablePreset(id) => id,
-        }
-    }
-
-    /// Returns whether this change enables an entry (and therefore requires a valid registry).
-    #[must_use]
-    pub const fn is_enable(&self) -> bool {
-        matches!(self, Self::EnableServer(_) | Self::EnablePreset(_))
-    }
-
-    /// Returns whether this change targets an MCP preset (rather than a server).
-    #[must_use]
-    pub const fn is_preset(&self) -> bool {
-        matches!(self, Self::EnablePreset(_) | Self::DisablePreset(_))
-    }
-}
+use super::exec::Approval;
+use super::journal::{EntryState, Fingerprint, OwnedEntry, State};
 
 fn acquire_lock(root: &Path, protected: &[PathBuf]) -> Result<ProjectLock> {
     match ProjectLock::try_acquire(root, protected)? {
         LockOutcome::Acquired(lock) => Ok(lock),
         LockOutcome::Blocked(blocker) => bail!("{blocker}"),
     }
-}
-
-/// Computes protected user and catalog paths for an MCP operation.
-#[must_use]
-pub fn protected_paths(catalog: &Registry) -> Vec<PathBuf> {
-    catalog.default_protected_paths()
-}
-
-/// Stages a batch of selections under the project lock without applying native config changes.
-///
-/// # Errors
-///
-/// Rejects invalid IDs, missing enable targets, and manifest write errors.
-pub fn stage_selections(
-    root: &Path,
-    registry_path: &Path,
-    changes: &[SelectionChange],
-    protected: &[PathBuf],
-) -> Result<bool> {
-    let _lock = acquire_lock(root, protected)?;
-    let original = Manifest::load(root)?;
-    let mut updated = original.clone();
-    change_selections(&mut updated, changes, registry_path)?;
-    if updated == original {
-        return Ok(false);
-    }
-    updated.save(root, protected)?;
-    sync_directory(root)?;
-    Ok(true)
-}
-
-/// Updates the in-memory manifest without writing project files.
-///
-/// # Errors
-///
-/// Validates IDs and requires a valid registry definition before enabling a selection.
-pub fn change_selection(
-    manifest: &mut Manifest,
-    change: &SelectionChange,
-    registry_path: &Path,
-) -> Result<()> {
-    change_selections(manifest, std::slice::from_ref(change), registry_path)
-}
-
-fn change_selections(
-    manifest: &mut Manifest,
-    changes: &[SelectionChange],
-    registry_path: &Path,
-) -> Result<()> {
-    let requires_registry = changes.iter().any(SelectionChange::is_enable);
-    let registry = if requires_registry {
-        registry::load(registry_path)?
-    } else {
-        registry::load(registry_path).ok().flatten()
-    };
-    change_selections_from_registry(manifest, changes, registry.as_ref(), registry_path)
-}
-
-fn valid_selection_key(key: &str) -> bool {
-    !key.trim().is_empty() && !key.chars().any(char::is_control)
-}
-
-pub(crate) fn change_selections_from_registry(
-    manifest: &mut Manifest,
-    changes: &[SelectionChange],
-    registry: Option<&registry::Registry>,
-    registry_path: &Path,
-) -> Result<()> {
-    let mut resolved = Vec::with_capacity(changes.len());
-    for change in changes {
-        let key = change.key();
-        if !valid_selection_key(key) {
-            bail!("MCP apply stopped: invalid MCP selection name");
-        }
-        let manifest_key = match registry {
-            None if change.is_enable() => bail!(
-                "MCP apply stopped: MCP registry is missing at '{}'",
-                registry_path.display()
-            ),
-            None => key.to_owned(),
-            Some(registry) => {
-                let resolved_key = if change.is_preset() {
-                    registry
-                        .resolve_preset_id(key)
-                        .map(|id| registry.preset_key(id))
-                } else {
-                    registry
-                        .resolve_server_id(key)
-                        .map(|id| registry.server_key(id))
-                };
-                match resolved_key {
-                    Some(canonical) => canonical.to_owned(),
-                    None if change.is_enable() => {
-                        bail!("MCP apply stopped: unknown MCP selection '{key}'")
-                    }
-                    None => key.to_owned(),
-                }
-            }
-        };
-        resolved.push((change, manifest_key));
-    }
-    for (change, manifest_key) in resolved {
-        let raw = change.key();
-        let target = if change.is_preset() {
-            &mut manifest.presets
-        } else {
-            &mut manifest.mcps
-        };
-        if raw != manifest_key {
-            target.remove(raw);
-        }
-        match change {
-            SelectionChange::EnableServer(_) | SelectionChange::EnablePreset(_) => {
-                target.enable(manifest_key);
-            }
-            SelectionChange::DisableServer(_) => {
-                target.disable(manifest_key);
-            }
-            SelectionChange::DisablePreset(_) => {
-                target.remove(&manifest_key);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Applies only MCP work while bypassing the skill planner and ledger.
-///
-/// # Errors
-///
-/// Returns initial blockers, review requirements, and lock acquisition failures.
-pub fn sync(
-    root: &Path,
-    registry_path: &Path,
-    catalog: &Registry,
-    protected: &[PathBuf],
-    approval: Approval,
-) -> Result<Outcome> {
-    let snapshot = manifest::snapshot_hash(&Manifest::path_in(root))?;
-    let manifest = Manifest::load(root)?;
-    let initial = plan(root, registry_path, &manifest, catalog, protected);
-    validate(&initial, approval)?;
-    if !initial.has_changes() && !crate::project::storage::recovery_pending(root) {
-        return Ok(Outcome {
-            warnings: initial.warnings,
-            ..Outcome::default()
-        });
-    }
-    let manage_ignores =
-        manifest.gitignore || crate::project::git::has_managed_gitignore_block(root, protected);
-    if manage_ignores {
-        crate::project::git::mcp_ignore_entries(root, protected)?;
-    }
-    let lock = acquire_lock(root, protected)?;
-    if manifest::snapshot_hash(&Manifest::path_in(root))? != snapshot {
-        bail!(
-            "project state changed on disk since planning ('{}'); re-run to refresh",
-            manifest::MANIFEST_FILE_NAME
-        );
-    }
-    let refreshed = plan(
-        root,
-        registry_path,
-        &Manifest::load(root)?,
-        catalog,
-        protected,
-    );
-    validate(&refreshed, approval)?;
-    if refreshed.files != initial.files || refreshed.state_snapshot != initial.state_snapshot {
-        bail!("MCP apply stopped: the MCP plan changed; preview and re-run the command");
-    }
-    sync_directory(root)?;
-    if manage_ignores {
-        let entries = crate::project::git::mcp_ignore_entries(root, protected)?;
-        crate::project::git::sync_gitignore(root, &entries, protected)?;
-    }
-    Ok(apply_locked(root, protected, &refreshed, approval, &lock))
-}
-
-/// Checks whether the plan can be applied with the supplied approval.
-///
-/// # Errors
-///
-/// Returns hard blockers before checking edit-loss approval requirements.
-pub fn validate(plan: &Plan, approval: Approval) -> Result<()> {
-    if !plan.blockers.is_empty() {
-        bail!("MCP apply stopped: {}", plan.blockers.join("\n"));
-    }
-    let confirmations = plan.confirmable_blockers();
-    if approval == Approval::None && !confirmations.is_empty() {
-        let detail = confirmations
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n");
-        bail!("MCP apply stopped: {detail}\nRe-run with --force to approve these exact actions.");
-    }
-    Ok(())
 }
 
 /// Reviewed relinquishment bound to a project, agent, server, and observed entry.
@@ -265,7 +25,7 @@ pub struct Relinquishment {
     agent: &'static str,
     id: String,
     live: EntryState,
-    state_snapshot: Option<Fingerprint>,
+    ownership: OwnedEntry,
 }
 
 /// Reads the conflicted entry and captures the exact scope for approval.
@@ -287,13 +47,15 @@ pub fn review_relinquishment(
         .ok_or_else(|| anyhow!("MCP apply stopped: unknown MCP target agent '{agent_key}'"))?;
     adapter.mcp_capabilities().require_recovery(adapter)?;
     let root = crate::fs_ops::canonicalize_project_root(root)?;
-    let (initial, state_snapshot) = State::read_snapshot(&root, protected)?;
-    let live = live_entry(&root, protected, adapter, id)?;
-    let entry = initial
-        .pending
+    let initial = State::load(&root, protected)?;
+    let (live, connection) = live_entry(&root, protected, adapter, id)?;
+    let ownership = initial
+        .owned
         .get(adapter.key())
-        .and_then(|pending| pending.entries.get(id));
-    if !entry.is_some_and(|entry| entry.classify(live) == Recovery::Conflict) {
+        .and_then(|entries| entries.get(id))
+        .copied()
+        .unwrap_or_default();
+    if !ownership.conflicted(live, connection) {
         bail!("MCP apply stopped: no conflicting MCP recovery record for that agent and server");
     }
     Ok(Relinquishment {
@@ -301,7 +63,7 @@ pub fn review_relinquishment(
         agent: adapter.key(),
         id: id.into(),
         live,
-        state_snapshot,
+        ownership,
     })
 }
 
@@ -320,7 +82,7 @@ pub fn apply_relinquishment(
         agent,
         id,
         live,
-        state_snapshot,
+        ownership,
     } = review;
     let adapter = agent::find(agent)
         .filter(|a| a.supports_mcp())
@@ -333,15 +95,11 @@ pub fn apply_relinquishment(
     }
     let lock = acquire_lock(&root, protected)?;
     adapter.mcp_capabilities().require_recovery(adapter)?;
-    let (mut state, actual_snapshot) = State::read_snapshot(&root, protected)?;
-    if actual_snapshot != state_snapshot || live_entry(&root, protected, adapter, &id)? != live {
-        bail!("MCP apply stopped: MCP ownership or entry changed; review and re-run");
-    }
-    if let Some(pending) = state.pending.get_mut(agent) {
-        pending.entries.remove(&id);
-        if pending.entries.is_empty() && pending.staging.is_none() {
-            state.pending.remove(agent);
-        }
+    let mut state = State::load(&root, protected)?;
+    if state.owned.get(agent).and_then(|entries| entries.get(&id)) != Some(&ownership)
+        || live_entry(&root, protected, adapter, &id)?.0 != live
+    {
+        bail!("MCP apply stopped: MCP ownership or entry changed. Review and re-run");
     }
     if let Some(owned) = state.owned.get_mut(agent) {
         owned.remove(&id);
@@ -373,9 +131,9 @@ fn live_entry(
     protected: &[PathBuf],
     adapter: &dyn AgentAdapter,
     id: &str,
-) -> Result<EntryState> {
+) -> Result<(EntryState, Option<Fingerprint>)> {
     let (_, entries) = adapter.inspect_mcp(root, protected)?;
-    Ok(entries
-        .get(id)
-        .map_or(EntryState::Absent, |entry| EntryState::Present(entry.full)))
+    Ok(entries.get(id).map_or((EntryState::Absent, None), |e| {
+        (EntryState::Present(e.full), Some(e.connection))
+    }))
 }

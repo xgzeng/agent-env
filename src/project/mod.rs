@@ -1,5 +1,6 @@
 //! Core project evaluation, mutation planning, and transactional execution engine.
 
+pub mod edit;
 pub mod exec;
 pub mod git;
 pub mod items;
@@ -10,17 +11,12 @@ pub(crate) mod paths;
 pub mod plan;
 pub mod selection;
 pub mod state;
-pub(crate) mod storage;
+
 pub use selection::McpSelection;
 mod session;
 pub use session::{ApplyOutcome, Confirmation, Project, ProjectStatus};
 
-use std::path::Path;
-
-use anyhow::Result;
-
-use crate::registry::Registry;
-
+pub use edit::{Edit, Refresh, Request, resolve_cli_items};
 pub use exec::{CommitOutcome, ExecutionSummary, commit_mutation};
 pub use items::{
     ItemKind, ItemSelection, PresetData, ProjectItem, ProjectItems, StatusFilter, TargetStatus,
@@ -29,24 +25,13 @@ pub use ledger::StateLedger;
 pub use manifest::Manifest;
 pub use plan::ProjectSnapshot;
 pub use plan::{
-    GitignorePlan, MutationIntent, PlannedMutation, PlannedSkillOp, SkillOpKind, plan_mutation,
-    plan_mutation_with_protected,
+    GitignorePlan, PlannedMutation, PlannedSkillOp, SkillOpKind, plan_mutation,
+    plan_mutation_with_protected, plan_mutation_with_registry_and_protected,
 };
 pub use state::{
     AgentState, EvaluatedSkill, ProjectState, RepairReason, SkillProvenance, SkillStatus,
     evaluate_project,
 };
-
-/// Plans and commits a single mutation intent in one call.
-pub fn run_mutation(
-    project_root: &Path,
-    catalog: &Registry,
-    intent: &MutationIntent,
-    force: bool,
-) -> Result<CommitOutcome> {
-    let plan = plan_mutation(project_root, catalog, intent)?;
-    commit_mutation(project_root, catalog, &plan, None, force)
-}
 
 /// Formats a single MCP action for human-readable summaries and plans.
 #[must_use]

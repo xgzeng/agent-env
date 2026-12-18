@@ -315,7 +315,7 @@ fn skill_command_preserves_v2_mcp_selections() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn mcp_cli_stages_previews_adopts_and_reconciles_unified_workflows() {
+fn mcp_cli_previews_adopts_and_reconciles_unified_workflows() {
     let tmp = TempDir::new().unwrap();
     let env = setup_fixture_cli(tmp.path());
     env.install_agents(&["codex"]);
@@ -381,10 +381,16 @@ fn mcp_cli_stages_previews_adopts_and_reconciles_unified_workflows() {
         assert!(!run(args).status.success(), "{args:?}");
     }
 
-    ok(&["preset", "enable", "tools"]);
+    fs::write(
+        Manifest::path_in(&project),
+        format!(
+            "{}\n[presets]\ntools = true\n",
+            String::from_utf8(initial_manifest).unwrap()
+        ),
+    )
+    .unwrap();
     let native = project.join(".codex/config.toml");
     let ownership = StateLedger::path_in(&project);
-    let initial_skills = StateLedger::load(&project).unwrap();
     assert!(!native.exists());
     assert_eq!(McpState::load(&project, &[]).unwrap(), McpState::default());
 
@@ -404,7 +410,6 @@ fn mcp_cli_stages_previews_adopts_and_reconciles_unified_workflows() {
     assert_eq!(McpState::load(&project, &[]).unwrap(), McpState::default());
     assert!(ok(&["sync"]).contains("Adopt MCP server 'example'"));
     assert!(!McpState::load(&project, &[]).unwrap().owned.is_empty());
-    assert_eq!(StateLedger::load(&project).unwrap(), initial_skills);
     assert_eq!(fs::read(&native).unwrap(), entry);
     assert!(ok(&["sync"]).contains("Already in sync"));
     let listing = ok(&["list"]);
@@ -446,10 +451,7 @@ fn mcp_cli_stages_previews_adopts_and_reconciles_unified_workflows() {
     blocked_registry("invalid MCP registry");
 
     fs::write(&example_file, &example_bytes).unwrap();
-    ok(&["agents", "disable", "codex"]);
-    assert_eq!(fs::read(&native).unwrap(), entry);
-    assert!(ok(&["sync", "--dry-run"]).contains("Remove MCP server 'example'"));
-    ok(&["sync"]);
+    assert!(ok(&["agents", "disable", "codex"]).contains("Remove MCP server 'example'"));
     assert!(native.exists());
     assert!(
         !fs::read_to_string(&native)
@@ -457,7 +459,6 @@ fn mcp_cli_stages_previews_adopts_and_reconciles_unified_workflows() {
             .contains("fixture-command")
     );
     ok(&["agents", "enable", "codex"]);
-    ok(&["sync"]);
 
     let link = project.join(".codex/skills/alpha");
     fs::remove_file(&link).unwrap();
@@ -548,7 +549,7 @@ fn selection_matches_both_catalogs_and_unifies_presets() {
     assert!(load().mcps.disabled_keys().next().is_none());
     let local = project.join(".agents/skills/alpha/SKILL.md");
     assert!(local.is_file());
-    assert!(!project.join(".codex/config.toml").exists());
+    assert!(project.join(".codex/config.toml").exists());
 
     fs::write(&local, "# Local edits\n").unwrap();
     let before = load();
@@ -557,19 +558,29 @@ fn selection_matches_both_catalogs_and_unifies_presets() {
     ok(&["--force", "disable", "alpha"]);
     assert!(!local.is_file());
     assert_eq!(load().skills.enabled_keys().collect::<Vec<_>>(), ["beta"]);
-    assert_eq!(load().mcps.disabled_keys().collect::<Vec<_>>(), ["alpha"]);
+    assert_eq!(load().mcps.enabled_keys().collect::<Vec<_>>(), ["extra"]);
+    assert!(load().mcps.disabled_keys().next().is_none());
 
     ok(&["preset", "enable", "Core"]);
     assert_eq!(load().presets.enabled_keys().collect::<Vec<_>>(), ["Core"]);
     let report = ok(&["preset", "list"]);
+    assert!(report.contains("[x] Core (2/2 active)"), "{report}");
+    ok(&["disable", "alpha"]);
+    assert_eq!(load().skills.disabled_keys().collect::<Vec<_>>(), ["alpha"]);
+    assert_eq!(load().mcps.disabled_keys().collect::<Vec<_>>(), ["alpha"]);
+    let report = ok(&["preset", "list"]);
     assert!(
-        report.contains("[x] Core (1/2 active · 1 overridden)"),
+        report.contains("[x] Core (0/2 active · 2 overridden)"),
         "{report}"
     );
     ok(&["preset", "disable", "Core"]);
     assert!(load().presets.is_empty());
 
     fs::remove_dir_all(&registry).unwrap();
+    assert!(!run(&["disable", "extra"]).status.success());
+    assert!(load().mcps.has_enabled());
+    fs::create_dir_all(&registry).unwrap();
+    fs::write(agent_env::registry::presets_path(&registry), "version = 1").unwrap();
     ok(&["disable", "extra"]);
     assert!(!load().mcps.has_enabled());
 }
@@ -626,7 +637,7 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
         assert!(!stdout.contains("local-secret-never-persisted"));
         stdout
     };
-    run(&one, &["preset", "enable", "tools", "uncertain"]);
+    let one_preview = run(&one, &["preset", "enable", "tools", "uncertain"]);
     run(&two, &["enable", "original-name"]);
     let one_manifest = Manifest::load(&one).unwrap();
     assert_eq!(
@@ -640,10 +651,7 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
         two_manifest.mcps.enabled_keys().collect::<Vec<_>>(),
         ["original-name"]
     );
-    let one_preview = run(&one, &["sync", "--dry-run"]);
     assert!(one_preview.contains("'local'") && one_preview.contains("'original-name'"));
-    run(&one, &["sync"]);
-    run(&two, &["sync"]);
     let one_native = one.join(".codex/config.toml");
     let two_native = two.join(".codex/config.toml");
     let second_bytes = fs::read(&two_native).unwrap();
@@ -673,12 +681,10 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
             .unwrap()
             .contains("local-tool")
     );
-    run(&one, &["preset", "disable", "uncertain"]);
-    let preview = run(&one, &["sync", "--dry-run"]);
+    let preview = run(&one, &["preset", "disable", "uncertain"]);
     assert!(preview.contains("Remove MCP server 'local'"));
     assert!(preview.contains("Remove MCP server 'original-name'"));
     assert!(preview.contains("Create MCP server 'updated-name'"));
-    run(&one, &["sync"]);
     let changed_native = fs::read_to_string(&one_native).unwrap();
     assert!(changed_native.contains("example.test/two"));
     assert!(changed_native.contains("[mcp_servers.updated-name]"));
@@ -686,11 +692,9 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
     assert!(!changed_native.contains("local-tool"));
     assert_eq!(fs::read(&two_native).unwrap(), second_bytes);
 
-    run(&one, &["disable", "local"]);
     fs::write(&presets_file, "version = 1\n").unwrap();
     assert!(run(&one, &["sync"]).contains("missing preset 'tools'"));
     assert_eq!(fs::read_to_string(&one_native).unwrap(), changed_native);
-    assert!(Manifest::load(&one).unwrap().mcps.is_disabled("local"));
 
     // Removing a definition keeps the verified deployment until explicit disable.
     fs::remove_file(agent_env::registry::server_path(&registry, "updated-name")).unwrap();
@@ -702,7 +706,6 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
     assert!(run(&one, &["sync"]).contains("missing MCP server 'updated-name'"));
     assert_eq!(fs::read_to_string(&one_native).unwrap(), changed_native);
     run(&one, &["disable", "updated-name"]);
-    run(&one, &["sync"]);
     assert!(
         !fs::read_to_string(&one_native)
             .unwrap()
@@ -713,7 +716,6 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
     let first_project = fs::read(&one_native).unwrap();
     let presets_snapshot = fs::read(&presets_file).unwrap();
     run(&two, &["disable", "original-name"]);
-    run(&two, &["sync"]);
     assert!(
         !fs::read_to_string(&two_native)
             .unwrap()
@@ -862,12 +864,10 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
             format!("{stdout}{stderr}")
         };
         http("https://example.test/v1");
-        run(&["enable", "search"], true);
         assert!(
-            run(&["sync", "--dry-run"], true)
+            run(&["enable", "search"], true)
                 .contains(&format!("{first_action} MCP server 'search'"))
         );
-        run(&["sync"], true);
         let baseline = fs::read_to_string(&native).unwrap();
         fs::write(
             &native,
@@ -904,11 +904,10 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
             assert!(!switched.contains(obsolete));
         }
 
-        run(&["disable", "search"], true);
-        let removal_review = run(&["sync", "--dry-run"], false);
+        let removal_review = run(&["disable", "search"], false);
         assert!(removal_review.contains("also removes fields approval"));
         assert!(!removal_review.contains("local-tool-approval"));
-        run(&["--force", "sync"], true);
+        run(&["--force", "disable", "search"], true);
         let final_config = fs::read_to_string(&native).unwrap();
         assert!(final_config.starts_with(unrelated));
         assert!(!final_config.contains("mcp_servers.search"));
@@ -917,7 +916,7 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
 
 #[cfg(target_os = "linux")]
 #[test]
-fn canonical_agents_stage_mcp_removal_and_respect_host_installation() {
+fn canonical_agents_apply_mcp_removal_and_respect_host_installation() {
     let tmp = TempDir::new().unwrap();
     let env = setup_fixture_cli(tmp.path());
     env.install_agents(&["antigravity"]);
@@ -958,10 +957,8 @@ fn canonical_agents_stage_mcp_removal_and_respect_host_installation() {
         diagnostic
     };
     run(&["preset", "enable", "Core"], true);
-    run(&["sync"], true);
     let copy = project.join(".agents/skills/alpha/SKILL.md");
     let native = project.join(".agents/mcp_config.json");
-    let snapshot = fs::read(&native).unwrap();
     assert!(copy.is_file());
     assert!(
         run(&["agents", "list"], true)
@@ -979,12 +976,9 @@ fn canonical_agents_stage_mcp_removal_and_respect_host_installation() {
     assert!(list.contains("MCP server 'alpha' for antigravity: In sync"));
 
     run(&["agents", "disable", "antigravity"], true);
-    assert_eq!(fs::read(&native).unwrap(), snapshot);
-    run(&["sync"], true);
     assert!(copy.is_file());
     assert!(!fs::read_to_string(&native).unwrap().contains("fixture"));
     run(&["agents", "enable", "antigravity"], true);
-    run(&["sync"], true);
     assert!(fs::read_to_string(&native).unwrap().contains("fixture"));
 
     // Uninstall antigravity binary from PATH
@@ -1040,11 +1034,13 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
         .1["example"]
         .connection;
     let mut state = State::default();
-    state
-        .owned
-        .entry("antigravity".into())
-        .or_default()
-        .insert("example".into(), owned);
+    state.owned.entry("antigravity".into()).or_default().insert(
+        "example".into(),
+        agent_env::project::mcp::journal::OwnedEntry {
+            deployed: Some(owned),
+            pending: None,
+        },
+    );
     state
         .save(
             &match ProjectLock::try_acquire(&project, &[]).unwrap() {
@@ -1114,11 +1110,8 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
     run(&["sync"], true);
     assert_eq!(fs::read(&antigravity_native).unwrap(), user_config);
 
-    run(&["agents", "disable", "antigravity"], true);
-    assert_eq!(fs::read(&antigravity_native).unwrap(), user_config);
-    let preview = run(&["sync", "--dry-run"], true);
+    let preview = run(&["agents", "disable", "antigravity"], true);
     assert!(preview.contains("Remove MCP server 'example' for Antigravity"));
-    run(&["sync"], true);
     let antigravity_after: serde_json::Value =
         serde_json::from_slice(&fs::read(&antigravity_native).unwrap()).unwrap();
     assert_eq!(
@@ -1133,7 +1126,6 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
         serde_json::json!({"command": "local-claude-tool"})
     );
     run(&["agents", "enable", "antigravity"], true);
-    run(&["sync"], true);
     let restored = agent::find("antigravity")
         .unwrap()
         .inspect_mcp(&project, &[])
@@ -1145,7 +1137,6 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
     assert_eq!(fs::read(&claude_native).unwrap(), claude);
 
     run(&["disable", "example"], true);
-    run(&["sync"], true);
     assert!(
         fs::read(&codex_native)
             .unwrap()

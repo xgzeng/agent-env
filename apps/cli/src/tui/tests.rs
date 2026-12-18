@@ -9,7 +9,7 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::Position;
 use tempfile::TempDir;
 
-use agent_env::project::MutationIntent;
+use agent_env::project::Request;
 use agent_env::project::exec::FaultHook;
 use agent_env::project::manifest::Manifest;
 use agent_env::registry::Registry;
@@ -484,7 +484,7 @@ mcps = ["skill-000"]
     app.refresh_local().unwrap();
 
     // Adopting an identical user-managed native MCP entry succeeds without overwriting it.
-    app.apply_change(MutationIntent::Sync { update: false });
+    app.apply_change(Request::sync());
     assert!(ownership.exists());
     assert_eq!(fs::read(&native).unwrap(), manual_config);
 
@@ -493,7 +493,7 @@ mcps = ["skill-000"]
         b"# User-managed configuration\n[mcp_servers.skill-000]\ncommand = 'local-edit'\n";
     fs::write(&native, locally_edited).unwrap();
     app.refresh_local().unwrap();
-    app.apply_change(MutationIntent::Sync { update: false });
+    app.apply_change(Request::sync());
     let ModalState::Confirm {
         revised: false,
         plan,
@@ -515,7 +515,7 @@ mcps = ["skill-000"]
     assert_eq!(fs::read(&native).unwrap(), locally_edited);
 
     // Changing the registry while the confirmation dialog is open invalidates the approval.
-    app.apply_change(MutationIntent::Sync { update: false });
+    app.apply_change(Request::sync());
     assert!(matches!(
         app.modal,
         ModalState::Confirm { revised: false, .. }
@@ -538,7 +538,7 @@ mcps = ["skill-000"]
     let valid = fs::read(&native).unwrap();
     fs::write(&native, "malformed native MCP config").unwrap();
     app.refresh_local().unwrap();
-    app.apply_change(MutationIntent::EnableSkills(vec!["skill-000".into()]));
+    app.apply_change(Request::enable_skills(["skill-000"]));
     assert!(matches!(app.modal, ModalState::HardError { .. }));
     assert!(!project.join(".agents/skills/skill-000").exists());
     fs::write(&native, valid).unwrap();
@@ -548,7 +548,7 @@ mcps = ["skill-000"]
     // Registry update + enabling a skill applies cleanly once native config is valid.
     write_registry("registry-only-change");
     app.refresh_local().unwrap();
-    app.apply_change(MutationIntent::EnableSkills(vec!["skill-000".into()]));
+    app.apply_change(Request::enable_skills(["skill-000"]));
     assert!(
         fs::read_to_string(&native)
             .unwrap()
@@ -641,7 +641,7 @@ fn tui_with_bad_registry_still_saves_skills_in_legacy_projects() {
             .unwrap()
             .contains("invalid MCP registry")
     );
-    app.apply_change(MutationIntent::EnableSkills(vec!["skill-000".into()]));
+    app.apply_change(Request::enable_skills(["skill-000"]));
     assert!(project.join(".agents/skills/skill-000/SKILL.md").exists());
     assert_eq!(Manifest::load(&project).unwrap().version, 1);
 }
@@ -666,7 +666,7 @@ fn tui_partial_result_loads_saved_selection_and_keeps_pending_deployment() {
     let mut app = AppState::new_with_protected(&project, catalog, None, Vec::new()).unwrap();
     app.set_mcp_registry_path(registry);
     app.apply_change_with_hook(
-        MutationIntent::EnableSkills(vec!["skill-000".into()]),
+        Request::enable_skills(["skill-000"]),
         &mut FaultHook::FailAfterNthSkill(1),
     );
     assert!(
@@ -683,7 +683,7 @@ fn tui_partial_result_loads_saved_selection_and_keeps_pending_deployment() {
     );
     assert!(!project.join(".codex/config.toml").exists());
     handle_key_event(&mut app, key(KeyCode::Esc));
-    app.apply_change(MutationIntent::Sync { update: false });
+    app.apply_change(Request::sync());
     assert!(project.join(".codex/config.toml").is_file());
 }
 
@@ -712,7 +712,7 @@ fn empty_sync_reads_registry_again_and_detects_manifest_edit() {
     )
     .unwrap();
     app.refresh_local().unwrap();
-    app.apply_change(MutationIntent::Sync { update: false });
+    app.apply_change(Request::sync());
     if agent_env::agent::find("codex").unwrap().supports_mcp() {
         assert!(root.join(".codex/config.toml").is_file());
     } else {
@@ -721,14 +721,22 @@ fn empty_sync_reads_registry_again_and_detects_manifest_edit() {
     }
     manifest.mcps.clear();
     manifest.save(&root, &[]).unwrap();
+    // An existing managed block would keep sync active regardless of the flag.
+    if root.join(".gitignore").exists() {
+        fs::remove_file(root.join(".gitignore")).unwrap();
+    }
     app.refresh_local().unwrap();
     manifest.gitignore = !manifest.gitignore;
     manifest.save(&root, &[]).unwrap();
-    app.apply_change(MutationIntent::EnableSkills(vec!["skill-000".into()]));
-    assert!(matches!(app.modal, ModalState::HardError { .. }));
+    app.apply_change(Request::enable_skills(["skill-000"]));
+    assert!(
+        app.toast
+            .as_deref()
+            .is_some_and(|msg| msg.contains("changed on disk"))
+    );
     assert!(!root.join(".agents/skills/skill-000").exists());
     app.cancel_modal();
-    app.apply_change(MutationIntent::EnableSkills(vec!["skill-000".into()]));
+    app.apply_change(Request::enable_skills(["skill-000"]));
     assert!(root.join(".agents/skills/skill-000").exists());
     assert_eq!(Manifest::load(&root).unwrap().gitignore, manifest.gitignore);
 }
@@ -746,13 +754,13 @@ fn partial_apply_replays_targeted_updates_after_selections_reach_disk() {
         .join("SKILL.md");
     let mut app = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(tmp.path().join("registry"));
-    app.apply_change(MutationIntent::EnableSkills(vec!["skill-001".into()]));
+    app.apply_change(Request::enable_skills(["skill-001"]));
     fs::write(&central, "version two").unwrap();
     app.refresh_local().unwrap();
     app.apply_change_with_hook(
-        MutationIntent::Batch(vec![
-            MutationIntent::EnableSkills(vec!["skill-000".into()]),
-            MutationIntent::UpdateSkills(vec!["skill-001".into()]),
+        Request::batch([
+            Request::enable_skills(["skill-000"]),
+            Request::update_skills(["skill-001"]),
         ]),
         &mut FaultHook::FailAfterNthSkill(1),
     );
@@ -762,9 +770,9 @@ fn partial_apply_replays_targeted_updates_after_selections_reach_disk() {
     let deployed = root.join(".agents/skills/skill-001/SKILL.md");
     assert_ne!(fs::read_to_string(&deployed).unwrap(), "version two");
     app.cancel_modal();
-    app.apply_change(MutationIntent::UpdateSkills(vec!["skill-001".into()]));
+    app.apply_change(Request::update_skills(["skill-001"]));
     assert_eq!(fs::read_to_string(&deployed).unwrap(), "version two");
-    app.apply_change(MutationIntent::Sync { update: false });
+    app.apply_change(Request::sync());
     assert_eq!(app.toast.as_deref(), Some("Already in sync"));
 }
 
@@ -986,7 +994,7 @@ fn tui_applies_item_and_agent_toggles_before_quitting() {
 }
 
 #[test]
-fn repair_key_repairs_only_the_selected_skill() {
+fn repair_key_also_repairs_unrelated_missing_links() {
     let tmp = TempDir::new().unwrap();
     let proj = tmp.path().join("proj");
     fs::create_dir(&proj).unwrap();
@@ -1004,8 +1012,8 @@ fn repair_key_repairs_only_the_selected_skill() {
     handle_key_event(&mut app, key(KeyCode::Char('j')));
     handle_key_event(&mut app, key(KeyCode::Char('r')));
     assert!(first.is_symlink());
-    assert!(!second.exists());
-    assert!(app.skill_is_drifted("skill-001"));
+    assert!(second.is_symlink());
+    assert!(!app.skill_is_drifted("skill-001"));
 }
 
 #[test]
@@ -1207,7 +1215,7 @@ fn status_line_explains_selected_preset_skill_agent_and_empty_state() {
     assert!(row.contains("available in central library"), "got: {row}");
 
     // 4. Enable Core preset -> Preset status shows Enabled, skill-000 shows Enabled (In Sync) + preset + global
-    app.apply_change(MutationIntent::EnablePresets(vec!["Core".into()]));
+    app.apply_change(Request::enable_presets(["Core"]));
     app.selected_idx = 0;
     let row = status_row(&app);
     assert!(row.contains("Preset Core"), "got: {row}");
@@ -1267,7 +1275,7 @@ fn status_line_explains_selected_preset_skill_agent_and_empty_state() {
     );
 
     // 7. Disable skill-002 (override off) -> Disabled (Override) and Preset shows Partial
-    app.apply_change(MutationIntent::DisableSkills(vec!["skill-002".into()]));
+    app.apply_change(Request::disable_skills(["skill-002"]));
     app.selected_idx = 3; // skill-002
     let row = status_row(&app);
     assert!(row.contains("Disabled (Override)"), "got: {row}");

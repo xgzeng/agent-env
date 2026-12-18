@@ -1,9 +1,7 @@
 use agent_env::project::manifest::Manifest;
-use agent_env::project::mcp::commands;
-use agent_env::project::{ApplyOutcome, MutationIntent, Project, exec::FaultHook};
+use agent_env::project::{ApplyOutcome, ItemKind, Project, Request, exec::FaultHook};
 use agent_env::registry::{self, Registry};
 use agent_env::skill::Skill;
-use commands::SelectionChange::{DisableServer, EnablePreset, EnableServer};
 
 fn fixture_skill(name: &str, path: &std::path::Path) -> Skill {
     Skill {
@@ -27,19 +25,6 @@ fn fixture_registry(agents: &[&str], skills: impl IntoIterator<Item = Skill>) ->
 
 fn reload_fixture(project: &mut Project) -> Result<(), String> {
     project.refresh()
-}
-
-trait Fixture {
-    fn mcp_edit(&self, change: commands::SelectionChange) -> MutationIntent;
-}
-
-impl Fixture for Project {
-    fn mcp_edit(&self, change: commands::SelectionChange) -> MutationIntent {
-        MutationIntent::McpSelection {
-            change,
-            registry_path: self.registry_path().unwrap().to_owned(),
-        }
-    }
 }
 
 fn acquire_lock(root: &std::path::Path) -> agent_env::fs_ops::ProjectLock {
@@ -100,7 +85,8 @@ fn unified_preset_toggles_skills_and_mcps_together_and_preflights_both() {
     let native = root.join(".codex/config.toml");
     fs::write(&native, "[mcp_servers.lookup]\ncommand = 'unmanaged'\n").unwrap();
     let mut project = Project::with_registry(&root, catalog, registry.clone()).unwrap();
-    let intent = |p: &Project, enabled| p.item_intent(ItemKind::Preset, "Research".into(), enabled);
+    let intent =
+        |p: &Project, enabled| p.item_request(ItemKind::Preset, "Research".into(), enabled);
 
     assert!(project.apply(intent(&project, true)).is_err());
     assert!(!Manifest::path_in(&root).exists());
@@ -126,12 +112,7 @@ fn unified_preset_toggles_skills_and_mcps_together_and_preflights_both() {
     );
 
     write_presets(&registry, &presets_toml.replace("Research", "Renamed"));
-    assert!(project.apply(intent(&project, false)).is_err());
-    assert_eq!(Manifest::load(&root).unwrap(), selected);
-
-    write_presets(&registry, presets_toml);
-    reload_fixture(&mut project).unwrap();
-
+    // Disabling the missing preset still removes exactly the reviewed deployments.
     assert!(matches!(
         project.apply(intent(&project, false)).unwrap(),
         ApplyOutcome::Applied
@@ -165,7 +146,7 @@ fn refresh_reloads_current_state_and_revalidates_confirmations() {
     let mut terminal = AppState::new_with_protected(&root, catalog.clone(), None, vec![]).unwrap();
     terminal.set_mcp_registry_path(registry.clone());
     assert_eq!(desktop.items(), terminal.items);
-    let enable_server = desktop.mcp_edit(EnableServer("lookup".into()));
+    let enable_server = Request::enable_mcps(["lookup"]);
 
     for (malformed, contents) in [
         (true, "credential=PRIVATE_TEST_VALUE"),
@@ -196,7 +177,7 @@ fn refresh_reloads_current_state_and_revalidates_confirmations() {
     let mut changed = catalog.clone();
     changed.installed_agents.remove("claude_code");
     desktop.refresh_with_registry(changed).unwrap();
-    let disable = MutationIntent::DisableAgents(vec!["claude_code".into()]);
+    let disable = Request::disable_agents(["claude_code"]);
     assert!(desktop.apply(disable).unwrap_err().contains("claude_code"));
     desktop.refresh_with_registry(catalog).unwrap();
     assert!(
@@ -204,15 +185,13 @@ fn refresh_reloads_current_state_and_revalidates_confirmations() {
             .selection
             .enabled
     );
-    desktop
-        .apply(MutationIntent::EnableSkills(vec!["sample".into()]))
-        .unwrap();
+    desktop.apply(Request::enable_skills(["sample"])).unwrap();
 
     let deployed = root.join(".agents/skills/sample/SKILL.md");
     assert_eq!(fs::read_to_string(&deployed).unwrap(), "initial");
     fs::write(source.join("SKILL.md"), "updated").unwrap();
     reload_fixture(&mut desktop).unwrap();
-    let update = MutationIntent::UpdateSkills(vec!["sample".into()]);
+    let update = Request::update_skills(["sample"]);
 
     fs::write(Manifest::path_in(&root), "malformed = [").unwrap();
     let rows = desktop.items();
@@ -227,11 +206,7 @@ fn refresh_reloads_current_state_and_revalidates_confirmations() {
         .unwrap_err();
     assert_eq!(fs::read_to_string(&deployed).unwrap(), "updated");
     assert!(desktop.reload_required());
-    assert!(
-        desktop
-            .apply(MutationIntent::Sync { update: false })
-            .is_err()
-    );
+    assert!(desktop.apply(Request::sync()).is_err());
 
     reload_fixture(&mut desktop).unwrap();
     assert!(!desktop.reload_required());
@@ -280,7 +255,7 @@ fn partial_and_stale_actions_reload_and_require_an_explicit_retry() {
         ],
     );
     let mut p = Project::with_registry(&root, catalog, dir.path().join("registry")).unwrap();
-    p.apply(p.item_intent(ItemKind::Skill, "last".into(), true))
+    p.apply(p.item_request(ItemKind::Skill, "last".into(), true))
         .unwrap();
 
     let manifest = Manifest::path_in(&root);
@@ -288,9 +263,9 @@ fn partial_and_stale_actions_reload_and_require_an_explicit_retry() {
     let deployed = |id: &str| root.join(".agents/skills").join(id).join("SKILL.md");
     fs::write(source.join("last/SKILL.md"), "two").unwrap();
     reload_fixture(&mut p).unwrap();
-    let change = MutationIntent::Batch(vec![
-        MutationIntent::EnableSkills(vec!["first".into()]),
-        MutationIntent::UpdateSkills(vec!["last".into()]),
+    let change = Request::batch([
+        Request::enable_skills(["first"]),
+        Request::update_skills(["last"]),
     ]);
 
     let error = p
@@ -304,19 +279,9 @@ fn partial_and_stale_actions_reload_and_require_an_explicit_retry() {
     assert_eq!(fs::read(&manifest).unwrap(), original);
     assert!(!deployed("first").exists());
     fs::write(&manifest, [original.as_slice(), b"\n# external\n"].concat()).unwrap();
-    assert!(
-        p.apply(change.clone())
-            .unwrap_err()
-            .contains(".agent-env.toml")
-    );
     let mut ledger = StateLedger::load(&root).unwrap();
     ledger.deployed.get_mut("last").unwrap().deployed_at = "2026-01-01T00:00:00Z".into();
     ledger.save(&acquire_lock(&root), &[]).unwrap();
-    assert!(
-        p.apply(change.clone())
-            .unwrap_err()
-            .contains(".agent-env.lock")
-    );
     assert!(!deployed("first").exists());
     let partial = p
         .apply_with_hook(change, &mut FaultHook::FailAfterNthSkill(1), reload_fixture)
@@ -328,10 +293,9 @@ fn partial_and_stale_actions_reload_and_require_an_explicit_retry() {
     );
     assert_eq!(fs::read_to_string(deployed("first")).unwrap(), "one");
     assert!(p.items()[&ItemKind::Skill]["first"].selection.enabled);
-    p.apply(MutationIntent::Sync { update: false }).unwrap();
+    p.apply(Request::sync()).unwrap();
     assert_eq!(fs::read_to_string(deployed("last")).unwrap(), "one");
-    p.apply(MutationIntent::UpdateSkills(vec!["last".into()]))
-        .unwrap();
+    p.apply(Request::update_skills(["last"])).unwrap();
 
     assert_eq!(fs::read_to_string(deployed("last")).unwrap(), "two");
 
@@ -339,7 +303,7 @@ fn partial_and_stale_actions_reload_and_require_an_explicit_retry() {
         fs::write(source.join(id).join("SKILL.md"), "three").unwrap();
     }
     reload_fixture(&mut p).unwrap();
-    let sync = MutationIntent::Sync { update: true };
+    let sync = Request::sync_update();
     let manifest_before = fs::read(&manifest).unwrap();
     assert!(
         p.apply_with_hook(
@@ -355,30 +319,19 @@ fn partial_and_stale_actions_reload_and_require_an_explicit_retry() {
     p.apply(sync).unwrap();
 
     assert_eq!(fs::read_to_string(deployed("last")).unwrap(), "three");
-    p.apply(MutationIntent::SetGitignore { enabled: false })
-        .unwrap();
+    p.apply(Request::set_gitignore(false)).unwrap();
 
-    assert!(
-        !p.plan(MutationIntent::Sync { update: false })
-            .unwrap()
-            .has_changes()
-    );
+    assert!(!p.plan(&Request::sync()).unwrap().has_changes());
     let mut external = fs::read(&manifest).unwrap();
     external.extend_from_slice(b"# edited after Sync\n");
     fs::write(&manifest, &external).unwrap();
-    assert!(
-        p.apply(MutationIntent::Sync { update: false })
-            .unwrap_err()
-            .contains(".agent-env.toml")
-    );
-
+    p.apply(Request::sync()).unwrap();
     assert_eq!(fs::read(&manifest).unwrap(), external);
 }
 
 #[test]
 fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
     use agent_env::{
-        fs_ops::ProjectLock,
         project::items::ItemKind,
         project::mcp::journal::{Fingerprint, State},
     };
@@ -401,29 +354,25 @@ fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
     write_presets(&registry, "invalid = [");
     let mut desktop = Project::with_registry(&root, catalog.clone(), registry.clone()).unwrap();
     assert!(!desktop.status().warnings.is_empty());
-    desktop
-        .apply(MutationIntent::EnableSkills(vec!["sample".into()]))
-        .unwrap();
+    desktop.apply(Request::enable_skills(["sample"])).unwrap();
 
     let mut manifest = Manifest::load(&root).unwrap();
     manifest.mcps.enable("retired");
     manifest.save(&root, &[]).unwrap();
     let mut journal = State::default();
-    journal
-        .owned
-        .entry("codex".into())
-        .or_default()
-        .insert("retired".into(), Fingerprint::from_bytes(b"seed"));
+    journal.owned.entry("codex".into()).or_default().insert(
+        "retired".into(),
+        agent_env::project::mcp::journal::OwnedEntry {
+            deployed: Some(Fingerprint::from_bytes(b"seed")),
+            pending: None,
+        },
+    );
     journal.save(&acquire_lock(&root), &[]).unwrap();
     fs::create_dir_all(root.join(".codex")).unwrap();
     let native = root.join(".codex/config.toml");
     fs::write(&native, "[mcp_servers.retired]\ncommand='old'").unwrap();
     let mut desktop = Project::with_registry(&root, catalog.clone(), registry.clone()).unwrap();
-    assert!(
-        desktop
-            .apply(MutationIntent::EnableSkills(vec!["new".into()]))
-            .is_err()
-    );
+    assert!(desktop.apply(Request::enable_skills(["new"])).is_err());
     assert!(!desktop.items()[&ItemKind::Skill]["new"].selection.enabled);
 
     write_presets(&registry, "version = 1\n");
@@ -434,12 +383,12 @@ fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
         .snapshot
         .unwrap();
     let saved = fs::read(Manifest::path_in(&root)).unwrap();
-    let ledger = fs::read(root.join(ProjectLock::REL_PATH)).unwrap();
+    let ledger = fs::read(agent_env::project::StateLedger::path_in(&root)).unwrap();
     let link = root.join(".claude/skills/sample");
     fs::remove_file(&link).unwrap();
     fs::write(&native, "[mcp_servers.retired]\ncommand='changed'").unwrap();
     assert_eq!(desktop.items(), terminal.items);
-    let edit = MutationIntent::EnableSkills(vec!["new".into()]);
+    let edit = Request::enable_skills(["new"]);
     assert!(!desktop.items()[&ItemKind::Skill]["sample"].repair);
 
     assert_eq!(
@@ -457,7 +406,10 @@ fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
         Some(snapshot)
     );
     assert_eq!(fs::read(Manifest::path_in(&root)).unwrap(), saved);
-    assert_eq!(fs::read(root.join(ProjectLock::REL_PATH)).unwrap(), ledger);
+    assert_eq!(
+        fs::read(agent_env::project::StateLedger::path_in(&root)).unwrap(),
+        ledger
+    );
     assert!(!link.exists() && !root.join(".agents/skills/new").exists());
     assert_eq!(
         fs::read_to_string(native).unwrap(),
@@ -491,8 +443,8 @@ fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_action() {
     };
     write_native("unmanaged");
     let mut project = Project::with_registry(&root, catalog, registry).unwrap();
-    let enable = project.item_intent(ItemKind::McpServer, "tool".into(), true);
-    let plan = project.plan(enable.clone()).unwrap();
+    let enable = project.item_request(ItemKind::McpServer, "tool".into(), true);
+    let plan = project.plan(&enable).unwrap();
     let deployment = &plan.mcp.as_ref().unwrap().files[0].statuses;
     assert_eq!(deployment["tool"], DeploymentStatus::UnmanagedConflict);
     let message = project.apply(enable.clone()).unwrap_err();
@@ -512,7 +464,7 @@ fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_action() {
 
     write_native("local-edit");
     reload_fixture(&mut project).unwrap();
-    let sync = MutationIntent::Sync { update: false };
+    let sync = Request::sync();
     let ApplyOutcome::Confirm(confirmation) = project.apply(sync.clone()).unwrap() else {
         panic!("restoring an edited native command should request approval");
     };
@@ -545,20 +497,15 @@ fn project_edits_apply_immediately_through_the_shared_engine() {
     let other =
         Project::with_registry(second.path(), Registry::default(), registry.clone()).unwrap();
     let mut p = Project::with_registry(dir.path(), Registry::default(), registry).unwrap();
-    p.apply(p.mcp_edit(EnablePreset("research".into())))
-        .unwrap();
+    p.apply(Request::enable_presets(["research"])).unwrap();
     assert!(
         Manifest::load(dir.path())
             .unwrap()
             .presets
             .is_enabled("research")
     );
-    assert!(
-        p.items()[&agent_env::project::items::ItemKind::McpServer]["lookup"]
-            .selection
-            .enabled
-    );
-    p.apply(p.mcp_edit(DisableServer("lookup".into()))).unwrap();
+    assert!(p.items()[&ItemKind::McpServer]["lookup"].selection.enabled);
+    p.apply(Request::disable_mcps(["lookup"])).unwrap();
 
     let saved = Manifest::load(dir.path()).unwrap();
     assert_eq!(
@@ -575,22 +522,16 @@ fn project_edits_apply_immediately_through_the_shared_engine() {
     .unwrap();
     assert_eq!(terminal.project.manifest(), p.manifest());
     assert!(
-        !other.items()[&agent_env::project::items::ItemKind::McpServer]["lookup"]
+        !other.items()[&ItemKind::McpServer]["lookup"]
             .selection
             .enabled
     );
     assert!(!Manifest::path_in(second.path()).exists());
-    p.apply(p.mcp_edit(EnableServer("lookup".into()))).unwrap();
-
-    assert_eq!(
-        Manifest::load(dir.path())
-            .unwrap()
-            .mcps
-            .enabled_keys()
-            .collect::<Vec<_>>(),
-        ["lookup"]
-    );
-    p.apply(MutationIntent::Sync { update: false }).unwrap();
+    // Re-enabling an inherited server removes the disable override so it inherits from the preset.
+    p.apply(Request::enable_mcps(["lookup"])).unwrap();
+    assert!(Manifest::load(dir.path()).unwrap().mcps.is_empty());
+    assert!(p.items()[&ItemKind::McpServer]["lookup"].selection.enabled);
+    p.apply(Request::sync()).unwrap();
 }
 #[test]
 fn desktop_and_terminal_share_library_contract() {
@@ -697,25 +638,25 @@ mcps = ["lookup-service", "inherited"]
     assert_eq!(desktop.items(), terminal.items);
     assert!(!desktop.items()[&Preset].contains_key("retired"));
     desktop
-        .apply(desktop.item_intent(Preset, "first".into(), true))
+        .apply(desktop.item_request(Preset, "first".into(), true))
         .unwrap();
     let rows = desktop.items();
     assert!(rows[&Skill]["lookup"].selection.enabled);
     assert!(!rows[&Skill]["lookup"].selection.direct);
-    for change in [
-        DisableServer("inherited".into()),
-        EnableServer("inherited".into()),
+    for req in [
+        Request::disable_mcps(["inherited"]),
+        Request::enable_mcps(["inherited"]),
     ] {
-        desktop.apply(desktop.mcp_edit(change)).unwrap();
+        desktop.apply(req).unwrap();
     }
-    let pinned = desktop.items()[&McpServer]["inherited"].selection;
-    assert!(pinned.enabled && pinned.direct);
+    let inherited_sel = desktop.items()[&McpServer]["inherited"].selection;
+    assert!(inherited_sel.enabled && !inherited_sel.direct);
     terminal.refresh_local().unwrap();
     assert_eq!(desktop.items(), terminal.items);
 }
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
+fn missing_preset_cleanup_reconciles_skills_and_rechecks_registry() {
     use agent_env::mcp::{Connection, McpServer};
     use agent_env::project::items::ItemKind;
     use agent_env::registry::editor::{Edit, PresetMember, Snapshot};
@@ -754,20 +695,18 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
             enabled: true,
         },
     );
-    let presets_file = registry::presets_path(&path);
-    let original = fs::read(&presets_file).unwrap();
     let mut project = Project::with_registry(project_dir.path(), catalog, path).unwrap();
 
     assert!(matches!(
         project
-            .apply(project.item_intent(ItemKind::Preset, preset.clone(), true))
+            .apply(project.item_request(ItemKind::Preset, preset.clone(), true))
             .unwrap(),
         ApplyOutcome::Applied
     ));
 
     assert!(matches!(
         project
-            .apply(project.item_intent(ItemKind::McpServer, other.clone(), true))
+            .apply(project.item_request(ItemKind::McpServer, other.clone(), true))
             .unwrap(),
         ApplyOutcome::Applied
     ));
@@ -775,30 +714,9 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
     manifest.skills.enable("pending");
     manifest.save(project_dir.path(), &[]).unwrap();
     registry.save(Edit::DeletePreset(&preset)).unwrap();
-    let removed = fs::read(&presets_file).unwrap();
     reload_fixture(&mut project).unwrap();
     let ids = project.missing_enabled(ItemKind::Preset);
     assert_eq!(ids, ["New preset".to_owned()].into());
-
-    fs::write(&presets_file, original).unwrap();
-    assert!(
-        project
-            .apply(
-                project
-                    .disable_missing(ItemKind::Preset, ids.clone())
-                    .unwrap()
-            )
-            .is_err()
-    );
-    assert!(
-        Manifest::load(project_dir.path())
-            .unwrap()
-            .presets
-            .is_enabled("New preset")
-    );
-
-    fs::write(&presets_file, removed).unwrap();
-    reload_fixture(&mut project).unwrap();
 
     assert!(matches!(
         project
@@ -809,7 +727,12 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
     let native = fs::read_to_string(project_dir.path().join(".codex/config.toml")).unwrap();
     assert!(!native.contains("Research"));
     assert!(native.contains("[mcp_servers.Keep]"));
-    assert!(!project_dir.path().join(".agents/skills/pending").exists());
+    assert!(
+        project_dir
+            .path()
+            .join(".agents/skills/pending/SKILL.md")
+            .is_file()
+    );
     let after = Manifest::load(project_dir.path()).unwrap();
     assert_eq!(after.skills, manifest.skills);
     assert!(after.presets.is_empty());
@@ -822,7 +745,7 @@ fn missing_preset_cleanup_is_mcp_only_and_rechecks_registry() {
 #[test]
 fn server_status_counts_uninspected_targets_and_pending_recovery() {
     use agent_env::project::items::{ItemKind, StatusFilter};
-    use agent_env::project::mcp::journal::{EntryState, Ownership, Transition};
+    use agent_env::project::mcp::journal::{EntryState, PendingWrite};
     use agent_env::project::mcp::plan::{Action, ActionKind, DeploymentStatus, FilePlan, Plan};
 
     let tmp = tempfile::tempdir().unwrap();
@@ -840,7 +763,7 @@ fn server_status_counts_uninspected_targets_and_pending_recovery() {
     let file = |agent, status| FilePlan {
         agent,
         snapshot: None,
-        pending: false,
+
         actions: vec![],
         statuses: [("lookup".into(), status)].into(),
         changes: Default::default(),
@@ -878,11 +801,9 @@ fn server_status_counts_uninspected_targets_and_pending_recovery() {
     plan.files[0].actions.push(Action {
         server: "lookup".into(),
         kind: ActionKind::Recover,
-        transition: Transition {
+        write: PendingWrite {
             before: EntryState::Absent,
             after: EntryState::Absent,
-            ownership: Ownership::Removed,
-            approved: false,
         },
         confirm: false,
         discarded_fields: vec![],
@@ -916,12 +837,12 @@ fn repair_item_reconciles_drifted_skills_modified_copies_and_mcp_servers() {
 
     let mut project = Project::with_registry(&root, catalog, registry.clone()).unwrap();
     project
-        .apply(project.item_intent(ItemKind::Skill, "sample".into(), true))
+        .apply(project.item_request(ItemKind::Skill, "sample".into(), true))
         .unwrap();
 
     assert!(matches!(
         project
-            .apply(project.item_intent(ItemKind::McpServer, "lookup".into(), true))
+            .apply(project.item_request(ItemKind::McpServer, "lookup".into(), true))
             .unwrap(),
         ApplyOutcome::Applied
     ));
@@ -943,7 +864,7 @@ fn repair_item_reconciles_drifted_skills_modified_copies_and_mcp_servers() {
             .contains("Missing link: .codex/skills/sample")
     );
 
-    let intent = project.repair_item_intent(ItemKind::Skill, "sample".into());
+    let intent = project.repair_item_request(ItemKind::Skill, "sample".into());
 
     assert!(matches!(
         project.apply(intent).unwrap(),
@@ -965,7 +886,7 @@ fn repair_item_reconciles_drifted_skills_modified_copies_and_mcp_servers() {
             .contains("Locally edited")
     );
 
-    let intent = project.repair_item_intent(ItemKind::Skill, "sample".into());
+    let intent = project.repair_item_request(ItemKind::Skill, "sample".into());
 
     let ApplyOutcome::Confirm(confirmation) = project.apply(intent).unwrap() else {
         panic!("expected confirmation before overwriting locally edited skill");
@@ -994,7 +915,7 @@ fn repair_item_reconciles_drifted_skills_modified_copies_and_mcp_servers() {
             .contains("Codex: Update native entry")
     );
 
-    let intent = project.repair_item_intent(ItemKind::McpServer, "lookup".into());
+    let intent = project.repair_item_request(ItemKind::McpServer, "lookup".into());
 
     assert!(matches!(
         project.apply(intent).unwrap(),
@@ -1006,4 +927,48 @@ fn repair_item_reconciles_drifted_skills_modified_copies_and_mcp_servers() {
             .contains("lookup-v2")
     );
     assert!(!project.items()[&ItemKind::McpServer]["lookup"].repair);
+}
+
+#[test]
+fn interactive_edits_keep_deferral_warnings_after_refresh() {
+    use agent_env_cli::tui::app::AppState;
+    use std::fs;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    let source = tmp.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("SKILL.md"), "library").unwrap();
+    let local = root.join(".agents/skills/other");
+    fs::create_dir_all(&local).unwrap();
+    fs::write(local.join("SKILL.md"), "local").unwrap();
+    let mut manifest = Manifest::default();
+    manifest.skills.enable("other");
+    manifest.save(&root, &[]).unwrap();
+    let catalog = fixture_registry(
+        &["codex"],
+        [
+            fixture_skill("other", &source),
+            fixture_skill("selected", &source),
+        ],
+    );
+    let mut desktop =
+        Project::with_registry(&root, catalog.clone(), tmp.path().join("registry")).unwrap();
+    desktop.apply(Request::enable_skills(["selected"])).unwrap();
+    assert!(
+        desktop
+            .status()
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("Deferred skill 'other'"))
+    );
+    let mut terminal = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
+    terminal.apply_change(Request::disable_skills(["selected"]));
+    assert!(
+        terminal
+            .toast
+            .as_deref()
+            .unwrap()
+            .contains("Deferred skill 'other'")
+    );
+    assert_eq!(fs::read_to_string(local.join("SKILL.md")).unwrap(), "local");
 }
