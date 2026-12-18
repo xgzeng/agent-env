@@ -23,6 +23,7 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
+use agent_env::project::{Manifest, Project};
 use agent_env::registry::Registry;
 
 use app::AppState;
@@ -108,7 +109,20 @@ pub(crate) fn run_with_catalog_path(
     catalog: Registry,
     cli_override: Option<PathBuf>,
 ) -> anyhow::Result<()> {
-    let mut app = AppState::new(project_root, catalog, cli_override)?;
+    let root = project_root.canonicalize()?;
+    let approved = if Manifest::exists_in(&root)? {
+        None
+    } else {
+        let path = Manifest::path_in(&root);
+        if !crate::cli::confirm_initialization(&path)? {
+            return Ok(());
+        }
+        Some(path)
+    };
+    let mut project = Project::with_registry(&root, catalog, agent_env::registry::default_dir()?)
+        .map_err(anyhow::Error::msg)?;
+    project.finish_open(approved).map_err(anyhow::Error::msg)?;
+    let mut app = AppState::from_project(project, cli_override);
     app.enable_background_mcp_health();
     let mut guard = TerminalGuard::enter()?;
 

@@ -34,6 +34,7 @@ pub const MCPS_DIR: &str = "mcps";
 /// Shared skills, server definitions and preset membership.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Registry {
+    /// Defaults for projects without a manifest. Existing selections are independent of installation.
     pub installed_agents: crate::agent::InstalledAgents,
     pub skills: BTreeMap<String, Skill>,
     /// MCP server definitions keyed by their unique name (matching `mcps/<name>.toml`).
@@ -70,15 +71,6 @@ impl Registry {
             }
         };
         (combined, load)
-    }
-
-    /// Creates a registry containing only host-detected installed agents (for workflows that skip skills).
-    #[must_use]
-    pub fn detect_agents_only() -> Self {
-        Self {
-            installed_agents: crate::agent::detect_installed(),
-            ..Self::default()
-        }
     }
 
     /// Returns protected Skills Manager and global agent paths that project operations must never overlap.

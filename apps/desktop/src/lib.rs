@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use agent_env::mcp::health::HealthMonitor;
 use agent_env::project::Request;
-use agent_env::project::{ApplyOutcome, Confirmation, Project};
+use agent_env::project::{ApplyOutcome, Confirmation, Manifest, Project};
 use inspector::Detail;
 use nsh_base::{button, checkbox, theme};
 use nsh_core::desktop::WindowAttributes;
@@ -52,6 +52,11 @@ pub(crate) enum Destination {
     Quit,
 }
 
+pub(crate) enum ProjectPrompt {
+    Initialize(PathBuf),
+    Apply(Confirmation),
+}
+
 pub(crate) enum RegistryPrompt {
     Discard(Destination),
     Delete(registry::Delete, String),
@@ -76,7 +81,7 @@ enum ActiveRoute {
 pub(crate) struct Workspace {
     recent: Vec<PathBuf>,
     route: ActiveRoute,
-    prompt: Option<Confirmation>,
+    prompt: Option<ProjectPrompt>,
     message: String,
     mcp_inspector: Option<mcp_inspector::Session>,
     inspect_seq: u64,
@@ -158,8 +163,10 @@ impl Workspace {
     }
 
     pub(crate) fn navigate(&mut self, destination: Destination) {
-        self.mcp_inspector = None;
-        self.preset_import_notice = None;
+        if !matches!(destination, Destination::Project(_)) {
+            self.mcp_inspector = None;
+            self.preset_import_notice = None;
+        }
         match destination {
             Destination::Project(path) => self.open(path),
             Destination::Registry(page) => {
@@ -240,18 +247,27 @@ impl Workspace {
     }
 
     pub(crate) fn confirm(&mut self) {
-        if let Some(confirmation) = self.prompt.take()
-            && let Some(project) = self.project_mut()
-        {
-            let result = project.confirm(confirmation);
-            self.handle_apply(result);
+        match self.prompt.take() {
+            Some(ProjectPrompt::Initialize(root)) => {
+                let path = Manifest::path_in(&root);
+                self.finish_open(root, Some(path));
+            }
+            Some(ProjectPrompt::Apply(confirmation)) => {
+                if let Some(project) = self.project_mut() {
+                    let result = project.confirm(confirmation);
+                    self.handle_apply(result);
+                }
+            }
+            None => {}
         }
     }
 
     fn handle_apply(&mut self, result: Result<ApplyOutcome, String>) {
         match result {
             Ok(ApplyOutcome::Applied) => self.message.clear(),
-            Ok(ApplyOutcome::Confirm(confirmation)) => self.prompt = Some(confirmation),
+            Ok(ApplyOutcome::Confirm(confirmation)) => {
+                self.prompt = Some(ProjectPrompt::Apply(confirmation))
+            }
             Err(error) => self.message = error,
         }
     }
@@ -261,7 +277,21 @@ impl Workspace {
     }
 
     fn open(&mut self, path: PathBuf) {
-        match Project::open(&path) {
+        match Manifest::exists_in(&path) {
+            Ok(true) => self.finish_open(path, None),
+            Ok(false) => match path.canonicalize() {
+                Ok(root) => self.prompt = Some(ProjectPrompt::Initialize(root)),
+                Err(e) => self.message = e.to_string(),
+            },
+            Err(e) => self.message = e.to_string(),
+        }
+    }
+
+    fn finish_open(&mut self, path: PathBuf, approved_manifest: Option<PathBuf>) {
+        match Project::open(&path).and_then(|mut project| {
+            project.finish_open(approved_manifest)?;
+            Ok(project)
+        }) {
             Ok(project) => {
                 let index = self
                     .recent
@@ -276,6 +306,7 @@ impl Workspace {
                 };
                 self.registry.open(registry::Page::Library);
                 self.mcp_inspector = None;
+                self.preset_import_notice = None;
                 self.message = save_recent_projects(&self.recent).err().unwrap_or_default();
             }
             Err(e) => self.message = e,
@@ -824,6 +855,27 @@ mod tests {
     use agent_env::registry::Registry;
 
     use super::*;
+
+    #[test]
+    fn opening_an_uninitialized_folder_waits_for_approval_before_switching() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut workspace = Workspace {
+            route: ActiveRoute::Skills,
+            recent: vec![root.join("previous")],
+            ..Workspace::default()
+        };
+        workspace.request(Destination::Project(root.clone()));
+        assert!(
+            matches!(&workspace.prompt, Some(ProjectPrompt::Initialize(path)) if path == &root)
+        );
+        assert!(workspace.is_skills());
+        workspace.cancel();
+        assert!(workspace.prompt.is_none());
+        assert!(workspace.is_skills());
+        assert_eq!(workspace.recent, [root.join("previous")]);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    }
 
     fn wait_health(health: &mut HealthMonitor) {
         let deadline = Instant::now() + Duration::from_secs(2);

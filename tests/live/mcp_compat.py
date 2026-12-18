@@ -193,6 +193,7 @@ def check_config(project, target, env, url, marker, agent_env, mappings, lifecyc
             config.write_text(json.dumps({
                 "fixtureSetting": True, "mcpServers": {"fixture_sibling": sibling},
             }))
+    run("init", "--force")
     run("preset", "enable", "fixture")
     if not config.is_file() or TOKEN in config.read_text():
         raise RuntimeError("generated native configuration must contain references only")

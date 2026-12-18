@@ -160,22 +160,6 @@ impl<'a> FuzzyFilter<'a> {
 }
 
 impl AppState {
-    /// Initializes TUI state from `project_root` and `catalog`.
-    pub fn new(
-        project_root: &Path,
-        catalog: Registry,
-        cli_override: Option<PathBuf>,
-    ) -> anyhow::Result<Self> {
-        let protected = catalog.default_protected_paths();
-        Self::with_inputs(
-            project_root,
-            catalog,
-            cli_override,
-            protected,
-            Some(agent_env::registry::default_dir()?),
-        )
-    }
-
     /// Initializes TUI state with explicit `protected_paths` (for deterministic tests).
     pub fn new_with_protected(
         project_root: &Path,
@@ -183,18 +167,12 @@ impl AppState {
         cli_override: Option<PathBuf>,
         protected_paths: Vec<PathBuf>,
     ) -> anyhow::Result<Self> {
-        Self::with_inputs(project_root, catalog, cli_override, protected_paths, None)
+        let project = Project::with_inputs(project_root, catalog, None, protected_paths)?;
+        Ok(Self::from_project(project, cli_override))
     }
 
-    fn with_inputs(
-        project_root: &Path,
-        catalog: Registry,
-        cli_override: Option<PathBuf>,
-        protected_paths: Vec<PathBuf>,
-        registry_path: Option<PathBuf>,
-    ) -> anyhow::Result<Self> {
-        let reload_skills = registry_path.is_some();
-        let project = Project::with_inputs(project_root, catalog, registry_path, protected_paths)?;
+    pub(super) fn from_project(project: Project, cli_override: Option<PathBuf>) -> Self {
+        let reload_skills = project.registry_path().is_some();
         let plan = project.status();
         let mut app = Self {
             cli_override,
@@ -222,7 +200,7 @@ impl AppState {
             matcher: Matcher::new(MatcherConfig::DEFAULT),
         };
         app.rebuild_items();
-        Ok(app)
+        app
     }
 
     /// Re-evaluates manifest, ledger, and filesystem state without spawning Skills Manager CLI.

@@ -119,8 +119,15 @@ fn cli_smoke_covers_subcommands_and_class_a_vs_b_errors() {
             .unwrap()
     };
 
-    // init
-    let out = run(&["init"]);
+    // A noninteractive first write needs explicit approval, including implicit initialization.
+    for args in [&[][..], &["init"], &["enable", "alpha"]] {
+        let denied = run(args);
+        assert!(!denied.status.success());
+        let error = String::from_utf8_lossy(&denied.stderr);
+        assert!(error.contains(".agent-env.toml") && error.contains("--force"));
+        assert_eq!(fs::read_dir(&proj).unwrap().count(), 0);
+    }
+    let out = run(&["init", "--force"]);
     assert!(
         out.status.success(),
         "{}",
@@ -177,8 +184,9 @@ fn cli_smoke_covers_subcommands_and_class_a_vs_b_errors() {
 
     let ae = run(&["agents", "enable", "claude_code"]);
     assert!(ae.status.success());
-    let ar = run(&["agents", "reset"]);
-    assert!(ar.status.success());
+    let removed = run(&["agents", "reset"]);
+    assert!(!removed.status.success());
+    assert!(String::from_utf8_lossy(&removed.stderr).contains("unrecognized subcommand"));
 
     // gitignore & gitignore --remove
     let gi = run(&["gitignore"]);
@@ -262,7 +270,7 @@ fn cli_uses_working_directory_inside_a_repository() {
         );
     };
 
-    run(&["enable", "alpha"]);
+    run(&["--force", "enable", "alpha"]);
     assert_eq!(fs::read_to_string(&parent_manifest).unwrap(), original);
     assert!(nested.join(".agents/skills/alpha/SKILL.md").is_file());
     assert!(!repo.join(".agents").exists());
@@ -360,6 +368,7 @@ fn mcp_cli_previews_adopts_and_reconciles_unified_workflows() {
         );
         String::from_utf8(output.stdout).unwrap()
     };
+    ok(&["init", "--force"]);
     ok(&["enable", "alpha"]);
     let manifest_path = Manifest::path_in(&project);
     let initial_manifest = fs::read(&manifest_path).unwrap();
@@ -537,7 +546,7 @@ fn selection_matches_both_catalogs_and_unifies_presets() {
     assert!(!run(&["enable", "alpha", "missing"]).status.success());
     assert!(!Manifest::path_in(&project).exists());
 
-    ok(&["enable", "alpha", "beta", "extra"]);
+    ok(&["--force", "enable", "alpha", "beta", "extra"]);
     assert_eq!(
         load().skills.enabled_keys().collect::<Vec<_>>(),
         ["alpha", "beta"]
@@ -637,6 +646,8 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
         assert!(!stdout.contains("local-secret-never-persisted"));
         stdout
     };
+    run(&one, &["init", "--force"]);
+    run(&two, &["init", "--force"]);
     let one_preview = run(&one, &["preset", "enable", "tools", "uncertain"]);
     run(&two, &["enable", "original-name"]);
     let one_manifest = Manifest::load(&one).unwrap();
@@ -866,7 +877,7 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
         };
         http("https://example.test/v1");
         assert!(
-            run(&["enable", "search"], true)
+            run(&["--force", "enable", "search"], true)
                 .contains(&format!("{first_action} MCP server 'search'"))
         );
         let baseline = fs::read_to_string(&native).unwrap();
@@ -917,7 +928,7 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
 
 #[cfg(target_os = "linux")]
 #[test]
-fn canonical_agents_apply_mcp_removal_and_respect_host_installation() {
+fn canonical_agents_keep_mcp_deployments_after_uninstall() {
     let tmp = TempDir::new().unwrap();
     let env = setup_fixture_cli(tmp.path());
     env.install_agents(&["antigravity"]);
@@ -957,7 +968,7 @@ fn canonical_agents_apply_mcp_removal_and_respect_host_installation() {
         assert_eq!(output.status.success(), expected, "{args:?}: {diagnostic}");
         diagnostic
     };
-    run(&["preset", "enable", "Core"], true);
+    run(&["--force", "preset", "enable", "Core"], true);
     let copy = project.join(".agents/skills/alpha/SKILL.md");
     let native = project.join(".agents/mcp_config.json");
     assert!(copy.is_file());
@@ -982,12 +993,13 @@ fn canonical_agents_apply_mcp_removal_and_respect_host_installation() {
     run(&["agents", "enable", "antigravity"], true);
     assert!(fs::read_to_string(&native).unwrap().contains("fixture"));
 
-    // Uninstall antigravity binary from PATH
     env.install_agents(&[]);
-    assert!(run(&["agents", "enable", "antigravity"], false).contains("not installed"));
     run(&["sync"], true);
     assert!(copy.is_file());
-    assert!(!fs::read_to_string(&native).unwrap().contains("fixture"));
+    assert!(fs::read_to_string(&native).unwrap().contains("fixture"));
+    run(&["agents", "disable", "antigravity"], true);
+    run(&["agents", "enable", "antigravity"], true);
+    assert!(fs::read_to_string(&native).unwrap().contains("fixture"));
     assert_eq!(
         Manifest::load(&project)
             .unwrap()
@@ -1079,14 +1091,14 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
         assert_eq!(result.status.success(), expected, "{args:?}: {diagnostic}");
         diagnostic
     };
-    // Without `agy` on PATH, owned antigravity entry is scheduled for removal.
+    // Removing the executable leaves the enabled target intact.
     let no_binary = run(&["sync", "--dry-run"], true);
-    assert!(no_binary.contains("Remove MCP server 'example' for Antigravity"));
+    assert!(!no_binary.contains("Remove MCP server 'example' for Antigravity"));
     // Non-executable `agy` must not count as installed.
     let agy = env.bin_dir.join("agy");
     fs::write(&agy, "#!/bin/sh\n: > \"$0.launched\"\nexit 1\n").unwrap();
     assert!(
-        run(&["sync", "--dry-run"], true).contains("Remove MCP server 'example' for Antigravity")
+        !run(&["sync", "--dry-run"], true).contains("Remove MCP server 'example' for Antigravity")
     );
     fs::set_permissions(&agy, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(run(&["agents", "list"], true).contains("Antigravity"));

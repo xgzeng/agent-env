@@ -4,6 +4,19 @@ use agent_env::project::{ApplyOutcome, Project, Request, exec::FaultHook};
 use agent_env::registry::{self, Registry};
 use agent_env::skill::Skill;
 
+fn initialize(project: &mut Project, request: Request) {
+    let ApplyOutcome::Confirm(prompt) = project.apply(request).unwrap() else {
+        panic!("expected initialization confirmation");
+    };
+    assert!(prompt.creates_manifest());
+    assert_eq!(prompt.blockers.len(), 1);
+    assert!(!Manifest::path_in(project.root()).exists());
+    assert!(matches!(
+        project.confirm(prompt).unwrap(),
+        ApplyOutcome::Applied
+    ));
+}
+
 fn fixture_skill(name: &str, path: &std::path::Path) -> Skill {
     Skill {
         name: name.to_owned(),
@@ -95,10 +108,8 @@ fn unified_preset_toggles_skills_and_mcps_together_and_preflights_both() {
     fs::remove_file(&native).unwrap();
     reload_fixture(&mut project).unwrap();
 
-    assert!(matches!(
-        project.apply(intent(&project, true)).unwrap(),
-        ApplyOutcome::Applied
-    ));
+    let request = intent(&project, true);
+    initialize(&mut project, request);
     let selected = Manifest::load(&root).unwrap();
     assert_eq!(
         selected.presets.enabled_keys().collect::<Vec<_>>(),
@@ -173,18 +184,15 @@ fn refresh_reloads_current_state_and_revalidates_confirmations() {
     terminal.refresh_local().unwrap();
     assert!(desktop.status().hard_blockers.is_empty());
 
-    let mut changed = catalog.clone();
-    changed.installed_agents.remove("claude_code");
-    desktop.refresh_with_registry(changed).unwrap();
-    let disable = Request::disable_agents(["claude_code"]);
-    assert!(desktop.apply(disable).unwrap_err().contains("claude_code"));
+    let enable = Request::enable_agents(["unknown-agent"]);
+    assert!(desktop.apply(enable).unwrap_err().contains("unknown-agent"));
     desktop.refresh_with_registry(catalog).unwrap();
     assert!(
         !desktop.items()[&ResourceKind::Skill]["sample"]
             .selection
             .enabled
     );
-    desktop.apply(Request::enable_skills(["sample"])).unwrap();
+    initialize(&mut desktop, Request::enable_skills(["sample"]));
 
     let deployed = root.join(".agents/skills/sample/SKILL.md");
     assert_eq!(fs::read_to_string(&deployed).unwrap(), "initial");
@@ -254,8 +262,8 @@ fn partial_and_stale_actions_reload_and_require_an_explicit_retry() {
         ],
     );
     let mut p = Project::with_registry(&root, catalog, dir.path().join("registry")).unwrap();
-    p.apply(p.item_request(ResourceKind::Skill, "last".into(), true))
-        .unwrap();
+    let request = p.item_request(ResourceKind::Skill, "last".into(), true);
+    initialize(&mut p, request);
 
     let manifest = Manifest::path_in(&root);
     let original = fs::read(&manifest).unwrap();
@@ -350,7 +358,7 @@ fn managed_native_file_and_skill_link_stay_at_open_snapshot_until_reload() {
     write_presets(&registry, "invalid = [");
     let mut desktop = Project::with_registry(&root, catalog.clone(), registry.clone()).unwrap();
     assert!(!desktop.status().warnings.is_empty());
-    desktop.apply(Request::enable_skills(["sample"])).unwrap();
+    initialize(&mut desktop, Request::enable_skills(["sample"]));
 
     let mut manifest = Manifest::load(&root).unwrap();
     manifest.mcps.enable("retired");
@@ -461,10 +469,7 @@ fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_action() {
 
     write_native("fixture");
     reload_fixture(&mut project).unwrap();
-    assert!(matches!(
-        project.apply(enable).unwrap(),
-        ApplyOutcome::Applied
-    ));
+    initialize(&mut project, enable);
 
     write_native("local-edit");
     reload_fixture(&mut project).unwrap();
@@ -501,7 +506,7 @@ fn project_edits_apply_immediately_through_the_shared_engine() {
     let other =
         Project::with_registry(second.path(), Registry::default(), registry.clone()).unwrap();
     let mut p = Project::with_registry(dir.path(), Registry::default(), registry).unwrap();
-    p.apply(Request::enable_presets(["research"])).unwrap();
+    initialize(&mut p, Request::enable_presets(["research"]));
     assert!(
         Manifest::load(dir.path())
             .unwrap()
@@ -708,12 +713,8 @@ fn missing_preset_cleanup_reconciles_skills_and_rechecks_registry() {
     );
     let mut project = Project::with_registry(project_dir.path(), catalog, path).unwrap();
 
-    assert!(matches!(
-        project
-            .apply(project.item_request(ResourceKind::Preset, preset.clone(), true))
-            .unwrap(),
-        ApplyOutcome::Applied
-    ));
+    let request = project.item_request(ResourceKind::Preset, preset.clone(), true);
+    initialize(&mut project, request);
 
     assert!(matches!(
         project
@@ -846,9 +847,8 @@ fn repair_item_reconciles_drifted_skills_modified_copies_and_mcp_servers() {
     let catalog = fixture_registry(&["codex"], [fixture_skill("sample", &source)]);
 
     let mut project = Project::with_registry(&root, catalog, registry.clone()).unwrap();
-    project
-        .apply(project.item_request(ResourceKind::Skill, "sample".into(), true))
-        .unwrap();
+    let request = project.item_request(ResourceKind::Skill, "sample".into(), true);
+    initialize(&mut project, request);
 
     assert!(matches!(
         project

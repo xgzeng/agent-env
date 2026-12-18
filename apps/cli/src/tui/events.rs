@@ -109,8 +109,9 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
             }
             return;
         }
-        ModalState::Confirm { .. } => {
+        ModalState::Confirm { plan, .. } => {
             match key.code {
+                KeyCode::Enter | KeyCode::Char(' ') if plan.creates_manifest() => {}
                 KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter | KeyCode::Char(' ') => {
                     app.confirm_modal();
                 }

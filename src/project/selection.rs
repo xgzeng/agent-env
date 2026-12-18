@@ -119,25 +119,11 @@ fn resolve_selection(
     }
 }
 
-/// Returns installed MCP agent keys enabled for this project.
-#[must_use]
-pub fn eligible_agents<'a>(
-    enabled: &BTreeSet<String>,
-    installed_agents: &'a BTreeSet<String>,
-    supported_keys: &BTreeSet<String>,
-) -> BTreeSet<&'a str> {
-    installed_agents
-        .iter()
-        .filter(|key| supported_keys.contains(key.as_str()) && enabled.contains(*key))
-        .map(String::as_str)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{eligible_agents, resolve_selection};
+    use super::resolve_selection;
     use crate::project::manifest::ToggleMap;
 
     #[test]
@@ -205,22 +191,5 @@ mod tests {
             ),
             selection
         );
-    }
-
-    #[test]
-    fn agent_eligibility_respects_installed_supported_and_project_selection() {
-        let installed: BTreeSet<String> = ["codex".into(), "unsupported".into()].into();
-        let supported: BTreeSet<String> = ["codex".into(), "claude_code".into()].into();
-        let mut project = BTreeSet::new();
-        assert!(eligible_agents(&project, &installed, &supported).is_empty());
-        project.extend(installed.iter().cloned());
-        project.insert("claude_code".into());
-        assert_eq!(
-            eligible_agents(&project, &installed, &supported),
-            ["codex"].into()
-        );
-
-        project.remove("codex");
-        assert!(eligible_agents(&project, &installed, &supported).is_empty());
     }
 }

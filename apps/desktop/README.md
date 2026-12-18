@@ -23,6 +23,11 @@ and files stay on disk. The desktop package uses the same
 Skills Manager installation, project manifest, MCP registry, and transaction
 engine as the terminal application.
 
+When you select a folder from the picker or Projects list, the app checks
+for `.agent-env.toml`. If it is missing, review the path and choose
+**Initialize and open** to create the manifest with installed agents enabled.
+**Cancel** keeps your current view and Projects list unchanged.
+
 Search the Library by name or ID and filter by type or status. Item names use different hues for each type. Enabled names are bold with a tinted background. Rows show available descriptions and flag items that need attention with a warning icon. Hover over the icon to see the status. Expand a preset to change individual members. Skill and MCP presets with the same case-sensitive name share one row and switch. A partially enabled row turns both on when toggled. Expand Others to see skills and MCP servers that belong to no preset. The Enabled switch at the right of each editable row applies the selection immediately.
 Open an item name to inspect its selection and deployment details. Click an agent icon to include or exclude that agent. Disabled icons appear in grayscale. Hover over an icon to see the agent name. Known agents show bundled vendor marks, and custom or unrecognized agents show their initial. Git tracking reports the status of managed paths. Refresh reloads the Library and project from disk.
 

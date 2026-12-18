@@ -13,7 +13,6 @@ use crate::project::manifest::Manifest;
 use super::journal::{EntryState, Fingerprint, OwnedEntry, PendingWrite, State};
 use crate::agent::mcp_capabilities::Capabilities;
 use crate::mcp::McpServer;
-use crate::project::selection::eligible_agents;
 use crate::registry::{self, Registry};
 
 /// Native MCP or ownership action shown to users during preview and review.
@@ -125,7 +124,7 @@ pub struct Plan {
     /// Notices about missing selections and other degraded input.
     pub warnings: Vec<String>,
     pub(crate) ownership: State,
-    /// Agent keys installed and selected for this project.
+    /// MCP-capable agents selected in the project manifest.
     pub eligible_targets: BTreeSet<&'static str>,
 }
 
@@ -181,13 +180,7 @@ impl Plan {
 
 /// Reads only project MCP inputs and builds a plan against the supplied selection manifest.
 #[must_use]
-pub fn plan(
-    root: &Path,
-    registry_path: &Path,
-    manifest: &Manifest,
-    catalog: &Registry,
-    protected: &[PathBuf],
-) -> Plan {
+pub fn plan(root: &Path, registry_path: &Path, manifest: &Manifest, protected: &[PathBuf]) -> Plan {
     let state = State::load(root, protected);
     let registry = registry::RegistryLoad::read(registry_path);
     plan_from(
@@ -196,7 +189,6 @@ pub fn plan(
             load: &registry,
             manifest,
             focus: None,
-            catalog,
         },
         state,
         AgentAdapter::mcp_capabilities,
@@ -217,15 +209,11 @@ impl Snapshot {
     pub fn load(
         root: &Path,
         registry: registry::RegistryLoad,
-        catalog: &Registry,
         protected: &[PathBuf],
         state: State,
     ) -> Self {
+        // An edit can enable any supported agent against this snapshot.
         let agents = agent::mcp_agents()
-            .filter(|adapter| {
-                let key = adapter.key();
-                state.owned.contains_key(key) || catalog.installed_agents.contains(key)
-            })
             .map(|adapter| {
                 (
                     adapter.key(),
@@ -254,7 +242,6 @@ impl Snapshot {
         &self,
         path: &Path,
         manifest: &Manifest,
-        catalog: &Registry,
         servers: Option<&BTreeSet<String>>,
     ) -> Plan {
         plan_from(
@@ -263,7 +250,6 @@ impl Snapshot {
                 load: &self.registry,
                 manifest,
                 focus: servers,
-                catalog,
             },
             Ok(self.state.clone()),
             AgentAdapter::mcp_capabilities,
@@ -285,7 +271,6 @@ struct PlanContext<'a> {
     load: &'a registry::RegistryLoad,
     manifest: &'a Manifest,
     focus: Option<&'a BTreeSet<String>>,
-    catalog: &'a Registry,
 }
 
 fn plan_from(
@@ -299,16 +284,11 @@ fn plan_from(
         load,
         manifest,
         focus,
-        catalog,
     } = ctx;
-    let supported: BTreeSet<String> = agent::mcp_agents()
-        .map(|adapter| adapter.key().to_owned())
-        .collect();
-    let eligible = eligible_agents(&manifest.agents, &catalog.installed_agents, &supported);
     let mut plan = Plan {
         eligible_targets: agent::mcp_agents()
             .map(AgentAdapter::key)
-            .filter(|key| eligible.contains(key))
+            .filter(|key| manifest.agents.contains(*key))
             .collect(),
         ..Plan::default()
     };
@@ -667,6 +647,18 @@ mod capability_tests {
     use crate::agent::mcp_capabilities::Mapping;
 
     #[test]
+    fn only_selected_builtin_adapters_are_targets() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = root.path().join("registry");
+        let mut manifest = Manifest::new(["codex".into(), "unknown".into()].into());
+        let targets =
+            |manifest: &Manifest| plan(root.path(), &registry, manifest, &[]).eligible_targets;
+        assert_eq!(targets(&manifest), ["codex"].into());
+        manifest.agents.remove("codex");
+        assert!(targets(&manifest).is_empty());
+    }
+
+    #[test]
     fn one_target_can_render_stdio_and_block_unverified_bearer() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("agent-env");
@@ -691,17 +683,13 @@ bearer_token_env_var = "FIXTURE_TOKEN"
         )
         .unwrap();
         let registry = registry::RegistryLoad::read(&dir);
-        let catalog = Registry {
-            installed_agents: ["codex".into()].into(),
-            ..Registry::default()
-        };
 
         for (selected, creates, blocks) in [
             (&["local"][..], true, false),
             (&["remote"][..], false, true),
             (&["local", "remote"][..], true, true),
         ] {
-            let mut manifest = Manifest::new(catalog.installed_agents.clone());
+            let mut manifest = Manifest::new(["codex".into()].into());
             for id in selected {
                 manifest.mcps.enable(*id);
             }
@@ -711,7 +699,6 @@ bearer_token_env_var = "FIXTURE_TOKEN"
                     load: &registry,
                     manifest: &manifest,
                     focus: None,
-                    catalog: &catalog,
                 },
                 Ok(State::default()),
                 |_| Capabilities {
@@ -760,11 +747,7 @@ bearer_token_env_var = "FIXTURE_TOKEN"
         };
         write_reg("agent-mail");
 
-        let catalog = Registry {
-            installed_agents: ["codex".into(), "claude_code".into()].into(),
-            ..Registry::default()
-        };
-        let mut manifest = Manifest::new(catalog.installed_agents.clone());
+        let mut manifest = Manifest::new(["codex".into(), "claude_code".into()].into());
         manifest.presets.enable("Core");
 
         let lock = match ProjectLock::try_acquire(&project, &[]).unwrap() {
@@ -772,7 +755,7 @@ bearer_token_env_var = "FIXTURE_TOKEN"
             LockOutcome::Blocked(b) => panic!("unexpected lock blocker: {b}"),
         };
 
-        let initial = plan(&project, &reg_dir, &manifest, &catalog, &[]);
+        let initial = plan(&project, &reg_dir, &manifest, &[]);
         assert!(initial.blockers.is_empty(), "{:?}", initial.blockers);
         assert!(
             apply_locked(&project, &[], &initial, Approval::None, &lock)
@@ -789,7 +772,7 @@ bearer_token_env_var = "FIXTURE_TOKEN"
 
         // Rename server in registry -> next sync atomically removes old entry and writes new one.
         write_reg("mail-hub");
-        let rename = plan(&project, &reg_dir, &manifest, &catalog, &[]);
+        let rename = plan(&project, &reg_dir, &manifest, &[]);
         assert!(rename.blockers.is_empty(), "{:?}", rename.blockers);
         for file in &rename.files {
             assert!(

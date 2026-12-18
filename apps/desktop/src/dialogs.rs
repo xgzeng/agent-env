@@ -3,9 +3,10 @@
 use nsh_base::{dialog, theme};
 use nsh_core::prelude::*;
 
+use crate::ProjectPrompt;
 use crate::ui::{PRESSABLE, SAVE_FOREGROUND, SAVE_SURFACE};
 use crate::{Destination, RegistryPrompt, Ui, Workspace, action, missing_kind, registry};
-use agent_env::project::Confirmation;
+use agent_env::project::Manifest;
 
 fn modal_dialog(
     title: &'static str,
@@ -25,27 +26,43 @@ fn modal_dialog(
 pub(crate) fn apply_prompt(
     ui: &Ui,
     state: &Workspace,
-    confirmation: &Confirmation,
+    prompt: &ProjectPrompt,
 ) -> impl IntoElement + use<> {
-    let title = "Apply over local changes?";
+    let (title, label) = match prompt {
+        ProjectPrompt::Initialize(_) => ("Initialize project?", "Initialize and open"),
+        ProjectPrompt::Apply(confirmation) if confirmation.creates_manifest() => {
+            ("Initialize project and apply changes?", "Apply")
+        }
+        ProjectPrompt::Apply(_) => ("Apply over local changes?", "Apply"),
+    };
     let mut panel = view()
         .test_id("apply-prompt")
         .p_5()
         .gap_2()
         .child(text(title).font_weight(FontWeight::SEMIBOLD));
-    for blocker in &confirmation.blockers {
-        let message = blocker.to_string();
-        panel =
-            panel.child(text(state.project().map_or(message.clone(), |project| {
-                project.display_message(&message)
-            })));
+    match prompt {
+        ProjectPrompt::Initialize(root) => {
+            panel = panel.child(text(format!(
+                "Create '{}' with all installed agents enabled?",
+                Manifest::path_in(root).display()
+            )));
+        }
+        ProjectPrompt::Apply(confirmation) => {
+            for blocker in &confirmation.blockers {
+                let message = blocker.to_string();
+                panel =
+                    panel.child(text(state.project().map_or(message.clone(), |project| {
+                        project.display_message(&message)
+                    })));
+            }
+        }
     }
     let confirm = ui.clone();
     let discard = ui.clone();
     let buttons = view()
         .flex_row()
         .gap_2()
-        .child(action("Apply", move || confirm.edit(Workspace::confirm)))
+        .child(action(label, move || confirm.edit(Workspace::confirm)))
         .child(action("Cancel", move || discard.edit(Workspace::cancel)));
     let cancel = ui.clone();
     modal_dialog(

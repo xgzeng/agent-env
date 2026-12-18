@@ -158,12 +158,14 @@ codex = true
 ```
 
 **Serialization & default invariants**:
-- When the file is absent, the project starts with `version = 1`, `gitignore = true`, no selected resources and all installed agents enabled. The first manifest write (including `agent-env init`) saves this selection with any requested edits. Read-only views leave the file absent.
-- In an existing manifest, `[agents]` is the complete enabled set (`BTreeSet<String>`). Missing or empty means none. Only true entries are retained and written, sorted by key. Installing an agent, refreshing, syncing or repeating `init` never adds a key. Enabling inserts a key, disabling removes it, and explicit `agents reset` replaces the set with the currently installed keys.
+- Desktop checks the selected folder on each open, including recent projects. A missing manifest triggers **Initialize and open** before navigation. The TUI prompts before entering the alternate screen. Cancellation leaves the directory untouched. The desktop only updates its active project and recent paths after success.
+- Approval covers only creation at the displayed path. Both frontends use the shared `init` request and locked replay. If a manifest appears before loading, open it without reinitializing. If it disappears, fail the open until the user can approve creation. An invalid manifest produces an error.
+- When the file is absent, the project starts with `version = 1`, `gitignore = true`, no selected resources and all installed agents enabled. After approval, the first manifest write (including `agent-env init`) saves this selection with any requested edits. Read-only views leave the file absent.
+- In an existing manifest, `[agents]` is the complete enabled set (`BTreeSet<String>`). Missing or empty means none. Only true entries are retained and written, sorted by key. Installing an agent, refreshing, syncing or repeating `init` never adds a key. Enabling inserts a supported key and disabling removes it. All supported keys are selectable regardless of host installation.
 - Unsupported schema versions (`0` or `> 1`) and unknown top-level fields fail fast with a schema/parse error.
 - Each resource section (`[presets]`, `[skills]`, `[mcps]`) is a `ToggleMap` (`BTreeMap<String, ToggleEntry>`), so keys are automatically deduplicated and sorted lexicographically for deterministic Git diffs. Empty sections are omitted on write.
 - On deserialization, each `ToggleEntry` accepts either boolean shorthand (`foo = true` / `foo = false`) or table form (`foo = { enabled = true }` / `[section.foo]\nenabled = true`). Serialization writes the canonical compact boolean form.
-- Unknown/missing presets in `[presets]` and missing skills/servers in `[skills]` / `[mcps]` are **preserved verbatim** on read/write (never silently dropped). Skill links and MCP deployment target only enabled, installed agents with the relevant capability. Unknown or unavailable enabled keys remain in the manifest during ordinary edits.
+- Unknown/missing presets in `[presets]` and missing skills/servers in `[skills]` / `[mcps]` are **preserved verbatim** on read/write (never silently dropped). Skill links and MCP deployment use enabled agents with the relevant capability, even when the executable is missing. The planner captures native inputs for every MCP adapter so an agent can be enabled in the same edit. Unknown enabled keys are preserved but ignored for deployment.
 
 ### 3.3 Private deployment state (`.agent-env.state.toml`)
 
@@ -226,7 +228,7 @@ Let:
 
 1. Resolve CLI arguments across both catalogs before planning. A shared name
    produces both edits. A `Request` contains ordered `Edit` values (`Set`,
-   `Agent`, `ResetAgents`, `Gitignore`, `Init`) and `Refresh::None`, `Items`
+   `Agent`, `Gitignore`, `Init`) and `Refresh::None`, `Items`
    or `All`. Sync has no edits. Refresh controls replacement of outdated and
    locally modified skill copies.
 2. Apply edits in memory. For both `[skills]` and `[mcps]`, `set_override`
@@ -315,7 +317,11 @@ Any violation is a **Class A unconditional hard blocker** — never bypassed by 
   lock contention, missing requested definitions, invalid required registry
   data and malformed native files. In-focus unsupported mappings, differing
   unmanaged MCP entries and recovery conflicts also block apply.
-- **Class B** requires interactive approval or CLI `--force`. Guards cover
+- **Class B** requires interactive approval or CLI `--force`. When a request
+  would write a missing manifest, the planner adds a `CreateManifest` guard
+  with its canonical project path. This guard applies regardless of focus and
+  is checked again during locked replay. It covers explicit initialization
+  and first edits from every interface. Other guards cover
   unmanaged skill collisions, foreign links, loss of local edits, embedded
   Git repositories and removal of extra native fields. Review binds the
   item and operation to the observed fingerprints. See §4.1 for deferral.
@@ -594,8 +600,7 @@ Observations from Linux x86-64 during the 2026-12-03 compatibility run:
 Skills Manager CLI 1.44.0 detected both interactive test profiles as
 installed. It reported `codex` with project skills in `.codex/skills` and
 `claude_code` with project skills in `.claude/skills`. The copied Skills
-Manager database had Codex enabled and Claude Code disabled. Deployment
-requires the agent to be both installed and enabled.
+Manager database had Codex enabled and Claude Code disabled. These host settings do not restrict project deployment.
 
 Global controls for both Antigravity clients authenticated to a loopback
 fixture with a literal test header using either `serverUrl` or `url`.
@@ -613,17 +618,16 @@ Antigravity as enabled with project skills in `.agents/skills`, but returned
 `installed = false`. Adding `~/.gemini/antigravity` as a detection control
 changed the result to `installed = true`. The tagged Skills Manager adapter
 checks that app directory unless there is a user-configured skills path
-override. For MCP, agent-env uses executable `agy` on an absolute
-`PATH` directory as the Antigravity CLI installation check and uses Skills
-Manager for the `antigravity` enablement setting. Skill symlink eligibility
-continues to use the Skills Manager catalog. See the
+override. For new manifests, agent-env checks for executable `agy` in an absolute
+`PATH` directory to determine the Antigravity default. The project's
+`[agents]` selection controls subsequent deployment. See the
 [Skills Manager 1.44.0 adapter](https://github.com/xingkongliang/skills-manager/blob/v1.44.0/src-tauri/src/core/tool_adapters.rs).
 
 agent-env generated plain stdio and unauthenticated `serverUrl` entries
 using a real Skills Manager catalog from a disposable CLI-only profile with
 `installed = false` and `enabled = true`. The signed-in Antigravity CLI
 loaded both entries after workspace trust and initialized both fixtures.
-The automated CLI fixture excludes IDE-only installs and checks that
+The automated CLI fixture checks that
 unsupported environment and HTTP references block apply.
 
 Native macOS verification ran on macOS 27.2.1 (26B131), arm64.
@@ -631,7 +635,7 @@ Native macOS verification ran on macOS 27.2.1 (26B131), arm64.
 | Client | Local version | Eligibility from Skills Manager 1.44.0 | Live result and enabled mappings |
 | --- | --- | --- | --- |
 | Codex CLI | 0.173.0 | Installed and enabled | Generated `.codex/config.toml` loaded after folder trust. Plain stdio, same-name environment forwarding, plain Streamable HTTP, bearer references, header references, and bearer with a custom header each initialized. Renamed environment references remain unsupported by the renderer. |
-| Claude Code | 2.1.332 | Installed and disabled in the local catalog | Generated `.mcp.json` loaded after folder trust and separate server approval in the disposable profile. Plain stdio, same-name and renamed environment references, plain Streamable HTTP, bearer references, header references, and bearer with a custom header each initialized. Deployment also requires global enablement in Skills Manager. |
+| Claude Code | 2.1.332 | Installed and disabled in the local catalog | Generated `.mcp.json` loaded after folder trust and separate server approval in the disposable profile. Plain stdio, same-name and renamed environment references, plain Streamable HTTP, bearer references, header references, and bearer with a custom header each initialized. |
 | Antigravity CLI | 1.5.24 | Installed and enabled | The login shell resolved `agy`. The GUI launch PATH `/usr/bin:/bin:/usr/sbin:/sbin` did not. Signed-out `agy mcp list` discovered the CLI-created global fixture and did not list the workspace fixture. Signed-in trust, stdio handoff and HTTP initialization remain unverified on macOS. |
 | Antigravity IDE | — | — | Workspace deployment remains deferred. |
 

@@ -83,6 +83,12 @@ pub struct PlannedMutation {
 }
 
 impl PlannedMutation {
+    pub fn creates_manifest(&self) -> bool {
+        self.confirmable_blockers
+            .iter()
+            .any(|b| matches!(b, ConfirmableBlocker::CreateManifest { .. }))
+    }
+
     /// Returns `true` if any operation in the plan mutates disk state.
     pub fn has_changes(&self) -> bool {
         self.manifest_changed
@@ -139,7 +145,7 @@ pub struct ProjectSnapshot {
     pub(super) manifest: Manifest,
     pub(super) state: ProjectState,
     ledger: StateLedger,
-    manifest_exists: bool,
+    pub(super) manifest_exists: bool,
     native: Option<(PathBuf, crate::project::mcp::plan::Snapshot)>,
 }
 
@@ -175,13 +181,7 @@ impl ProjectSnapshot {
         let native = registry.map(|(path, definitions)| {
             (
                 path.to_owned(),
-                crate::project::mcp::plan::Snapshot::load(
-                    root,
-                    definitions,
-                    catalog,
-                    protected,
-                    mcp,
-                ),
+                crate::project::mcp::plan::Snapshot::load(root, definitions, protected, mcp),
             )
         });
         let state = evaluate_project(
@@ -652,6 +652,12 @@ fn plan_request(
     let manifest_changed = *initial_manifest != target_manifest
         || (edit_out.ensure_manifest_saved && !manifest_exists);
 
+    if manifest_changed && !manifest_exists {
+        confirmable_blockers.push(ConfirmableBlocker::CreateManifest {
+            path: Manifest::path_in(&canonical_root),
+        });
+    }
+
     let target_state = if target_manifest == *initial_manifest {
         initial_state.clone()
     } else {
@@ -698,14 +704,10 @@ fn plan_request(
         &mut warnings,
     )?;
 
-    let mcp = snapshot.native.as_ref().map(|(path, native)| {
-        native.plan(
-            path,
-            &target_manifest,
-            catalog,
-            focus.as_ref().map(|f| &f.mcps),
-        )
-    });
+    let mcp = snapshot
+        .native
+        .as_ref()
+        .map(|(path, native)| native.plan(path, &target_manifest, focus.as_ref().map(|f| &f.mcps)));
     if let Some(plan) = &mcp {
         hard_blockers.extend(plan.blockers.iter().cloned().map(HardBlocker::new));
         confirmable_blockers.extend(plan.confirmable_blockers());

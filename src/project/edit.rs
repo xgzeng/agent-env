@@ -22,8 +22,6 @@ pub enum Edit {
     },
     /// Enable (`true`) or exclude (`false`) a coding agent for this project.
     Agent { key: String, enabled: bool },
-    /// Select all currently installed agents.
-    ResetAgents,
     /// Enable or disable managed `.gitignore` updates.
     Gitignore {
         enabled: bool,
@@ -209,12 +207,6 @@ impl Request {
         )
     }
 
-    /// Selects all currently installed agents.
-    #[must_use]
-    pub fn reset_agents() -> Self {
-        Self::from_edit(Edit::ResetAgents)
-    }
-
     /// Sets `gitignore = enabled` in `.agent-env.toml` and reconciles `.gitignore` (interactive toggle).
     #[must_use]
     pub fn set_gitignore(enabled: bool) -> Self {
@@ -367,14 +359,8 @@ pub(crate) fn apply_request(
                     manifest.gitignore = *enabled;
                 }
             }
-            Edit::ResetAgents => {
-                manifest.agents.clone_from(&ctx.catalog.installed_agents);
-                out.ensure_manifest_saved = true;
-            }
             Edit::Agent { key, enabled } => {
-                if let Err(error) =
-                    crate::agent::check_toggle_eligible(key, &ctx.catalog.installed_agents)
-                {
+                if let Err(error) = crate::agent::check_toggle_eligible(key) {
                     out.hard_blockers
                         .push(HardBlocker::new(format!("{error:#}")));
                     continue;

@@ -319,15 +319,12 @@ fn is_binary_in_dirs(name: &str, dirs: &[PathBuf]) -> bool {
 ///
 /// # Errors
 ///
-/// Rejects unknown agent keys, uninstalled agents, and agents with neither a symlink skill
+/// Rejects unknown agent keys and agents with neither a symlink skill
 /// directory nor MCP support.
-pub fn check_toggle_eligible(key: &str, installed: &BTreeSet<String>) -> Result<()> {
+pub fn check_toggle_eligible(key: &str) -> Result<()> {
     let Some(adapter) = find(key) else {
         bail!("agent '{key}' is not eligible for project control: unknown agent key");
     };
-    if !installed.contains(key) {
-        bail!("agent '{key}' is not eligible for project control: agent is not installed");
-    }
     if adapter.supports_mcp() {
         return Ok(());
     }
@@ -434,11 +431,10 @@ mod tests {
             SkillInstallDir::Canonical
         );
 
-        let installed: BTreeSet<String> = ["codex".into(), "antigravity".into()].into();
-        assert!(check_toggle_eligible("codex", &installed).is_ok());
-        assert!(check_toggle_eligible("antigravity", &installed).is_ok());
-        assert!(check_toggle_eligible("claude_code", &installed).is_err());
-        assert!(check_toggle_eligible("unknown", &installed).is_err());
+        assert!(check_toggle_eligible("codex").is_ok());
+        assert!(check_toggle_eligible("antigravity").is_ok());
+        assert!(check_toggle_eligible("claude_code").is_ok());
+        assert!(check_toggle_eligible("unknown").is_err());
 
         let patterns = mcp_staging_ignore_patterns(".agent-env-mcp-stage.");
         assert_eq!(

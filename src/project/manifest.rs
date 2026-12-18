@@ -235,6 +235,26 @@ impl Manifest {
         project_root.join(MANIFEST_FILE_NAME)
     }
 
+    /// Check the selected folder before opening an interactive project. Only a missing
+    /// file warrants initialization. A broken link or unreadable file is an error.
+    pub fn exists_in(project_root: &Path) -> Result<bool> {
+        let path = Self::path_in(project_root);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {
+                fs::metadata(&path)
+                    .with_context(|| format!("checking manifest '{}'", path.display()))?;
+                Ok(true)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !project_root.is_dir() {
+                    bail!("invalid project directory '{}'", project_root.display());
+                }
+                Ok(false)
+            }
+            Err(e) => Err(e).with_context(|| format!("checking manifest '{}'", path.display())),
+        }
+    }
+
     /// Start a new project with the installed agents selected.
     pub fn new(agents: BTreeSet<String>) -> Self {
         Self {

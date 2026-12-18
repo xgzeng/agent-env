@@ -41,10 +41,16 @@ and desktop app. Each change also repairs safe drift across the project.
 Unrelated conflicts and changes needing approval are deferred with a warning.
 Use `agent-env sync --dry-run` to review all outstanding work.
 
-When you create a project manifest with `agent-env init` or your first selection,
-`[agents]` records all currently installed agents. Agents installed later stay
-disabled until you enable them in the UI or run `agent-env agents enable <AGENT>`.
-Use `agent-env agents list` to see the available keys.
+When you open a folder without `.agent-env.toml`, the TUI and desktop app
+ask to initialize it first. Check the path, then enter `y` in the terminal
+or choose **Initialize and open** on desktop. Cancelling leaves the folder
+untouched. CLI commands also ask before creating the manifest.
+For scripts, run `agent-env init --force` before making selections.
+
+The initial `[agents]` table records installed agents. Use `agent-env agents list`
+to see all supported keys. You can enable an agent before installing it with
+`agent-env agents enable <AGENT>` or the UI. Project links and MCP configuration
+follow the saved selection even when the agent is absent.
 
 Keep `.agent-env.lock` (the advisory lock) and `.agent-env.state.toml`
 (deployment records) local. After an interruption, run `agent-env sync`

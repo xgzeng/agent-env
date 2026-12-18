@@ -2,7 +2,7 @@
 //!
 //! Blockers represent expected domain gate conditions rather than operational errors:
 //! - [`HardBlocker`] (Class A): unconditional blockers never bypassed by `--force`.
-//! - [`ConfirmableBlocker`] (Class B): fingerprinted collisions/edits/embedded-git
+//! - [`ConfirmableBlocker`] (Class B): manifest creation and fingerprinted edit
 //!   warnings bypassable via `--force` or TUI/desktop confirmation.
 
 use std::fmt;
@@ -38,10 +38,13 @@ impl fmt::Display for HardBlocker {
 
 /// Class B confirmable blockers (bypassable via TUI/desktop confirmation or CLI `--force` when no Class A blockers exist).
 ///
-/// Every variant carries a live content/target fingerprint so Phase 3a re-preflight
+/// Each warning identifies its target so the recheck
 /// under lock can verify `current_blockers.is_subset(&confirmed_blockers)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ConfirmableBlocker {
+    /// The requested edit would initialize a project.
+    CreateManifest { path: PathBuf },
+
     /// Unrecorded canonical skill directory differs from central library content.
     UnmanagedCanonicalCollision {
         skill: String,
@@ -83,24 +86,26 @@ pub enum ConfirmableBlocker {
 impl ConfirmableBlocker {
     /// Returns the skill or MCP server name associated with this blocker.
     #[must_use]
-    pub fn skill(&self) -> &str {
+    pub fn skill(&self) -> Option<&str> {
         match self {
             Self::UnmanagedCanonicalCollision { skill, .. }
             | Self::ForeignSymlinkTarget { skill, .. }
             | Self::LocalEditLoss { skill, .. }
-            | Self::EmbeddedGitRepo { skill, .. } => skill,
-            Self::McpEdit { server, .. } => server,
+            | Self::EmbeddedGitRepo { skill, .. } => Some(skill),
+            Self::McpEdit { server, .. } => Some(server),
+            Self::CreateManifest { .. } => None,
         }
     }
 
-    /// Returns the affected filesystem path associated with a skill blocker, if any.
+    /// Returns the affected filesystem path, if any.
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::UnmanagedCanonicalCollision { path, .. }
             | Self::ForeignSymlinkTarget { path, .. }
             | Self::LocalEditLoss { path, .. }
-            | Self::EmbeddedGitRepo { path, .. } => Some(path),
+            | Self::EmbeddedGitRepo { path, .. }
+            | Self::CreateManifest { path } => Some(path),
             Self::McpEdit { .. } => None,
         }
     }
@@ -109,6 +114,9 @@ impl ConfirmableBlocker {
 impl fmt::Display for ConfirmableBlocker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::CreateManifest { path } => {
+                write!(f, "Create project manifest '{}'", path.display())
+            }
             Self::UnmanagedCanonicalCollision {
                 skill,
                 path,
@@ -208,7 +216,7 @@ mod tests {
             path: PathBuf::from(".codex/skills/rust-review"),
             entry_fingerprint: "symlink:../other".to_string(),
         };
-        assert_eq!(foreign.skill(), "rust-review");
+        assert_eq!(foreign.skill(), Some("rust-review"));
         assert_eq!(
             foreign.path(),
             Some(PathBuf::from(".codex/skills/rust-review").as_path())

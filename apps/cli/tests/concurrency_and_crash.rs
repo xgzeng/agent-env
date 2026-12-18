@@ -55,8 +55,8 @@ fn acceptance_4_concurrency_locked_replay_and_tui_re_preflight() {
 
     // (a-1) Parallel CLI enable skill-a & enable skill-b: either both survive or one gets clean
     // lock contention error with zero lost updates.
-    let c1 = ws.spawn_cli(&["enable", "skill-a"]);
-    let c2 = ws.spawn_cli(&["enable", "skill-b"]);
+    let c1 = ws.spawn_cli(&["--force", "enable", "skill-a"]);
+    let c2 = ws.spawn_cli(&["--force", "enable", "skill-b"]);
     let o1 = c1.wait_with_output().unwrap();
     let o2 = c2.wait_with_output().unwrap();
     assert!(
@@ -90,14 +90,18 @@ fn acceptance_4_concurrency_locked_replay_and_tui_re_preflight() {
     )
     .unwrap();
     // CLI enables skill-a concurrently
-    assert!(ws2.run_cli(&["enable", "skill-a"]).status.success());
+    assert!(
+        ws2.run_cli(&["--force", "enable", "skill-a"])
+            .status
+            .success()
+    );
 
     // Replay merges both edits.
     let stale_out = commit_mutation_with_hook(
         &ws2.project,
         &cat2,
         &plan_b,
-        None,
+        Some(&plan_b.confirmable_blockers.iter().cloned().collect()),
         false,
         &[],
         &mut FaultHook::None,
@@ -130,7 +134,11 @@ fn acceptance_4_concurrency_locked_replay_and_tui_re_preflight() {
     };
     ws3.write_catalog_cli(&cat3);
     let reg3 = ws3.write_presets("version = 1\n[presets.P]\nskills = [\"skill-a\", \"skill-b\"]\n");
-    assert!(ws3.run_cli(&["preset", "enable", "P"]).status.success());
+    assert!(
+        ws3.run_cli(&["--force", "preset", "enable", "P"])
+            .status
+            .success()
+    );
     fs::write(
         ws3.project.join(".agents/skills/skill-a/SKILL.md"),
         "# Mod A\n",
@@ -147,7 +155,7 @@ fn acceptance_4_concurrency_locked_replay_and_tui_re_preflight() {
         } => {
             assert!(!*revised);
             assert_eq!(blockers.len(), 1);
-            assert_eq!(blockers[0].skill(), "skill-a");
+            assert_eq!(blockers[0].skill(), Some("skill-a"));
         }
         other => panic!("expected Confirm modal, got {other:?}"),
     }
@@ -164,7 +172,7 @@ fn acceptance_4_concurrency_locked_replay_and_tui_re_preflight() {
             blockers, revised, ..
         } => {
             assert!(*revised);
-            let skills: HashSet<_> = blockers.iter().map(|b| b.skill().to_string()).collect();
+            let skills: HashSet<_> = blockers.iter().filter_map(|b| b.skill()).collect();
             assert!(skills.contains("skill-a"));
             assert!(skills.contains("skill-b"));
         }
@@ -213,11 +221,12 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_staging_and_manifest_first() {
         &[],
     )
     .unwrap();
+    let approved = p_enable.confirmable_blockers.iter().cloned().collect();
     let err = commit_mutation_with_hook(
         &ws.project,
         &catalog,
         &p_enable,
-        None,
+        Some(&approved),
         false,
         &[],
         &mut FaultHook::FailManifestWrite,
@@ -237,7 +246,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_staging_and_manifest_first() {
             &ws.project,
             &catalog,
             &p_enable,
-            None,
+            Some(&approved),
             false,
             &[],
             &mut FaultHook::FailAfterNthSkill(1),
@@ -507,7 +516,7 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
         ws.write_catalog_cli(&catalog);
         let native = ws.project.join(".codex/config.toml");
         let journal_path = ws.project.join(STATE_PATH);
-        let preview = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+        let preview = plan(&ws.project, &registry, &manifest, &[]);
         assert!(preview.blockers.is_empty(), "{:?}", preview.blockers);
         assert!(!native.exists());
 
@@ -548,7 +557,7 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
             );
         }
         let before_preview = std::fs::read(&journal_path).unwrap();
-        let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+        let retry = plan(&ws.project, &registry, &manifest, &[]);
         assert_eq!(
             retry.files[0].actions[0].kind,
             if landed {
@@ -591,7 +600,7 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
         assert!(applied.failure.is_none(), "{:?}", applied.failure);
         assert!(mcp_stage(&native).is_none());
         assert!(State::load(&ws.project, &[]).unwrap().owned["codex"].contains_key("example"));
-        assert!(!plan(&ws.project, &registry, &manifest, &catalog, &[]).has_changes());
+        assert!(!plan(&ws.project, &registry, &manifest, &[]).has_changes());
     }
 }
 
@@ -627,7 +636,7 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
     manifest.mcps.enable("second");
     manifest.save(&ws.project, &[]).unwrap();
     ws.write_catalog_cli(&catalog);
-    let first = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    let first = plan(&ws.project, &registry, &manifest, &[]);
     {
         let lock = acquire_lock(&ws.project);
         let interrupted = apply_locked_with_hook(
@@ -651,7 +660,7 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
         .unwrap()
         .replace("second-command", "manual-command");
     std::fs::write(&native, &edited).unwrap();
-    let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    let retry = plan(&ws.project, &registry, &manifest, &[]);
     assert!(
         retry
             .blockers
@@ -744,13 +753,9 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
         "example",
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     );
-    let catalog = agent_env::registry::Registry {
-        installed_agents: ws.default_installed_agents(),
-        ..Default::default()
-    };
-    let mut manifest = Manifest::new(catalog.installed_agents.clone());
+    let mut manifest = Manifest::new(ws.default_installed_agents());
     manifest.mcps.enable("example");
-    let first_plan = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    let first_plan = plan(&ws.project, &registry, &manifest, &[]);
     assert_eq!(first_plan.files.len(), 2);
     assert!(first_plan.blockers.is_empty());
     let second_path = ws.project.join(".mcp.json");
@@ -777,14 +782,14 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
     assert!(state.owned.contains_key("codex"));
     assert!(!state.owned.contains_key("claude_code"));
 
-    let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    let retry = plan(&ws.project, &registry, &manifest, &[]);
     let completed = apply_locked(&ws.project, &[], &retry, Approval::None, &lock);
     assert!(completed.failure.is_none(), "{:?}", completed.failure);
     let updated: serde_json::Value =
         serde_json::from_slice(&std::fs::read(second_path).unwrap()).unwrap();
     assert_eq!(updated["unrelated"], true);
     assert_eq!(updated["mcpServers"]["example"]["command"], "fixture");
-    assert!(!plan(&ws.project, &registry, &manifest, &catalog, &[]).has_changes());
+    assert!(!plan(&ws.project, &registry, &manifest, &[]).has_changes());
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -804,14 +809,10 @@ fn mcp_retry_requires_fresh_approval_without_persisting_native_credentials() {
         "remote",
         "version = 1\ntransport = 'http'\nurl = 'https://example.test/mcp'\n",
     );
-    let catalog = agent_env::registry::Registry {
-        installed_agents: ["codex".into()].into_iter().collect(),
-        ..Default::default()
-    };
     let lock = acquire_lock(&ws.project);
-    let mut manifest = Manifest::new(catalog.installed_agents.clone());
+    let mut manifest = Manifest::new(["codex".into()].into());
     manifest.mcps.enable("remote");
-    let first = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    let first = plan(&ws.project, &registry, &manifest, &[]);
     assert!(
         apply_locked(&ws.project, &[], &first, Approval::None, &lock)
             .failure
@@ -824,7 +825,7 @@ fn mcp_retry_requires_fresh_approval_without_persisting_native_credentials() {
     );
     std::fs::write(&native, &modified).unwrap();
     manifest.mcps.disable("remote");
-    let removal = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    let removal = plan(&ws.project, &registry, &manifest, &[]);
     assert_eq!(removal.confirmable_blockers().len(), 1);
     assert!(!format!("{removal:?}").contains(literal));
     let interrupted = apply_locked_with_hook(
@@ -859,7 +860,7 @@ fn mcp_retry_requires_fresh_approval_without_persisting_native_credentials() {
             .pending
             .is_some()
     );
-    let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    let retry = plan(&ws.project, &registry, &manifest, &[]);
     assert!(!journal.contains("approved"));
     assert!(!retry.confirmable_blockers().is_empty());
     assert!(
@@ -897,17 +898,13 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
             &format!("version = 1\ntransport = 'stdio'\ncommand = '{command}'\n"),
         );
     };
-    let catalog = Registry {
-        installed_agents: ["codex".into()].into_iter().collect(),
-        ..Registry::default()
-    };
-    let mut manifest = Manifest::new(catalog.installed_agents.clone());
+    let mut manifest = Manifest::new(["codex".into()].into());
     manifest.mcps.enable("example");
     let native = ws.project.join(".codex/config.toml");
     set_definition("first");
     {
         let lock = acquire_lock(&ws.project);
-        let create = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+        let create = plan(&ws.project, &registry, &manifest, &[]);
         assert!(
             apply_locked(&ws.project, &[], &create, Approval::None, &lock)
                 .failure
@@ -917,7 +914,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
     let interrupted_update = |command| {
         set_definition(command);
         let lock = acquire_lock(&ws.project);
-        let update = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+        let update = plan(&ws.project, &registry, &manifest, &[]);
         assert_eq!(update.files[0].actions[0].kind, ActionKind::Update);
         let result = apply_locked_with_hook(
             &ws.project,
@@ -941,7 +938,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
     set_definition("second");
     {
         let lock = acquire_lock(&ws.project);
-        let update = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+        let update = plan(&ws.project, &registry, &manifest, &[]);
         let initial_bytes = fs::read_to_string(&native).unwrap();
         let obsolete = apply_locked_with_hook(
             &ws.project,
@@ -977,7 +974,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
             .contains("concurrent-edit")
     );
     {
-        let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+        let retry = plan(&ws.project, &registry, &manifest, &[]);
         assert_eq!(retry.files[0].actions[0].kind, ActionKind::Recover);
         assert!(retry.files[0].changes.is_empty());
         let lock = acquire_lock(&ws.project);
@@ -986,13 +983,13 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
                 .failure
                 .is_none()
         );
-        assert!(!plan(&ws.project, &registry, &manifest, &catalog, &[]).has_changes());
+        assert!(!plan(&ws.project, &registry, &manifest, &[]).has_changes());
     }
 
     interrupted_update("third");
     let edited = b"model = 'concurrent-edit'\n".to_vec();
     fs::write(&native, &edited).unwrap();
-    let conflict = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    let conflict = plan(&ws.project, &registry, &manifest, &[]);
     assert!(
         conflict
             .blockers
@@ -1005,7 +1002,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
     manifest.mcps.disable("example");
     {
         let lock = acquire_lock(&ws.project);
-        let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+        let retry = plan(&ws.project, &registry, &manifest, &[]);
         assert!(retry.blockers.is_empty());
         assert!(
             apply_locked(&ws.project, &[], &retry, Approval::None, &lock)
@@ -1187,11 +1184,7 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
         "example",
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     );
-    let catalog = Registry {
-        installed_agents: ["codex".into()].into_iter().collect(),
-        ..Registry::default()
-    };
-    let mut manifest = Manifest::new(catalog.installed_agents.clone());
+    let mut manifest = Manifest::new(["codex".into()].into());
     manifest.mcps.enable("example");
     let native = ws.project.join(".codex/config.toml");
     fs::create_dir(native.parent().unwrap()).unwrap();
@@ -1203,7 +1196,7 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
     fs::set_permissions(&native, fs::Permissions::from_mode(0o400)).unwrap();
 
     let lock = acquire_lock(&ws.project);
-    let first = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    let first = plan(&ws.project, &registry, &manifest, &[]);
     assert!(!format!("{first:?}").contains(literal));
     let result = apply_locked_with_hook(
         &ws.project,
@@ -1241,7 +1234,7 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
             .contains(literal)
     );
 
-    let retry = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    let retry = plan(&ws.project, &registry, &manifest, &[]);
     let result = apply_locked(&ws.project, &[], &retry, Approval::None, &lock);
     assert!(result.failure.is_none(), "{:?}", result.failure);
     assert!(!stage.exists());
@@ -1299,11 +1292,11 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
         );
         String::from_utf8(result.stdout).unwrap()
     };
-    run(&["enable", "skill-a"]);
+    run(&["--force", "enable", "skill-a"]);
     let mut manifest = Manifest::load(&ws.project).unwrap();
     manifest.mcps.enable("example");
     manifest.save(&ws.project, &[]).unwrap();
-    let preview = plan(&ws.project, &registry, &manifest, &catalog, &[]);
+    let preview = plan(&ws.project, &registry, &manifest, &[]);
     {
         let lock = acquire_lock(&ws.project);
         let interrupted = apply_locked_with_hook(

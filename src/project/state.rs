@@ -98,7 +98,7 @@ pub enum SkillProvenance {
     None,
 }
 
-/// Evaluated state for an installed built-in agent in the project.
+/// Evaluated state for a supported built-in agent in the project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentState {
     pub key: String,
@@ -204,7 +204,7 @@ pub fn evaluate_project(
     let any_missing_preset = !missing_presets.is_empty();
     let (covering_presets, effective_enabled) =
         compute_effective_skills(manifest, &resolved_presets, &preset_members);
-    let (agents, active_target_dirs) = evaluate_agents(catalog, manifest);
+    let (agents, active_target_dirs) = evaluate_agents(manifest);
 
     let local_skills_dir = project_root.join(".agents").join("skills");
     let (skill_names, local_unmanaged_candidates) = collect_skill_universe(
@@ -304,15 +304,12 @@ fn compute_effective_skills(
     (covering_presets, effective_enabled)
 }
 
-fn evaluate_agents(catalog: &Registry, manifest: &Manifest) -> (Vec<AgentState>, BTreeSet<String>) {
+fn evaluate_agents(manifest: &Manifest) -> (Vec<AgentState>, BTreeSet<String>) {
     let mut eligible_agents: Vec<(&'static dyn agent::AgentAdapter, String)> = Vec::new();
     let mut active_by_dir: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut active_target_dirs = BTreeSet::new();
 
     for adapter in agent::BUILTIN {
-        if !catalog.installed_agents.contains(adapter.key()) {
-            continue;
-        }
         let skill_dir = adapter.skill_install_dir();
         match skill_dir {
             SkillInstallDir::SymlinkDir(dir) => {

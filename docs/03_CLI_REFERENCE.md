@@ -19,7 +19,7 @@ repository subdirectory. Relative paths are resolved from the working directory.
 | --- | --- |
 | `-p <PATH>`, `--project <PATH>` | Select an existing project directory. |
 | `--skills-manager-cli <PATH>` | Override the Skills Manager executable. The lookup order is this option, `SKILLS_MANAGER_CLI`, then `$HOME/.skills-manager/bin/skills-manager-cli`. |
-| `--force` | Approve changes that require confirmation, such as replacing an edited managed skill or discarding edits to a managed MCP entry. Hard blockers still stop the command. |
+| `--force` | Approve project initialization and other guarded changes, such as replacing an edited managed skill or discarding edits to a managed MCP entry. Hard blockers still stop the command. |
 
 Use `agent-env --help` for the command list, `agent-env help <command>` or
 `agent-env <command> --help` for command options, and `agent-env -V` or `agent-env --version` for
@@ -54,6 +54,22 @@ The empty `.agent-env.lock` coordinates writers. Local deployment records live
 in `.agent-env.state.toml`. The managed ignore block covers these files,
 `.agent-env.state.toml.tmp.*`, `.agents/skills/.agent-env-*` and native
 `.agent-env-mcp-stage.*` files. Reserve these staging names for agent-env.
+
+Before creating `.agent-env.toml`, the CLI shows its path and asks for
+confirmation. This applies to `init` and any first edit that creates the file.
+Enter `y` or `yes` to proceed. The default is no. Declining leaves the project
+untouched and returns a nonzero exit status. Existing manifests skip this prompt.
+
+Running `agent-env` without a subcommand checks for the manifest before
+opening the TUI. If missing, enter `y` or `yes` and press Enter to initialize
+and open the project. Any other answer returns to the shell without changes.
+Read-only subcommands such as `status` and `list` never ask to initialize.
+
+For CLI subcommands, the prompt requires both standard input and standard error to be terminals
+and appears only when creation is the sole approval needed. Otherwise the CLI
+reports the required approvals and exits unsuccessfully unless you pass
+`--force`. For scripts, run `agent-env init --force` separately so later
+edits still stop for review if they could discard local changes.
 
 Every project edit reconciles skills and native MCP entries immediately.
 The planner repairs safe drift throughout the project. For item and preset
@@ -163,17 +179,17 @@ Review any remaining destructive changes before supplying `--force` again.
 agent-env agents list
 agent-env agents enable <AGENT>...
 agent-env agents disable <AGENT>...
-agent-env agents reset
 ```
 
-`agents list` shows project targeting, directory mappings, and shared-directory
-notes. Use the listed keys with `agents enable` to add `<agent> = true` under
-`[agents]` or `agents disable` to remove the key. An existing manifest with
-no enabled agent entries targets no agents. `agents reset` replaces the list
-with all currently installed agents, including newly installed ones.
-Eligible agents are installed locally and have a non-canonical skills directory or a
-known MCP target. For Antigravity CLI, an executable `agy` in an absolute
-directory listed in `PATH` also counts as an installation.
+`agents list` shows every supported agent, its project selection and its
+target directory. You can enable or disable `codex`, `claude_code` and
+`antigravity` even if they are absent from this machine. Unknown keys
+block the entire command.
+
+`agents enable` adds `<agent> = true` under `[agents]`. `agents disable`
+removes the key. An existing manifest with no enabled entries targets no
+agents. Installation determines only the initial defaults. Uninstalling
+an agent leaves its project links and configuration in place.
 
 Agent changes immediately reconcile managed skill symlinks and native MCP
 entries across the project. A shared skills directory keeps its links
@@ -238,14 +254,14 @@ Entries outside the managed block and Git's tracked files are preserved.
 ### init
 
 ```text
-agent-env init
+agent-env init [--force]
 ```
 
 Create a minimal `.agent-env.toml` if the project does not already have
 one. The initial manifest enables all currently installed agents and managed
 `.gitignore` updates, with no skills, presets or MCP servers selected.
 The same agent defaults apply when the first selection creates the manifest.
-Agents installed later stay disabled until explicitly enabled, for example
+Installing an agent later leaves the selection unchanged. Enable it explicitly
 with `agent-env agents enable claude_code`. Repeating `init` preserves the saved list.
 
 ## Exit status

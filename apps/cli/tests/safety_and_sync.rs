@@ -307,7 +307,11 @@ fn acceptance_3_embedded_git_protection() {
     };
     ws.write_catalog_cli(&catalog);
 
-    assert!(ws.run_cli(&["enable", "git-skill"]).status.success());
+    assert!(
+        ws.run_cli(&["--force", "enable", "git-skill"])
+            .status
+            .success()
+    );
 
     // git init and commit existing files inside .agents/skills/git-skill
     let skill_dir = ws.project.join(".agents/skills/git-skill");
@@ -457,7 +461,11 @@ fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() 
     ws.write_presets("version = 1\n[presets.P]\nskills = [\"s\"]\n");
 
     // (a) Enable P, then `enable s` leaves manifest without s in [skills] enabled
-    assert!(ws.run_cli(&["preset", "enable", "P"]).status.success());
+    assert!(
+        ws.run_cli(&["--force", "preset", "enable", "P"])
+            .status
+            .success()
+    );
     assert!(ws.run_cli(&["enable", "s"]).status.success());
     let m1 = Manifest::load(&ws.project).unwrap();
     assert!(m1.skills.is_empty());
@@ -597,7 +605,7 @@ fn gitignore_stays_synced_with_subsequent_changes_until_removed() {
     ws.write_catalog_cli(&catalog);
 
     // Default `gitignore = true` automatically creates and populates `.gitignore` on first enable.
-    assert!(ws.run_cli(&["enable", "alpha"]).status.success());
+    assert!(ws.run_cli(&["--force", "enable", "alpha"]).status.success());
     assert!(Manifest::load(&ws.project).unwrap().gitignore);
     let gi1 = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
     assert!(gi1.contains("/.agents/skills/alpha/"));
@@ -652,7 +660,11 @@ fn focused_enable_repairs_clean_drift_but_defers_unrelated_edit_loss_even_with_f
         ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
-    assert!(ws.run_cli(&["enable", "edited", "clean"]).status.success());
+    assert!(
+        ws.run_cli(&["--force", "enable", "edited", "clean"])
+            .status
+            .success()
+    );
     let local = ws.project.join(".agents/skills/edited/SKILL.md");
     fs::write(&local, "local changes").unwrap();
     fs::write(
@@ -693,7 +705,7 @@ fn new_installations_wait_for_project_opt_in_for_skills_and_mcp() {
         );
     };
     let agents = || Manifest::load(&ws.project).unwrap().agents;
-    run(&["init"]);
+    run(&["init", "--force"]);
     assert_eq!(agents(), catalog.installed_agents);
     ws.install_agent_stubs(&ws.default_installed_agents());
     run(&["init"]);
@@ -719,9 +731,28 @@ fn new_installations_wait_for_project_opt_in_for_skills_and_mcp() {
             .unwrap()
             .contains("[agents]")
     );
-    run(&["agents", "reset"]);
-    assert_eq!(agents(), ws.default_installed_agents());
+    ws.install_agent_stubs(&Default::default());
+    let listing = ws.run_cli(&["agents", "list"]);
+    assert!(listing.status.success());
+    let text = String::from_utf8(listing.stdout).unwrap();
+    for key in ["codex", "claude_code", "antigravity"] {
+        assert!(text.contains(key), "{text}");
+    }
+    assert!(
+        !ws.run_cli(&["agents", "enable", "claude_code", "unknown-agent"])
+            .status
+            .success()
+    );
+    assert!(agents().is_empty());
+    run(&["agents", "enable", "claude_code"]);
+    assert_eq!(agents(), ["claude_code".into()].into());
     assert!(link.is_symlink());
+    assert!(fs::read_to_string(&native).unwrap().contains("fixture"));
+    run(&["sync"]);
+    assert!(link.is_symlink());
+    run(&["agents", "disable", "claude_code"]);
+    assert!(!link.is_symlink());
+    assert!(agents().is_empty());
 }
 
 #[test]
@@ -731,7 +762,11 @@ fn first_selection_with_no_installed_agents_keeps_future_agents_disabled() {
         skills: Registry::index_skills([ws.add_central_skill("review", "# Review")]),
         ..Registry::default()
     });
-    assert!(ws.run_cli(&["enable", "review"]).status.success());
+    assert!(
+        ws.run_cli(&["--force", "enable", "review"])
+            .status
+            .success()
+    );
     assert!(Manifest::path_in(&ws.project).is_file());
     ws.install_agent_stubs(&ws.default_installed_agents());
     assert!(ws.run_cli(&["sync"]).status.success());

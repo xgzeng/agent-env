@@ -20,6 +20,15 @@ use super::events::{handle_key_event, handle_mouse_event};
 use super::ui::{MouseTargets, draw_with_mouse_targets, render_to_test_buffer};
 use super::{KEYBOARD_ENHANCED, TERMINAL_ACTIVE, restore_terminal_state};
 
+fn confirm_initialization(app: &mut AppState) {
+    assert!(
+        matches!(&app.modal, ModalState::Confirm { plan, blockers, .. } if plan.creates_manifest() && blockers.len() == 1)
+    );
+    assert!(!Manifest::path_in(app.project.root()).exists());
+    handle_key_event(app, key(KeyCode::Char('y')));
+    assert!(Manifest::path_in(app.project.root()).exists());
+}
+
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent::new(code, KeyModifiers::NONE)
 }
@@ -179,6 +188,7 @@ fn filter_text_box_supports_click_focus_and_edits_at_the_caret() {
     assert_eq!(app.search_query, "skill-0012");
     handle_key_event(&mut app, key(KeyCode::Backspace));
     handle_key_event(&mut app, ctrl_key('1'));
+    confirm_initialization(&mut app);
     assert!(!app.project.manifest().agents.contains("codex"));
     assert_eq!(app.search_query, "skill-001");
     handle_key_event(&mut app, key(KeyCode::Enter));
@@ -300,6 +310,7 @@ fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
         &targets,
         click(targets.gitignore_toggle.x, targets.gitignore_toggle.y),
     );
+    confirm_initialization(&mut app);
     assert!(!app.project.manifest().gitignore);
     handle_mouse_event(
         &mut app,
@@ -605,6 +616,7 @@ fn gitignore_shortcut_applies_management_and_preserves_user_rules() {
     handle_key_event(&mut app, key(KeyCode::Char('i')));
     assert!(Manifest::load(root).unwrap().gitignore);
     handle_key_event(&mut app, ctrl_key('g'));
+    confirm_initialization(&mut app);
     assert!(!Manifest::load(root).unwrap().gitignore);
     assert_eq!(fs::read_to_string(&gitignore).unwrap(), "target/\n");
 
@@ -637,6 +649,7 @@ fn tui_with_bad_registry_still_saves_skills_in_legacy_projects() {
             .contains("invalid MCP registry")
     );
     app.apply_change(Request::enable_skills(["skill-000"]));
+    confirm_initialization(&mut app);
     assert!(project.join(".agents/skills/skill-000/SKILL.md").exists());
     assert_eq!(Manifest::load(&project).unwrap().version, 1);
 }
@@ -750,6 +763,7 @@ fn partial_apply_replays_targeted_updates_after_selections_reach_disk() {
     let mut app = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(tmp.path().join("registry"));
     app.apply_change(Request::enable_skills(["skill-001"]));
+    confirm_initialization(&mut app);
     fs::write(&central, "version two").unwrap();
     app.refresh_local().unwrap();
     app.apply_change_with_hook(
@@ -889,6 +903,7 @@ fn app_state_key_handling_search_filters_and_revised_confirmation() {
         "skill-000".into(),
         Some(true),
     );
+    confirm_initialization(&mut app);
     assert!(app.project.state().effective_enabled.contains("skill-000"));
     let local_md = proj.join(".agents/skills/skill-000/SKILL.md");
     fs::write(&local_md, "# Modified v1\n").unwrap();
@@ -936,7 +951,15 @@ fn tui_applies_item_and_agent_toggles_before_quitting() {
     let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(write_core_registry(tmp.path(), 10));
 
+    handle_key_event(&mut app, key(KeyCode::Char(' ')));
+    assert!(matches!(app.modal, ModalState::Confirm { .. }));
+    handle_key_event(&mut app, key(KeyCode::Enter));
+    handle_key_event(&mut app, key(KeyCode::Char(' ')));
+    assert!(matches!(app.modal, ModalState::Confirm { .. }));
+    handle_key_event(&mut app, key(KeyCode::Esc));
+    assert_eq!(fs::read_dir(&proj).unwrap().count(), 0);
     handle_key_event(&mut app, key(KeyCode::Char(' '))); // enable Core
+    confirm_initialization(&mut app);
     assert_eq!(
         Manifest::load(&proj)
             .unwrap()
@@ -989,6 +1012,7 @@ fn repair_key_also_repairs_unrelated_missing_links() {
     app.set_mcp_registry_path(write_core_registry(tmp.path(), 10));
 
     handle_key_event(&mut app, key(KeyCode::Char(' '))); // enable Core
+    confirm_initialization(&mut app);
     let first = proj.join(".claude/skills/skill-000");
     let second = proj.join(".claude/skills/skill-001");
     fs::remove_file(&first).unwrap();
@@ -1202,6 +1226,7 @@ fn status_line_explains_selected_preset_skill_agent_and_empty_state() {
 
     // 4. Enable Core preset -> Preset status shows Enabled, skill-000 shows Enabled (In Sync) + preset + global
     app.apply_change(Request::enable_presets(["Core"]));
+    confirm_initialization(&mut app);
     app.selected_idx = 0;
     let row = status_row(&app);
     assert!(row.contains("Preset Core"), "got: {row}");
@@ -1349,14 +1374,13 @@ fn status_line_explains_selected_preset_skill_agent_and_empty_state() {
         "got: {toggled_agents}"
     );
 
-    // Empty agent list shows canonical-only note.
+    // Without host executables the controls still show every supported agent.
     let empty_app = AppState::new_with_protected(&proj, Registry::default(), None, vec![]).unwrap();
     let empty_buf = render_to_test_buffer(&empty_app, 100, 24);
     let empty_agents = row_text(&empty_buf, empty_buf.area.height - 4);
-    assert!(
-        empty_agents.contains("Canonical only (.agents/skills/)"),
-        "got: {empty_agents}"
-    );
+    for label in ["○ 1 Codex", "● 2 Claude Code", "○ 3 Antigravity"] {
+        assert!(empty_agents.contains(label), "got: {empty_agents}");
+    }
 
     // 9. Empty search results -> No selection message
     handle_key_event(&mut app, key(KeyCode::Char('/')));

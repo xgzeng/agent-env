@@ -27,6 +27,12 @@ pub struct Confirmation {
     pub blockers: Vec<ConfirmableBlocker>,
 }
 
+impl Confirmation {
+    pub fn creates_manifest(&self) -> bool {
+        self.plan.creates_manifest()
+    }
+}
+
 /// Diagnostics and native deployment differences observed when opening or refreshing.
 pub struct ProjectStatus {
     pub warnings: Vec<String>,
@@ -127,6 +133,33 @@ impl Project {
             reload_skills: false,
             status,
         })
+    }
+
+    /// Complete an interactive open before displaying the project. Approval covers
+    /// only creation at the path shown, even if replay discovers other changes.
+    pub fn finish_open(&mut self, approved_manifest: Option<PathBuf>) -> Result<(), String> {
+        if self.snapshot.manifest_exists {
+            return Ok(());
+        }
+        let path = approved_manifest
+            .ok_or("The manifest disappeared. Reopen the project to initialize it.")?;
+        let approved = HashSet::from([ConfirmableBlocker::CreateManifest { path }]);
+        let plan = self.plan(&Request::init()).map_err(|e| e.to_string())?;
+        match self.commit(&plan, Some(&approved), &mut FaultHook::None, Self::refresh)? {
+            ApplyOutcome::Applied if self.snapshot.manifest_exists => Ok(()),
+            ApplyOutcome::Applied => {
+                Err("The project manifest disappeared during initialization.".into())
+            }
+            ApplyOutcome::Confirm(review) => Err(format!(
+                "Initialization requires further review. Run agent-env init in this folder.\n{}",
+                review
+                    .blockers
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )),
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -588,6 +621,49 @@ mod tests {
     use super::*;
     use crate::ResourceKind;
     use crate::project::Manifest;
+
+    #[test]
+    fn opening_requires_approval_for_the_selected_manifest_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let installed = BTreeSet::from(["codex".to_owned()]);
+        let open = || {
+            Project::with_inputs(
+                &root,
+                Registry {
+                    installed_agents: installed.clone(),
+                    ..Registry::default()
+                },
+                None,
+                vec![],
+            )
+            .unwrap()
+        };
+        assert!(!Manifest::exists_in(&root).unwrap());
+        let mut project = open();
+        assert!(project.finish_open(None).is_err());
+        assert!(project.finish_open(Some(root.join("other"))).is_err());
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        project.finish_open(Some(Manifest::path_in(&root))).unwrap();
+        assert_eq!(Manifest::load(&root).unwrap().agents, installed);
+        assert!(Manifest::exists_in(&root).unwrap());
+        open().finish_open(None).unwrap();
+    }
+
+    #[test]
+    fn opening_preserves_a_manifest_created_while_the_prompt_was_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        assert!(!Manifest::exists_in(&root).unwrap());
+        let path = Manifest::path_in(&root);
+        let existing = "# created elsewhere\nversion = 1\ngitignore = false\n";
+        std::fs::write(&path, existing).unwrap();
+        let mut project = Project::with_inputs(&root, Registry::default(), None, vec![]).unwrap();
+        project.finish_open(Some(path.clone())).unwrap();
+        assert!(!project.manifest().gitignore);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), existing);
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+    }
 
     #[test]
     fn projects_share_definitions_but_resolve_selections_independently() {

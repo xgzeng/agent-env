@@ -237,7 +237,7 @@ pub fn format_preset_list(
 pub fn format_agents_list(state: &ProjectState) -> String {
     let mut out = String::from("Canonical directory: .agents/skills (always deployed)\n");
     if state.agents.is_empty() {
-        out.push_str("No installed & globally-enabled non-canonical agents.\n");
+        out.push_str("No supported agents.\n");
         return out;
     }
     for agent in &state.agents {
@@ -385,7 +385,7 @@ pub fn format_hard_blockers(blockers: &[HardBlocker]) -> String {
 
 /// Formats Class B confirmable blockers with explicit `--force` guidance.
 pub fn format_confirmable_blockers(blockers: &[ConfirmableBlocker]) -> String {
-    let mut out = String::from("Confirmation required before overwriting/deleting:\n");
+    let mut out = String::from("Confirmation required before applying changes:\n");
     for b in blockers {
         let _ = writeln!(out, "  - {b}");
     }

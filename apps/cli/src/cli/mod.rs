@@ -4,6 +4,7 @@ pub mod render;
 
 use std::collections::HashMap;
 use std::env;
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::anyhow;
@@ -33,7 +34,7 @@ pub struct Cli {
     )]
     pub skills_manager_cli: Option<PathBuf>,
 
-    /// Confirm Class B destructive/overwriting guards (never bypasses Class A hard blockers).
+    /// Approve manifest creation and destructive changes. Hard blockers still apply.
     #[arg(long, global = true)]
     pub force: bool,
 
@@ -122,7 +123,7 @@ pub enum Command {
         remove: bool,
     },
 
-    /// Create a missing project manifest with all installed agents enabled.
+    /// Confirm creation of a missing project manifest with all installed agents enabled.
     Init,
 }
 
@@ -144,20 +145,18 @@ pub enum PresetCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum AgentsCommand {
-    /// List installed agents, project selections and target directories.
+    /// List supported agents, project selections and target directories.
     List,
     /// Remove agents from the project’s enabled list.
     Disable {
         #[arg(required = true)]
         agents: Vec<String>,
     },
-    /// Enable installed agents for this project.
+    /// Enable supported agents for this project.
     Enable {
         #[arg(required = true)]
         agents: Vec<String>,
     },
-    /// Replace the project agent list with all currently installed agents.
-    Reset,
 }
 
 struct CliContext {
@@ -165,13 +164,40 @@ struct CliContext {
     force: bool,
 }
 
+pub(crate) fn confirm_initialization(path: &Path) -> anyhow::Result<bool> {
+    anyhow::ensure!(
+        io::stdin().is_terminal() && io::stderr().is_terminal(),
+        "Initialization requires an interactive terminal. Run agent-env init --force to create '{}'.",
+        path.display()
+    );
+    eprint!("Create project manifest '{}'? [y/N] ", path.display());
+    io::stderr().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
 impl CliContext {
     fn execute(
         &mut self,
         plan: &agent_env::project::PlannedMutation,
     ) -> anyhow::Result<CommitOutcome> {
+        let mut approved = None;
+        if !self.force
+            && plan.hard_blockers.is_empty()
+            && let [blocker @ agent_env::blocker::ConfirmableBlocker::CreateManifest { path }] =
+                plan.confirmable_blockers.as_slice()
+        {
+            if !confirm_initialization(path)? {
+                return Err(anyhow!("Project initialization cancelled."));
+            }
+            approved = Some([blocker.clone()].into());
+        }
         self.project
-            .execute(plan, None, self.force, &mut FaultHook::None)
+            .execute(plan, approved.as_ref(), self.force, &mut FaultHook::None)
     }
 }
 
@@ -190,7 +216,7 @@ pub fn run() -> anyhow::Result<()> {
     }
     let project_root = resolve_project_root(cli.project.as_deref(), &cwd)?;
     if let Some(Command::Relinquish { agent, id }) = &cli.command {
-        let protected = Registry::detect_agents_only().default_protected_paths();
+        let protected = Registry::default().default_protected_paths();
         let approval = if cli.force {
             Approval::Confirmed
         } else {
@@ -258,7 +284,6 @@ fn dispatch(ctx: &mut CliContext, command: Command) -> anyhow::Result<()> {
             let request = match action {
                 AgentsCommand::Disable { agents } => Request::disable_agents(agents),
                 AgentsCommand::Enable { agents } => Request::enable_agents(agents),
-                AgentsCommand::Reset => Request::reset_agents(),
                 AgentsCommand::List => unreachable!(),
             };
             exec_and_print(ctx, request, true)

@@ -47,10 +47,16 @@ pub(super) fn render_confirm_modal(
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "[y / Enter] Apply    [n / Esc] Cancel",
+        if plan.creates_manifest() {
+            "[y] Initialize and apply    [n / Esc] Cancel"
+        } else {
+            "[y / Enter] Apply    [n / Esc] Cancel"
+        },
         Style::default().fg(Color::Yellow),
     )));
-    let title = if plan
+    let title = if plan.creates_manifest() {
+        " Initialize Project? "
+    } else if plan
         .mcp
         .as_ref()
         .is_some_and(agent_env::project::mcp::plan::Plan::has_changes)
