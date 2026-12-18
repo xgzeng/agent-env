@@ -2,22 +2,9 @@
 
 use crate::agent::AgentAdapter;
 
-/// Verified MCP transport / credential forwarding shape.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mapping {
-    Stdio,
-    StdioIdentity,
-    StdioRename,
-    Http,
-    HttpBearer,
-    HttpHeaders,
-    HttpBearerAndHeaders,
-}
-
 /// Platform-verified MCP capabilities reported by an [`AgentAdapter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
-    pub mappings: &'static [Mapping],
     pub removal: bool,
     pub recovery: bool,
 }
@@ -25,7 +12,6 @@ pub struct Capabilities {
 impl Capabilities {
     /// Default empty capabilities for agents without MCP support.
     pub const UNSUPPORTED: Self = Self {
-        mappings: &[],
         removal: false,
         recovery: false,
     };

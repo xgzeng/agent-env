@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde_json::{Map, json};
 
-use crate::agent::mcp_capabilities::{Capabilities, Mapping};
+use crate::agent::mcp_capabilities::Capabilities;
 use crate::mcp::{Connection, McpServer};
 use crate::project::mcp::exec::FaultPoint;
 
@@ -25,19 +25,7 @@ const SPEC: FileMcpSpec = FileMcpSpec {
     is_connection_key,
 };
 
-const MAPPINGS: &[Mapping] = if cfg!(target_os = "linux") {
-    &[Mapping::Stdio, Mapping::Http]
-} else {
-    &[]
-};
-
-const LINUX: bool = cfg!(target_os = "linux");
-
-const CAPABILITIES: Capabilities = Capabilities {
-    mappings: MAPPINGS,
-    removal: LINUX,
-    recovery: LINUX,
-};
+const MCP_SUPPORTED_ON_PLATFORM: bool = cfg!(target_os = "linux");
 
 impl AgentAdapter for AntigravityAgent {
     fn key(&self) -> &'static str {
@@ -65,7 +53,10 @@ impl AgentAdapter for AntigravityAgent {
     }
 
     fn mcp_capabilities(&self) -> Capabilities {
-        CAPABILITIES
+        Capabilities {
+            removal: MCP_SUPPORTED_ON_PLATFORM,
+            recovery: MCP_SUPPORTED_ON_PLATFORM,
+        }
     }
 
     fn inspect_mcp(
@@ -77,16 +68,7 @@ impl AgentAdapter for AntigravityAgent {
     }
 
     fn preview_mcp_server(&self, id: &str, server: &McpServer) -> RenderOutcome<McpEntry> {
-        SPEC.preview(id, server, CAPABILITIES)
-    }
-
-    fn preview_mcp_server_with_capabilities(
-        &self,
-        id: &str,
-        server: &McpServer,
-        capabilities: Capabilities,
-    ) -> RenderOutcome<McpEntry> {
-        SPEC.preview(id, server, capabilities)
+        SPEC.preview(id, server)
     }
 
     fn apply_mcp_changes_with_hook(
@@ -96,7 +78,7 @@ impl AgentAdapter for AntigravityAgent {
         changes: &BTreeMap<String, Option<McpServer>>,
         on_fault: &mut dyn FnMut(FaultPoint) -> Result<()>,
     ) -> Result<()> {
-        SPEC.apply_changes(root, protected, changes, CAPABILITIES, on_fault)
+        SPEC.apply_changes(root, protected, changes, on_fault)
     }
 
     fn cleanup_mcp_staging(&self, root: &Path, protected: &[PathBuf]) -> Result<()> {
@@ -109,6 +91,9 @@ impl AgentAdapter for AntigravityAgent {
 }
 
 fn render_connection(connection: &Connection) -> RenderOutcome<NativeEntry> {
+    if !MCP_SUPPORTED_ON_PLATFORM {
+        return RenderOutcome::Unsupported("MCP deployment is unsupported on this platform");
+    }
     let mut fields = Map::new();
     match connection {
         Connection::Stdio { command, args, env } => {
@@ -153,4 +138,22 @@ fn is_connection_key(key: &str) -> bool {
             | "oauth"
             | "authProviderType"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_stdio_requires_linux() {
+        let connection = Connection::Stdio {
+            command: "fixture".into(),
+            args: vec![],
+            env: BTreeMap::new(),
+        };
+        assert_eq!(
+            matches!(render_connection(&connection), RenderOutcome::Rendered(_)),
+            cfg!(target_os = "linux")
+        );
+    }
 }

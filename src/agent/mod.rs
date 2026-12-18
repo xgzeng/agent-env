@@ -100,14 +100,9 @@ pub trait AgentAdapter: Send + Sync {
         false
     }
 
-    /// Platform-verified MCP capabilities (mappings, removal, recovery).
+    /// Platform support for removing and recovering managed MCP entries.
     fn mcp_capabilities(&self) -> Capabilities {
         Capabilities::UNSUPPORTED
-    }
-
-    /// Indicates whether this build has verified MCP rendering mappings for this agent.
-    fn has_verified_mcp_mappings(&self) -> bool {
-        !self.mcp_capabilities().mappings.is_empty()
     }
 
     /// Inspects the agent's current project MCP server entries.
@@ -125,17 +120,6 @@ pub trait AgentAdapter: Send + Sync {
     /// Checks whether `server` can be represented by this agent and returns its expected entry.
     fn preview_mcp_server(&self, _id: &str, _server: &McpServer) -> RenderOutcome<McpEntry> {
         RenderOutcome::Unsupported("this agent does not support MCP servers")
-    }
-
-    /// Internal capability-override preview helper for capability matrix tests.
-    #[doc(hidden)]
-    fn preview_mcp_server_with_capabilities(
-        &self,
-        id: &str,
-        server: &McpServer,
-        _capabilities: Capabilities,
-    ) -> RenderOutcome<McpEntry> {
-        self.preview_mcp_server(id, server)
     }
 
     /// Applies a batch of MCP server add/remove changes (`Some` = add/update, `None` = remove)

@@ -506,7 +506,10 @@ dangling final symlinks. Accept an absent file or a regular file at the
 destination. Recheck path type and containment under the lock and again before
 replacement. For each target file, combine all its server actions into
 one replacement. Each adapter owns its path, parser,
-connection key set, capability checks, and renderer.
+connection key set, and renderer. Preview and apply use the same renderer to
+check platform support and translate the transport and credential references.
+Removal and recovery have separate capability flags. Live compatibility
+results are recorded in §9.4.
 Patch the Codex TOML document in place in memory to preserve unrelated
 comments and formatting. Keep credential references opaque.
 
@@ -654,8 +657,8 @@ Native macOS verification ran on macOS 27.2.1 (26B131), arm64.
 Codex and Claude Code initialized the unmanaged sibling after a managed
 stdio server was removed and after a seeded interrupted removal was
 recovered. The unrelated setting survived, recovery preserved native bytes,
-and a second Sync had no recovery work. The macOS capability table enables
-rendering, removal and recovery for these two clients. Antigravity CLI
+and a second Sync had no recovery work. On macOS, both clients support
+rendering, removal and recovery. Antigravity CLI
 deployment on macOS stays gated, including removal, staging cleanup and
 relinquishment. Linux retains its existing client mappings.
 

@@ -16,7 +16,6 @@ use serde_json::{Map, Value, json};
 use toml_edit::{DocumentMut, Item, Table};
 
 use crate::agent::RenderOutcome;
-use crate::agent::mcp_capabilities::{Capabilities, Mapping};
 use crate::fs_ops::{canonicalize_project_root, generate_nonce_hex16, sync_directory};
 use crate::mcp::{Connection, McpServer, valid_id};
 use crate::project::mcp::exec::FaultPoint;
@@ -68,13 +67,8 @@ impl FileMcpSpec {
         Ok(entries)
     }
 
-    pub(super) fn preview(
-        &self,
-        id: &str,
-        server: &McpServer,
-        capabilities: Capabilities,
-    ) -> RenderOutcome<McpEntry> {
-        match self.render_entry(id, server, capabilities) {
+    pub(super) fn preview(&self, id: &str, server: &McpServer) -> RenderOutcome<McpEntry> {
+        match self.render_entry(id, server) {
             RenderOutcome::Rendered(entry) => match self.to_mcp_entry(&entry) {
                 Ok(digest) => RenderOutcome::Rendered(digest),
                 Err(_) => RenderOutcome::Unsupported(
@@ -85,50 +79,11 @@ impl FileMcpSpec {
         }
     }
 
-    fn render_entry(
-        &self,
-        id: &str,
-        server: &McpServer,
-        capabilities: Capabilities,
-    ) -> RenderOutcome<NativeEntry> {
-        use Mapping::{
-            Http, HttpBearer, HttpBearerAndHeaders, HttpHeaders, Stdio, StdioIdentity, StdioRename,
-        };
-
+    fn render_entry(&self, id: &str, server: &McpServer) -> RenderOutcome<NativeEntry> {
         if !valid_id(id) {
             return RenderOutcome::Unsupported("the server ID uses unsupported characters");
         }
-        let entry = match (self.render_connection)(&server.connection) {
-            RenderOutcome::Rendered(entry) => entry,
-            unsupported => return unsupported,
-        };
-        let supports = |mapping| capabilities.mappings.contains(&mapping);
-        let verified = match &server.connection {
-            Connection::Stdio { env, .. } if env.is_empty() => supports(Stdio),
-            Connection::Stdio { env, .. } => env.iter().all(|(dest, source)| {
-                supports(if dest == source {
-                    StdioIdentity
-                } else {
-                    StdioRename
-                })
-            }),
-            Connection::Http {
-                bearer_token_env_var,
-                header_env,
-                ..
-            } => match (bearer_token_env_var.is_some(), !header_env.is_empty()) {
-                (false, false) => supports(Http),
-                (true, false) => supports(HttpBearer),
-                (false, true) => supports(HttpHeaders),
-                (true, true) => supports(HttpBearerAndHeaders),
-            },
-        };
-        if !verified {
-            return RenderOutcome::Unsupported(
-                "this transport or credential mapping is unverified for the target and platform",
-            );
-        }
-        RenderOutcome::Rendered(entry)
+        (self.render_connection)(&server.connection)
     }
 
     fn to_mcp_entry(&self, entry: &NativeEntry) -> Result<McpEntry> {
@@ -178,7 +133,6 @@ impl FileMcpSpec {
         root: &Path,
         protected: &[PathBuf],
         changes: &BTreeMap<String, Option<McpServer>>,
-        capabilities: Capabilities,
         on_fault: &mut dyn FnMut(FaultPoint) -> Result<()>,
     ) -> Result<()> {
         let relative = Path::new(self.relative_path);
@@ -190,7 +144,7 @@ impl FileMcpSpec {
         let mut doc = NativeConfig::parse(self, live.as_deref())?;
         for (id, server) in changes {
             match server {
-                Some(server) => match self.render_entry(id, server, capabilities) {
+                Some(server) => match self.render_entry(id, server) {
                     RenderOutcome::Rendered(desired) => doc.update(id, &desired)?,
                     RenderOutcome::Unsupported(reason) => {
                         bail!("MCP apply stopped: '{id}' cannot be rendered: {reason}");

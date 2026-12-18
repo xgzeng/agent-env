@@ -11,7 +11,6 @@ use crate::blocker::ConfirmableBlocker;
 use crate::project::manifest::Manifest;
 
 use super::journal::{EntryState, Fingerprint, OwnedEntry, PendingWrite, State};
-use crate::agent::mcp_capabilities::Capabilities;
 use crate::mcp::McpServer;
 use crate::registry::{self, Registry};
 
@@ -186,7 +185,6 @@ pub fn plan(root: &Path, registry_path: &Path, manifest: &Manifest, protected: &
             focus: None,
         },
         state,
-        AgentAdapter::mcp_capabilities,
         |adapter| adapter.inspect_mcp(root, protected),
     )
 }
@@ -247,7 +245,6 @@ impl Snapshot {
                 focus: servers,
             },
             Ok(self.state.clone()),
-            AgentAdapter::mcp_capabilities,
             |adapter| {
                 self.agents
                     .get(adapter.key())
@@ -271,7 +268,6 @@ struct PlanContext<'a> {
 fn plan_from(
     ctx: PlanContext<'_>,
     state: Result<State>,
-    capabilities: impl Fn(&'static dyn AgentAdapter) -> Capabilities,
     inspect: impl Fn(&'static dyn AgentAdapter) -> Result<InspectedAgent>,
 ) -> Plan {
     let PlanContext {
@@ -356,7 +352,6 @@ fn plan_from(
         let inputs = AgentPlanInputs {
             focus,
             adapter,
-            capabilities: capabilities(adapter),
             wants,
             owned,
             desired: &desired,
@@ -376,7 +371,6 @@ fn plan_from(
 struct AgentPlanInputs<'a> {
     focus: Option<&'a BTreeSet<String>>,
     adapter: &'static dyn AgentAdapter,
-    capabilities: Capabilities,
     wants: bool,
     owned: BTreeMap<String, OwnedEntry>,
     desired: &'a BTreeMap<String, &'a McpServer>,
@@ -401,16 +395,15 @@ fn plan_desired_server(
 ) -> Option<PlannedEntry> {
     let adapter = inputs.adapter;
     let server = inputs.desired[id];
-    let desired =
-        match adapter.preview_mcp_server_with_capabilities(id, server, inputs.capabilities) {
-            RenderOutcome::Rendered(entry) => entry,
-            RenderOutcome::Unsupported(reason) => {
-                blockers.push(entry_error(adapter, id, reason));
-                file.statuses
-                    .insert(id.to_owned(), DeploymentStatus::UnsupportedMapping);
-                return None;
-            }
-        };
+    let desired = match adapter.preview_mcp_server(id, server) {
+        RenderOutcome::Rendered(entry) => entry,
+        RenderOutcome::Unsupported(reason) => {
+            blockers.push(entry_error(adapter, id, reason));
+            file.statuses
+                .insert(id.to_owned(), DeploymentStatus::UnsupportedMapping);
+            return None;
+        }
+    };
     let before = entry_state(live);
     let fingerprint = desired.connection;
 
@@ -477,7 +470,7 @@ fn plan_removed_server(
             .insert(id.to_owned(), DeploymentStatus::MissingDefinition);
         return None;
     }
-    if !inputs.capabilities.removal {
+    if !inputs.adapter.mcp_capabilities().removal {
         blockers.push(entry_error(
             inputs.adapter,
             id,
@@ -511,7 +504,7 @@ fn plan_agent(
 ) -> Result<FilePlan> {
     let adapter = inputs.adapter;
     if inputs.owned.values().any(|entry| entry.pending.is_some()) {
-        inputs.capabilities.require_recovery(adapter)?;
+        adapter.mcp_capabilities().require_recovery(adapter)?;
     }
     let mut file = FilePlan {
         agent: adapter.key(),
@@ -619,7 +612,6 @@ fn entry_error(adapter: &dyn AgentAdapter, id: &str, message: &str) -> String {
 #[cfg(test)]
 mod capability_tests {
     use super::*;
-    use crate::agent::mcp_capabilities::Mapping;
 
     #[test]
     fn only_selected_builtin_adapters_are_targets() {
@@ -636,8 +628,9 @@ mod capability_tests {
         assert!(targets(&manifest).is_empty());
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn one_target_can_render_stdio_and_block_unverified_bearer() {
+    fn renamed_stdio_variable_is_renderable_only_for_claude_code() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("agent-env");
         std::fs::create_dir_all(registry::mcps_dir(&dir)).unwrap();
@@ -647,56 +640,31 @@ mod capability_tests {
 version = 1
 transport = "stdio"
 command = "fixture"
+env = { CHILD_TOKEN = "HOST_TOKEN" }
 "#,
         )
         .unwrap();
-        std::fs::write(
-            registry::server_path(&dir, "remote"),
-            r#"
-version = 1
-transport = "http"
-url = "http://127.0.0.1:3000"
-bearer_token_env_var = "FIXTURE_TOKEN"
-"#,
-        )
-        .unwrap();
-        let registry = registry::RegistryLoad::read(&dir);
-
-        for (selected, creates, blocks) in [
-            (&["local"][..], true, false),
-            (&["remote"][..], false, true),
-            (&["local", "remote"][..], true, true),
-        ] {
-            let mut manifest = Manifest {
-                agents: ["codex".into()].into(),
-                ..Manifest::default()
-            };
-            for id in selected {
-                manifest.mcps.enable(*id);
-            }
-            let result = plan_from(
-                PlanContext {
-                    registry_path: &dir,
-                    load: &registry,
-                    manifest: &manifest,
-                    focus: None,
-                },
-                Ok(State::default()),
-                |_| Capabilities {
-                    mappings: &[Mapping::Stdio],
-                    removal: false,
-                    recovery: false,
-                },
-                |_| Ok(BTreeMap::new()),
-            );
-            let file = &result.files[0];
-            assert_eq!(!file.changes.is_empty(), creates);
-            assert_eq!(!result.blockers.is_empty(), blocks);
-            assert_eq!(
-                file.statuses.get("remote"),
-                blocks.then_some(&DeploymentStatus::UnsupportedMapping)
-            );
-        }
+        let mut manifest = Manifest {
+            agents: ["codex".into(), "claude_code".into()].into(),
+            ..Manifest::default()
+        };
+        manifest.mcps.enable("local");
+        let result = plan(tmp.path(), &dir, &manifest, &[]);
+        assert_eq!(result.blockers.len(), 1);
+        assert!(result.blockers[0].contains("codex"));
+        let file = |agent| {
+            result
+                .files
+                .iter()
+                .find(|file| file.agent == agent)
+                .unwrap()
+        };
+        assert_eq!(
+            file("codex").statuses["local"],
+            DeploymentStatus::UnsupportedMapping
+        );
+        assert!(file("codex").changes.is_empty());
+        assert!(file("claude_code").changes.contains_key("local"));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

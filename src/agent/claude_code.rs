@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde_json::{Map, json};
 
-use crate::agent::mcp_capabilities::{Capabilities, Mapping};
+use crate::agent::mcp_capabilities::Capabilities;
 use crate::mcp::{Connection, McpServer};
 use crate::project::mcp::exec::FaultPoint;
 
@@ -25,27 +25,7 @@ const SPEC: FileMcpSpec = FileMcpSpec {
     is_connection_key,
 };
 
-const MAPPINGS: &[Mapping] = if cfg!(any(target_os = "linux", target_os = "macos")) {
-    &[
-        Mapping::Stdio,
-        Mapping::StdioIdentity,
-        Mapping::StdioRename,
-        Mapping::Http,
-        Mapping::HttpBearer,
-        Mapping::HttpHeaders,
-        Mapping::HttpBearerAndHeaders,
-    ]
-} else {
-    &[]
-};
-
-const DESKTOP: bool = cfg!(any(target_os = "linux", target_os = "macos"));
-
-const CAPABILITIES: Capabilities = Capabilities {
-    mappings: MAPPINGS,
-    removal: DESKTOP,
-    recovery: DESKTOP,
-};
+const MCP_SUPPORTED_ON_PLATFORM: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
 impl AgentAdapter for ClaudeCodeAgent {
     fn key(&self) -> &'static str {
@@ -73,7 +53,10 @@ impl AgentAdapter for ClaudeCodeAgent {
     }
 
     fn mcp_capabilities(&self) -> Capabilities {
-        CAPABILITIES
+        Capabilities {
+            removal: MCP_SUPPORTED_ON_PLATFORM,
+            recovery: MCP_SUPPORTED_ON_PLATFORM,
+        }
     }
 
     fn inspect_mcp(
@@ -85,16 +68,7 @@ impl AgentAdapter for ClaudeCodeAgent {
     }
 
     fn preview_mcp_server(&self, id: &str, server: &McpServer) -> RenderOutcome<McpEntry> {
-        SPEC.preview(id, server, CAPABILITIES)
-    }
-
-    fn preview_mcp_server_with_capabilities(
-        &self,
-        id: &str,
-        server: &McpServer,
-        capabilities: Capabilities,
-    ) -> RenderOutcome<McpEntry> {
-        SPEC.preview(id, server, capabilities)
+        SPEC.preview(id, server)
     }
 
     fn apply_mcp_changes_with_hook(
@@ -104,7 +78,7 @@ impl AgentAdapter for ClaudeCodeAgent {
         changes: &BTreeMap<String, Option<McpServer>>,
         on_fault: &mut dyn FnMut(FaultPoint) -> Result<()>,
     ) -> Result<()> {
-        SPEC.apply_changes(root, protected, changes, CAPABILITIES, on_fault)
+        SPEC.apply_changes(root, protected, changes, on_fault)
     }
 
     fn cleanup_mcp_staging(&self, root: &Path, protected: &[PathBuf]) -> Result<()> {
@@ -117,6 +91,9 @@ impl AgentAdapter for ClaudeCodeAgent {
 }
 
 fn render_connection(connection: &Connection) -> RenderOutcome<NativeEntry> {
+    if !MCP_SUPPORTED_ON_PLATFORM {
+        return RenderOutcome::Unsupported("MCP deployment is unsupported on this platform");
+    }
     let mut fields = Map::new();
     match connection {
         Connection::Stdio { command, args, env } => {
