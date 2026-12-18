@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use agent_env::mcp::registry::Transport;
+use agent_env::registry::McpTransportType;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nsh_base::{button, checkbox, theme};
 use nsh_core::element::ImageSrc;
@@ -258,10 +258,10 @@ pub(crate) fn inspect_icon(size_px: f32) -> impl IntoElement {
         .h(px(size_px))
 }
 
-pub(crate) fn transport_svg(transport: Transport, size_px: f32) -> impl IntoElement {
+pub(crate) fn transport_svg(transport: McpTransportType, size_px: f32) -> impl IntoElement {
     let icon = match transport {
-        Transport::Stdio => STDIO_ICON,
-        Transport::Http => HTTP_ICON,
+        McpTransportType::Stdio => STDIO_ICON,
+        McpTransportType::Http => HTTP_ICON,
     };
     svg(ImageSrc::svg_markup(icon))
         .w(px(size_px))
@@ -269,16 +269,18 @@ pub(crate) fn transport_svg(transport: Transport, size_px: f32) -> impl IntoElem
 }
 
 pub(crate) fn transport_tile(
-    transport: Transport,
+    transport: McpTransportType,
     box_px: f32,
     icon_px: f32,
     active: bool,
 ) -> impl IntoElement {
     let (label, bg, fg) = match (transport, active) {
-        (Transport::Stdio, true) => ("Stdio", STDIO_SURFACE, STDIO_FOREGROUND),
-        (Transport::Http, true) => ("Streamable HTTP", HTTP_SURFACE, HTTP_FOREGROUND),
-        (Transport::Stdio, false) => ("Stdio", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
-        (Transport::Http, false) => ("Streamable HTTP", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+        (McpTransportType::Stdio, true) => ("Stdio", STDIO_SURFACE, STDIO_FOREGROUND),
+        (McpTransportType::Http, true) => ("Streamable HTTP", HTTP_SURFACE, HTTP_FOREGROUND),
+        (McpTransportType::Stdio, false) => ("Stdio", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+        (McpTransportType::Http, false) => {
+            ("Streamable HTTP", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND)
+        }
     };
     view()
         .w(px(box_px))
@@ -294,12 +296,12 @@ pub(crate) fn transport_tile(
         .child(transport_svg(transport, icon_px))
 }
 
-pub(crate) fn transport_badge(transport: Transport, active: bool) -> impl IntoElement {
+pub(crate) fn transport_badge(transport: McpTransportType, active: bool) -> impl IntoElement {
     let (label, bg, fg) = match (transport, active) {
-        (Transport::Stdio, true) => ("STDIO", STDIO_SURFACE, STDIO_FOREGROUND),
-        (Transport::Http, true) => ("HTTP", HTTP_SURFACE, HTTP_FOREGROUND),
-        (Transport::Stdio, false) => ("STDIO", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
-        (Transport::Http, false) => ("HTTP", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+        (McpTransportType::Stdio, true) => ("STDIO", STDIO_SURFACE, STDIO_FOREGROUND),
+        (McpTransportType::Http, true) => ("HTTP", HTTP_SURFACE, HTTP_FOREGROUND),
+        (McpTransportType::Stdio, false) => ("STDIO", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+        (McpTransportType::Http, false) => ("HTTP", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
     };
     super::primitives::pill_badge(label, bg, fg)
 }

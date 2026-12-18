@@ -1,7 +1,7 @@
 //! Overview tab for the live MCP server inspector.
 
 use agent_env::mcp::probe::{InspectedCapabilities, InspectionReport};
-use agent_env::mcp::registry::{Connection, Server};
+use agent_env::registry::{Connection, McpServer};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -26,7 +26,10 @@ fn capability_badge(
     ui::pill_badge(text_label, bg, fg)
 }
 
-pub(super) fn overview_tab(server: &Server, report: &InspectionReport) -> impl IntoElement + use<> {
+pub(super) fn overview_tab(
+    server: &McpServer,
+    report: &InspectionReport,
+) -> impl IntoElement + use<> {
     let mut stack = view().gap_3();
 
     let mut info_card = ui::section_card("Server info");

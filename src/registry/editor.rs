@@ -16,11 +16,11 @@ use rustix::io::Errno;
 use uuid::Uuid;
 
 use super::{
-    Connection, MCPS_DIR, PRESETS_FILE, Preset, Registry, Server, Transport, encode_presets,
-    encode_server, list_toml_filenames, parse_presets_bytes, parse_server_bytes, valid_id,
-    valid_preset_name,
+    Connection, MCPS_DIR, McpServer, McpTransportType, PRESETS_FILE, Preset, Registry,
+    encode_presets, encode_server, list_toml_filenames, parse_presets_bytes, parse_server_bytes,
+    valid_id, valid_preset_name,
 };
-use crate::skills_manager::ImportedPreset;
+use crate::registry::ImportedPreset;
 
 const LOCK_FILE: &str = "registry.lock";
 const PRIVATE: Mode = Mode::RUSR.union(Mode::WUSR);
@@ -53,9 +53,9 @@ pub enum ImportConflict {
 #[derive(Clone)]
 pub enum Edit<'a> {
     /// Save a new or existing server (renaming `mcps/<old>.toml` and updating preset references when the name changes).
-    Server(Option<&'a str>, Server),
+    Server(Option<&'a str>, McpServer),
     /// Create a server with an available default name and a placeholder connection.
-    AddServer(Transport),
+    AddServer(McpTransportType),
     /// Create an empty preset with an available default name.
     AddPreset,
     /// Update the name and description of an existing preset (re-keying `[presets.<name>]` when renamed).
@@ -166,7 +166,7 @@ impl Drop for TempFileGuard<'_> {
 pub struct Snapshot {
     dir: PathBuf,
     disk: DiskState,
-    registry: Registry,
+    registry: std::sync::Arc<Registry>,
 }
 
 impl Snapshot {
@@ -181,14 +181,14 @@ impl Snapshot {
             return Ok(Self {
                 dir: dir.to_owned(),
                 disk: DiskState::default(),
-                registry: Registry::default(),
+                registry: Default::default(),
             });
         };
         let (disk, registry) = read_and_parse_dir(&root_fd)?;
         Ok(Self {
             dir: dir.to_owned(),
             disk,
-            registry,
+            registry: registry.into(),
         })
     }
 
@@ -249,7 +249,7 @@ impl Snapshot {
                 CandidateOutcome::Rejected(msg) => return Ok(SaveOutcome::Rejected(msg)),
             },
         };
-        if registry == self.registry {
+        if registry == *self.registry {
             return Ok(SaveOutcome::Saved {
                 snapshot: self.clone(),
                 created,
@@ -263,7 +263,7 @@ impl Snapshot {
                     snapshot: Self {
                         dir: self.dir.clone(),
                         disk: refreshed,
-                        registry,
+                        registry: registry.into(),
                     },
                     created,
                 })
@@ -688,12 +688,12 @@ fn read_and_parse_dir(root_fd: &File) -> Result<(DiskState, Registry)> {
         }
         let server = parse_server_bytes(stem, &rev.bytes)
             .map_err(|reason| anyhow!("Invalid MCP server '{stem}'. {reason}."))?;
-        registry.servers.insert(stem.to_owned(), server);
+        registry.mcp_servers.insert(stem.to_owned(), server);
     }
     Ok((disk, registry))
 }
 
-fn encode_and_verify_server(server: &Server) -> std::result::Result<Vec<u8>, String> {
+fn encode_and_verify_server(server: &McpServer) -> std::result::Result<Vec<u8>, String> {
     let bytes = encode_server(server)
         .map_err(|_| "Could not encode the MCP server definition.".to_owned())?;
     match parse_server_bytes(&server.name, &bytes) {
@@ -724,7 +724,7 @@ fn candidate(original: &Registry, edit: Edit<'_>) -> CandidateOutcome {
     match edit {
         Edit::Server(existing_id, mut server) => {
             if let Some(old_name) = existing_id {
-                let Some(saved) = registry.servers.get(old_name) else {
+                let Some(saved) = registry.mcp_servers.get(old_name) else {
                     return CandidateOutcome::Stale;
                 };
                 if saved.connection.transport() != server.connection.transport() {
@@ -736,7 +736,7 @@ fn candidate(original: &Registry, edit: Edit<'_>) -> CandidateOutcome {
             let name = match unique_server_name_ci(
                 &server.name,
                 registry
-                    .servers
+                    .mcp_servers
                     .keys()
                     .filter(|key| existing_id.is_none_or(|old| key.as_str() != old))
                     .map(String::as_str),
@@ -752,17 +752,17 @@ fn candidate(original: &Registry, edit: Edit<'_>) -> CandidateOutcome {
 
             match existing_id {
                 None => {
-                    registry.servers.insert(name.clone(), server);
+                    registry.mcp_servers.insert(name.clone(), server);
                     created = Some(name.clone());
                     server_op = ServerDiskOp::Create { name, bytes };
                 }
                 Some(old_name) if old_name == name => {
-                    registry.servers.insert(name.clone(), server);
+                    registry.mcp_servers.insert(name.clone(), server);
                     server_op = ServerDiskOp::Update { name, bytes };
                 }
                 Some(old_name) => {
-                    registry.servers.remove(old_name);
-                    registry.servers.insert(name.clone(), server);
+                    registry.mcp_servers.remove(old_name);
+                    registry.mcp_servers.insert(name.clone(), server);
                     for preset in registry.presets.values_mut() {
                         if preset.mcps.remove(old_name) {
                             preset.mcps.insert(name.clone());
@@ -778,17 +778,20 @@ fn candidate(original: &Registry, edit: Edit<'_>) -> CandidateOutcome {
             }
         }
         Edit::AddServer(transport) => {
-            let name = next_slug_ci("new-server", registry.servers.keys().map(String::as_str));
-            let server = Server {
+            let name = next_slug_ci(
+                "new-server",
+                registry.mcp_servers.keys().map(String::as_str),
+            );
+            let server = McpServer {
                 name: name.clone(),
                 description: None,
                 connection: match transport {
-                    Transport::Stdio => Connection::Stdio {
+                    McpTransportType::Stdio => Connection::Stdio {
                         command: "false".into(),
                         args: Vec::new(),
                         env: Default::default(),
                     },
-                    Transport::Http => Connection::Http {
+                    McpTransportType::Http => Connection::Http {
                         url: "http://127.0.0.1:0/mcp".into(),
                         bearer_token_env_var: None,
                         header_env: Default::default(),
@@ -799,7 +802,7 @@ fn candidate(original: &Registry, edit: Edit<'_>) -> CandidateOutcome {
                 Ok(bytes) => bytes,
                 Err(msg) => return CandidateOutcome::Rejected(msg),
             };
-            registry.servers.insert(name.clone(), server);
+            registry.mcp_servers.insert(name.clone(), server);
             created = Some(name.clone());
             server_op = ServerDiskOp::Create { name, bytes };
         }
@@ -850,7 +853,7 @@ fn candidate(original: &Registry, edit: Edit<'_>) -> CandidateOutcome {
             enabled,
         } => {
             if let PresetMember::Mcp(server) = member
-                && !registry.servers.contains_key(server)
+                && !registry.mcp_servers.contains_key(server)
             {
                 return CandidateOutcome::Stale;
             }
@@ -930,7 +933,7 @@ fn candidate(original: &Registry, edit: Edit<'_>) -> CandidateOutcome {
                     references.join(", ")
                 ));
             }
-            if registry.servers.remove(name).is_none() {
+            if registry.mcp_servers.remove(name).is_none() {
                 return CandidateOutcome::Stale;
             }
             server_op = ServerDiskOp::Delete {
@@ -1023,10 +1026,10 @@ fn unique_preset_name<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::registry::{load, mcps_dir, presets_path, server_path};
+    use crate::registry::{load, mcps_dir, presets_path, server_path};
 
-    fn stdio(name: &str) -> Server {
-        Server {
+    fn stdio(name: &str) -> McpServer {
+        McpServer {
             name: name.into(),
             description: None,
             connection: Connection::Stdio {
@@ -1131,8 +1134,8 @@ mod tests {
         let before = fs::metadata(&server_file).unwrap().ino();
         save_ok(&five, Edit::Server(Some("Server"), stdio("Server")));
         assert_eq!(fs::metadata(&server_file).unwrap().ino(), before);
-        assert_eq!(load(&dir).unwrap().unwrap(), five.registry);
-        assert_eq!(five.registry.servers["Server"], stdio("Server"));
+        assert_eq!(load(&dir).unwrap().unwrap(), *five.registry);
+        assert_eq!(five.registry.mcp_servers["Server"], stdio("Server"));
     }
 
     #[test]
@@ -1162,8 +1165,8 @@ mod tests {
 
         // Case-only rename Beta -> beta.
         let (snap, _) = save_ok(&snap, Edit::Server(Some("Beta"), stdio("beta")));
-        assert!(snap.registry().servers.contains_key("beta"));
-        assert!(!snap.registry().servers.contains_key("Beta"));
+        assert!(snap.registry().mcp_servers.contains_key("beta"));
+        assert!(!snap.registry().mcp_servers.contains_key("Beta"));
         assert!(snap.registry().presets[&preset].mcps.contains("beta"));
         assert_eq!(load(&dir).unwrap().unwrap(), *snap.registry());
 
@@ -1178,7 +1181,7 @@ mod tests {
         );
         let (snap, _) = save_ok(&snap, Edit::DeleteServer("beta"));
         assert!(mcps_dir(&dir).is_dir());
-        assert!(snap.registry().servers.is_empty());
+        assert!(snap.registry().mcp_servers.is_empty());
         assert_eq!(load(&dir).unwrap().unwrap(), *snap.registry());
     }
 
@@ -1188,7 +1191,7 @@ mod tests {
         let dir = temp.path().join("agent-env");
         let (registry, id) = save_ok(
             &Snapshot::read(&dir).unwrap(),
-            Edit::AddServer(Transport::Http),
+            Edit::AddServer(McpTransportType::Http),
         );
         let id = id.unwrap();
         let file = server_path(&dir, &id);
@@ -1201,8 +1204,8 @@ mod tests {
         ));
         assert_eq!(fs::read(&file).unwrap(), before);
         assert_eq!(
-            registry.registry().servers[&id].connection.transport(),
-            Transport::Http
+            registry.registry().mcp_servers[&id].connection.transport(),
+            McpTransportType::Http
         );
     }
 
@@ -1215,7 +1218,7 @@ mod tests {
         std::os::unix::fs::symlink(&config, &alias).unwrap();
         let dir = alias.join("agent-env");
         let snapshot = Snapshot::read(&dir).unwrap();
-        let server = Server {
+        let server = McpServer {
             name: "Docs".into(),
             description: None,
             connection: Connection::Http {
@@ -1227,9 +1230,12 @@ mod tests {
         let (committed, id) = save_ok(&snapshot, Edit::Server(None, server.clone()));
         let id = id.unwrap();
         let installed_dir = config.join("agent-env");
-        assert_eq!(load(&installed_dir).unwrap().unwrap().servers[&id], server);
+        assert_eq!(
+            load(&installed_dir).unwrap().unwrap().mcp_servers[&id],
+            server
+        );
 
-        let bad = Server {
+        let bad = McpServer {
             connection: Connection::Http {
                 url: "https://user:hidden@example.invalid/mcp".into(),
                 bearer_token_env_var: None,
@@ -1289,7 +1295,8 @@ mod tests {
         let dir = temp.path().join("agent-env");
         let snapshot = Snapshot::read(&dir).unwrap();
 
-        let (snapshot, Some(server_id)) = save_ok(&snapshot, Edit::AddServer(Transport::Stdio))
+        let (snapshot, Some(server_id)) =
+            save_ok(&snapshot, Edit::AddServer(McpTransportType::Stdio))
         else {
             panic!("expected created server");
         };

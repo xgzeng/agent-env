@@ -4,10 +4,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
-use agent_env::engine::{EvaluatedSkill, RepairReason, SkillProvenance, SkillStatus};
-use agent_env::library::{Kind, Row, TargetStatus};
-use agent_env::mcp::McpSelection;
 use agent_env::mcp::health::Availability;
+use agent_env::project::McpSelection;
+use agent_env::project::items::{ItemKind, ProjectItem, TargetStatus};
+use agent_env::project::{EvaluatedSkill, RepairReason, SkillProvenance, SkillStatus};
 
 use crate::tui::app::{AppState, ListItem};
 
@@ -25,7 +25,7 @@ pub(super) struct PresetCounts {
 
 pub(super) fn preset_counts(app: &AppState, name: &str, selection: &McpSelection) -> PresetCounts {
     let Some(preset) = app
-        .library_row(Kind::Preset, name)
+        .item(ItemKind::Preset, name)
         .and_then(|row| row.preset.as_ref())
     else {
         return PresetCounts::default();
@@ -34,13 +34,14 @@ pub(super) fn preset_counts(app: &AppState, name: &str, selection: &McpSelection
     let skill_active = preset
         .skills
         .iter()
-        .filter(|s| app.state.effective_enabled.contains(*s))
+        .filter(|s| app.project.state().effective_enabled.contains(*s))
         .count();
     let skill_overridden = preset
         .skills
         .iter()
         .filter(|s| {
-            app.state
+            app.project
+                .state()
                 .skills
                 .get(*s)
                 .is_some_and(|sk| matches!(sk.status, SkillStatus::DisabledOverride))
@@ -63,7 +64,7 @@ pub(super) fn preset_counts(app: &AppState, name: &str, selection: &McpSelection
         .mcps
         .iter()
         .filter(|member| {
-            app.library_row(Kind::McpServer, member)
+            app.item(ItemKind::McpServer, member)
                 .is_some_and(|server| server.repair)
         })
         .count();
@@ -94,7 +95,7 @@ pub(super) enum McpServerStatus {
 }
 
 impl McpServerStatus {
-    pub(super) fn classify(row: &Row, defined: bool) -> Self {
+    pub(super) fn classify(row: &ProjectItem, defined: bool) -> Self {
         if row.registry_unavailable {
             Self::RegistryUnavailable
         } else if !defined {
@@ -111,13 +112,13 @@ impl McpServerStatus {
             .any(|status| *status == TargetStatus::Unsupported)
         {
             Self::Unsupported
-        } else if row.draft.disabled {
+        } else if row.selection.disabled {
             Self::Override
         } else if row.repair {
             Self::NeedRepair
-        } else if row.draft.enabled && row.targets.is_empty() {
+        } else if row.selection.enabled && row.targets.is_empty() {
             Self::NoTarget
-        } else if row.draft.enabled {
+        } else if row.selection.enabled {
             Self::EnabledInSync
         } else {
             Self::Available
@@ -207,7 +208,8 @@ impl McpServerStatus {
 
 pub(super) fn mcp_server_preset_names(app: &AppState, server_id: &str) -> Vec<String> {
     let mut names: Vec<String> = app
-        .mcp_registry
+        .project
+        .registry()
         .presets
         .values()
         .filter(|preset| preset.mcps.contains(server_id))
@@ -219,12 +221,16 @@ pub(super) fn mcp_server_preset_names(app: &AppState, server_id: &str) -> Vec<St
 
 fn mcp_server_active_preset_names(app: &AppState, server_id: &str) -> Vec<String> {
     let mut names: Vec<String> = app
-        .mcp_registry
+        .project
+        .registry()
         .presets
         .iter()
         .filter(|(preset_id, preset)| {
-            (app.manifest.presets.is_enabled(preset.name.trim())
-                || app.manifest.presets.is_enabled(preset_id))
+            (app.project
+                .manifest()
+                .presets
+                .is_enabled(preset.name.trim())
+                || app.project.manifest().presets.is_enabled(preset_id))
                 && preset.mcps.contains(server_id)
         })
         .map(|(_, preset)| preset.name.trim().to_owned())
@@ -270,9 +276,10 @@ fn describe_selected_status(app: &AppState) -> SelectedStatusLine {
         ListItem::McpServer { id, .. } => describe_mcp_server_status(app, id),
         ListItem::Preset { name, .. } => describe_preset_status(app, name),
         ListItem::VirtualGroup { .. } => no_selection_status(),
-        ListItem::Skill { name, .. } => {
-            describe_skill_status(&app.state.skills[name], app.state.any_missing_preset)
-        }
+        ListItem::Skill { name, .. } => describe_skill_status(
+            &app.project.state().skills[name],
+            app.project.state().any_missing_preset,
+        ),
     }
 }
 
@@ -286,7 +293,7 @@ fn no_selection_status() -> SelectedStatusLine {
 }
 
 fn describe_preset_status(app: &AppState, name: &str) -> SelectedStatusLine {
-    let row = &app.library[&Kind::Preset][name];
+    let row = &app.items[&ItemKind::Preset][name];
     let subject = format!("Preset {}", row.label);
     if row.registry_unavailable {
         return SelectedStatusLine {
@@ -309,7 +316,7 @@ fn describe_preset_status(app: &AppState, name: &str) -> SelectedStatusLine {
 
     let counts = preset_counts(app, name, &app.mcp_selection());
     let unavailable_mcps = app
-        .library_row(Kind::Preset, name)
+        .item(ItemKind::Preset, name)
         .and_then(|r| r.preset.as_ref())
         .map(|preset| {
             let selection = app.mcp_selection();
@@ -340,7 +347,7 @@ fn describe_preset_status(app: &AppState, name: &str) -> SelectedStatusLine {
         (false, false) => "0 members".to_string(),
     };
 
-    if row.draft.enabled {
+    if row.selection.enabled {
         if counts.total == 0 {
             SelectedStatusLine {
                 subject,
@@ -416,9 +423,9 @@ fn describe_preset_status(app: &AppState, name: &str) -> SelectedStatusLine {
 }
 
 fn describe_mcp_server_status(app: &AppState, id: &str) -> SelectedStatusLine {
-    let row = &app.library[&Kind::McpServer][id];
+    let row = &app.items[&ItemKind::McpServer][id];
     let subject = format!("M {}", app.mcp_server_name(id));
-    let defined = app.mcp_registry.servers.contains_key(id);
+    let defined = app.project.registry().mcp_servers.contains_key(id);
     let deployed = row
         .targets
         .values()
@@ -429,9 +436,9 @@ fn describe_mcp_server_status(app: &AppState, id: &str) -> SelectedStatusLine {
 
     let mut parts = vec![primary];
     let active_presets = mcp_server_active_preset_names(app, id);
-    if !active_presets.is_empty() && !row.draft.disabled {
+    if !active_presets.is_empty() && !row.selection.disabled {
         parts.push(format!("via preset {}", active_presets.join(", ")));
-    } else if row.draft.direct {
+    } else if row.selection.direct {
         parts.push("explicitly enabled".to_string());
     }
     if let Some(health) = app.mcp_server_health(id) {

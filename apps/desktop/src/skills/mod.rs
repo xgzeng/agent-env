@@ -5,8 +5,8 @@ mod library;
 
 pub(crate) use detail::project_skill_page;
 
-use agent_env::mcp::registry::Registry;
-use agent_env::skills_manager::{Catalog, SkillInfo, load_catalog};
+use agent_env::registry::Registry;
+use agent_env::registry::{Skill, load_skills};
 use nsh_core::prelude::*;
 
 use crate::{Destination, Ui, ui};
@@ -43,7 +43,7 @@ pub(crate) struct Filter {
 }
 
 impl Filter {
-    pub(crate) fn matches(&self, skill: &SkillInfo, presets: &[String]) -> bool {
+    pub(crate) fn matches(&self, skill: &Skill, presets: &[String]) -> bool {
         let scope_ok = match self.scope {
             ScopeFilter::All => true,
             ScopeFilter::Global => !skill.deployed_to.is_empty(),
@@ -95,7 +95,7 @@ pub(crate) enum Page {
 
 pub(crate) struct Viewer {
     pub page: Page,
-    catalog: Result<Catalog, String>,
+    catalog: Result<Registry, String>,
 }
 
 impl Default for Viewer {
@@ -106,10 +106,10 @@ impl Default for Viewer {
 
 impl Viewer {
     pub fn new() -> Self {
-        Self::with_catalog(load_catalog(None).map_err(|e| e.to_string()))
+        Self::with_catalog(load_skills(None).map_err(|e| e.to_string()))
     }
 
-    pub fn with_catalog(catalog: Result<Catalog, String>) -> Self {
+    pub fn with_catalog(catalog: Result<Registry, String>) -> Self {
         Self {
             page: Page::Library,
             catalog,
@@ -117,10 +117,10 @@ impl Viewer {
     }
 
     pub fn reload(&mut self) {
-        self.catalog = load_catalog(None).map_err(|e| e.to_string());
+        self.catalog = load_skills(None).map_err(|e| e.to_string());
     }
 
-    pub fn catalog(&self) -> Option<&Catalog> {
+    pub fn catalog(&self) -> Option<&Registry> {
         self.catalog.as_ref().ok()
     }
 
@@ -205,13 +205,8 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn sample_skill(
-        name: &str,
-        desc: Option<&str>,
-        tags: &[&str],
-        deployed_to: &[&str],
-    ) -> SkillInfo {
-        SkillInfo {
+    fn sample_skill(name: &str, desc: Option<&str>, tags: &[&str], deployed_to: &[&str]) -> Skill {
+        Skill {
             id: format!("id-{name}"),
             name: name.into(),
             description: desc.map(str::to_owned),

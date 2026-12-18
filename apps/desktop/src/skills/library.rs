@@ -1,7 +1,7 @@
 //! Skill Library grid view and filtering controls.
 
-use agent_env::mcp::registry::Registry;
-use agent_env::skills_manager::SkillInfo;
+use agent_env::registry::Registry;
+use agent_env::registry::Skill;
 use nsh_base::{SelectItem, button, theme};
 use nsh_core::prelude::*;
 
@@ -38,7 +38,7 @@ fn preset_filter_select(presets: Vec<String>, filter: Signal<Filter>) -> impl In
     )
 }
 
-fn skill_card(ui: &Ui, skill: &SkillInfo, presets: &[String]) -> impl IntoElement + use<> {
+fn skill_card(ui: &Ui, skill: &Skill, presets: &[String]) -> impl IntoElement + use<> {
     let name = skill.name.clone();
     let description = non_empty_description(skill.description.as_deref());
     let is_global = !skill.deployed_to.is_empty();
@@ -203,9 +203,9 @@ pub(super) fn library_page(
         return scroll().flex_1().child(body);
     };
 
-    let mut skills: Vec<(SkillInfo, Vec<String>)> = catalog
+    let mut skills: Vec<(Skill, Vec<String>)> = catalog
         .skills
-        .iter()
+        .values()
         .map(|skill| {
             let presets = skill_presets(registry, &skill.name)
                 .into_iter()

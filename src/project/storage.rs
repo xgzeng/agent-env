@@ -239,8 +239,8 @@ mod tests {
     use tempfile::TempDir;
 
     use crate::fs_ops::{LockOutcome, ProjectLock};
-    use crate::ledger::StateLedger;
     use crate::mcp::journal;
+    use crate::project::ledger::StateLedger;
 
     use super::{RECOVERY_PATH, Section, checksum_line, load, recover, write_section};
 

@@ -39,13 +39,13 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
 
     let mut recent = nsh_core::prelude::view().gap(px(2.));
     for path in &state.recent {
-        let active = state.project().is_some_and(|p| &p.root == path);
+        let active = state.project().is_some_and(|p| p.root() == path);
         recent = recent.child(recent_project_row(ui, path, active));
     }
 
     let catalog = state.registry.registry();
     let skills_catalog = state.skills.catalog();
-    let server_count = catalog.map(|c| c.servers.len());
+    let server_count = catalog.map(|c| c.mcp_servers.len());
     let skill_count = skills_catalog.map(|c| c.skills.len());
     let mut presets: Vec<(String, String)> = catalog
         .into_iter()

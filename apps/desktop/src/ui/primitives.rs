@@ -1,8 +1,8 @@
 //! Shared reusable desktop UI primitives and form controls.
 
-use agent_env::library::Kind;
 use agent_env::mcp::health::{Availability, HealthEntry};
-use agent_env::mcp::registry::Transport;
+use agent_env::project::items::ItemKind;
+use agent_env::registry::McpTransportType;
 use nsh_base::{SelectEntry, SelectItem, button, input, select, switch, theme, tooltip};
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
@@ -443,14 +443,16 @@ pub(crate) fn library_item_title(name: String, is_preset: bool, enabled: bool) -
         .when(!enabled, |t| t.text_color(|| theme().muted_foreground))
 }
 
-pub(crate) fn library_kind_badge(kind: Kind, enabled: bool) -> impl IntoElement {
+pub(crate) fn library_kind_badge(kind: ItemKind, enabled: bool) -> impl IntoElement {
     let (short, full, bg, fg) = match (kind, enabled) {
-        (Kind::Preset, true) => ("P", "Preset", PRESET_BADGE_SURFACE, PRESET_BADGE_FOREGROUND),
-        (Kind::Skill, true) => ("S", "Skill", SUCCESS_SURFACE, SUCCESS_FOREGROUND),
-        (Kind::McpServer, true) => ("M", "MCP server", STDIO_SURFACE, MCP_SERVER_ENABLED),
-        (Kind::Preset, false) => ("P", "Preset", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
-        (Kind::Skill, false) => ("S", "Skill", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
-        (Kind::McpServer, false) => ("M", "MCP server", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+        (ItemKind::Preset, true) => ("P", "Preset", PRESET_BADGE_SURFACE, PRESET_BADGE_FOREGROUND),
+        (ItemKind::Skill, true) => ("S", "Skill", SUCCESS_SURFACE, SUCCESS_FOREGROUND),
+        (ItemKind::McpServer, true) => ("M", "MCP server", STDIO_SURFACE, MCP_SERVER_ENABLED),
+        (ItemKind::Preset, false) => ("P", "Preset", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+        (ItemKind::Skill, false) => ("S", "Skill", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+        (ItemKind::McpServer, false) => {
+            ("M", "MCP server", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND)
+        }
     };
     view()
         .w(px(22.0))
@@ -532,7 +534,7 @@ pub(crate) fn inline_row_field(
     label: &'static str,
     value: String,
     placeholder: &'static str,
-    leading_icon: Option<Transport>,
+    leading_icon: Option<McpTransportType>,
     change: impl Fn(&str) + 'static,
 ) -> impl IntoElement {
     let live_value = signal(value);

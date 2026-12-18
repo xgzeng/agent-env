@@ -1,7 +1,7 @@
 //! Live MCP server connectivity checks and status banners for the registry views.
 
 use agent_env::mcp::probe;
-use agent_env::mcp::registry::Server;
+use agent_env::registry::McpServer;
 use nsh_core::prelude::*;
 
 use crate::Ui;
@@ -15,7 +15,12 @@ pub(super) struct ProbeState {
     pub(super) outcome: Option<probe::ProbeOutcome>,
 }
 
-pub(super) fn start_probe(ui: &Ui, server_id: Option<String>, server_name: String, server: Server) {
+pub(super) fn start_probe(
+    ui: &Ui,
+    server_id: Option<String>,
+    server_name: String,
+    server: McpServer,
+) {
     let mut run_id = 0;
     ui.edit(|w| {
         w.registry.probe_seq += 1;

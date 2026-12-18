@@ -9,10 +9,10 @@ use ratatui::backend::TestBackend;
 use ratatui::layout::Position;
 use tempfile::TempDir;
 
-use agent_env::config::Manifest;
-use agent_env::engine::MutationIntent;
-use agent_env::engine::exec::FaultHook;
-use agent_env::skills_manager::{Catalog, SkillInfo};
+use agent_env::project::MutationIntent;
+use agent_env::project::exec::FaultHook;
+use agent_env::project::manifest::Manifest;
+use agent_env::registry::{Registry, Skill};
 
 use super::app::{AppState, ListItem, ModalState, StatusFilter, ViewMode};
 use super::events::{handle_key_event, handle_mouse_event};
@@ -59,9 +59,9 @@ fn folds_presets_without_regrouping_their_hidden_members() {
     let project = TempDir::new().unwrap();
     let root = project.path();
     let registry = root.join("agent-env");
-    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+    fs::create_dir_all(agent_env::registry::mcps_dir(&registry)).unwrap();
     fs::write(
-        agent_env::mcp::registry::presets_path(&registry),
+        agent_env::registry::presets_path(&registry),
         r#"version = 1
 [presets.Core]
 skills = ["skill-000", "skill-001", "skill-002", "skill-003"]
@@ -72,7 +72,7 @@ mcps = ["tool"]
     )
     .unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&registry, "tool"),
+        agent_env::registry::server_path(&registry, "tool"),
         "version = 1\ntransport = \"stdio\"\ncommand = \"fixture\"\n",
     )
     .unwrap();
@@ -178,13 +178,13 @@ fn filter_text_box_supports_click_focus_and_edits_at_the_caret() {
     assert_eq!(app.search_query, "skill-0012");
     handle_key_event(&mut app, key(KeyCode::Backspace));
     handle_key_event(&mut app, ctrl_key('1'));
-    assert!(app.manifest.agents.is_disabled("codex"));
+    assert!(app.project.manifest().agents.is_disabled("codex"));
     assert_eq!(app.search_query, "skill-001");
     handle_key_event(&mut app, key(KeyCode::Enter));
     assert_eq!(app.search_cursor, None);
     assert_eq!(app.search_query, "skill-001");
     handle_key_event(&mut app, ctrl_key('1'));
-    assert!(!app.manifest.agents.is_disabled("codex"));
+    assert!(!app.project.manifest().agents.is_disabled("codex"));
 }
 
 #[test]
@@ -284,8 +284,13 @@ fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
         &targets,
         click(targets.gitignore_toggle.x, targets.gitignore_toggle.y),
     );
-    assert!(!app.manifest.agents.is_disabled(&app.state.agents[0].key));
-    assert!(app.manifest.gitignore);
+    assert!(
+        !app.project
+            .manifest()
+            .agents
+            .is_disabled(&app.project.state().agents[0].key)
+    );
+    assert!(app.project.manifest().gitignore);
     app.modal = ModalState::None;
 
     // Clicking Managed .gitignore and agent chips applies toggles immediately.
@@ -294,13 +299,18 @@ fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
         &targets,
         click(targets.gitignore_toggle.x, targets.gitignore_toggle.y),
     );
-    assert!(!app.manifest.gitignore);
+    assert!(!app.project.manifest().gitignore);
     handle_mouse_event(
         &mut app,
         &targets,
         click(first_agent_rect.x, first_agent_rect.y),
     );
-    assert!(app.manifest.agents.is_disabled(&app.state.agents[0].key));
+    assert!(
+        app.project
+            .manifest()
+            .agents
+            .is_disabled(&app.project.state().agents[0].key)
+    );
 
     // Narrow terminal wraps agents onto multiple rows and preserves exact click targets.
     let mut narrow_term = Terminal::new(TestBackend::new(34, 22)).unwrap();
@@ -319,7 +329,12 @@ fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
         &narrow_targets,
         click(third_agent_rect.x, third_agent_rect.y),
     );
-    assert!(app.manifest.agents.is_disabled(&app.state.agents[2].key));
+    assert!(
+        app.project
+            .manifest()
+            .agents
+            .is_disabled(&app.project.state().agents[2].key)
+    );
 
     handle_key_event(&mut app, key(KeyCode::Char('G')));
     let targets = render(&app);
@@ -355,7 +370,7 @@ fn write_core_registry(dir: &Path, count: usize) -> std::path::PathBuf {
     let reg_dir = dir.join("agent-env");
     fs::create_dir_all(&reg_dir).unwrap();
     fs::write(
-        agent_env::mcp::registry::presets_path(&reg_dir),
+        agent_env::registry::presets_path(&reg_dir),
         format!(
             "version = 1\n[presets.Core]\ndescription = \"Core preset\"\nskills = [{}]\n",
             skills.join(", ")
@@ -365,10 +380,10 @@ fn write_core_registry(dir: &Path, count: usize) -> std::path::PathBuf {
     reg_dir
 }
 
-fn build_large_catalog(lib: &Path, agents: &[&str], num_skills: usize) -> Catalog {
+fn build_large_catalog(lib: &Path, agents: &[&str], num_skills: usize) -> Registry {
     let installed_agents: BTreeSet<String> = agents.iter().map(|s| (*s).to_string()).collect();
 
-    let skills = (0..num_skills)
+    let skills: Vec<_> = (0..num_skills)
         .map(|i| {
             let name = format!("skill-{i:03}");
             let dir = lib.join(&name);
@@ -378,7 +393,7 @@ fn build_large_catalog(lib: &Path, agents: &[&str], num_skills: usize) -> Catalo
                 format!("---\nname: {name}\n---\n# {name}\nBody line.\n"),
             )
             .unwrap();
-            SkillInfo {
+            Skill {
                 id: format!("id-{i}"),
                 name,
                 description: Some(format!("Description for skill {i}")),
@@ -400,9 +415,10 @@ fn build_large_catalog(lib: &Path, agents: &[&str], num_skills: usize) -> Catalo
         })
         .collect();
 
-    Catalog {
+    Registry {
         installed_agents,
-        skills,
+        skills: Registry::index_skills(skills),
+        ..Registry::default()
     }
 }
 
@@ -414,9 +430,9 @@ fn tui_mcp_reviews_staged_and_registry_only_actions_and_rechecks_changed_review(
     fs::create_dir(&project).unwrap();
     let registry = tmp.path().join("agent-env");
     let write_registry = |command: &str| {
-        fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+        fs::create_dir_all(agent_env::registry::mcps_dir(&registry)).unwrap();
         fs::write(
-            agent_env::mcp::registry::presets_path(&registry),
+            agent_env::registry::presets_path(&registry),
             r#"
 version = 1
 [presets.Core]
@@ -428,7 +444,7 @@ mcps = ["skill-000"]
         )
         .unwrap();
         fs::write(
-            agent_env::mcp::registry::server_path(&registry, "skill-000"),
+            agent_env::registry::server_path(&registry, "skill-000"),
             format!("version = 1\ntransport = \"stdio\"\ncommand = \"{command}\"\n"),
         )
         .unwrap();
@@ -546,7 +562,7 @@ mcps = ["skill-000"]
         .position(|item| matches!(item, ListItem::McpServer { .. }))
         .unwrap();
     handle_key_event(&mut app, key(KeyCode::Char(' ')));
-    assert!(app.manifest.mcps.is_disabled("skill-000"));
+    assert!(app.project.manifest().mcps.is_disabled("skill-000"));
     assert!(!app.mcp_selection().enabled_servers.contains("tool"));
     assert!(
         !fs::read_to_string(&native)
@@ -561,14 +577,15 @@ mcps = ["skill-000"]
     );
     let codex_digit = char::from(
         b'1' + app
-            .state
+            .project
+            .state()
             .agents
             .iter()
             .position(|agent| agent.key == "codex")
             .unwrap() as u8,
     );
     handle_key_event(&mut app, ctrl_key(codex_digit));
-    assert!(app.manifest.agents.is_disabled("codex"));
+    assert!(app.project.manifest().agents.is_disabled("codex"));
     assert!(
         Manifest::load(&project)
             .unwrap()
@@ -585,11 +602,11 @@ fn gitignore_shortcut_applies_management_and_preserves_user_rules() {
     let gitignore = root.join(".gitignore");
     let initial = format!(
         "target/\n{}\n/.agent-env.lock\n{}\n",
-        agent_env::git::GITIGNORE_START_MARKER,
-        agent_env::git::GITIGNORE_END_MARKER,
+        agent_env::project::git::GITIGNORE_START_MARKER,
+        agent_env::project::git::GITIGNORE_END_MARKER,
     );
     fs::write(&gitignore, &initial).unwrap();
-    let mut app = AppState::new_with_protected(root, Catalog::default(), None, vec![]).unwrap();
+    let mut app = AppState::new_with_protected(root, Registry::default(), None, vec![]).unwrap();
 
     handle_key_event(&mut app, key(KeyCode::Char('i')));
     assert!(Manifest::load(root).unwrap().gitignore);
@@ -601,7 +618,7 @@ fn gitignore_shortcut_applies_management_and_preserves_user_rules() {
     assert!(Manifest::load(root).unwrap().gitignore);
     let saved = fs::read_to_string(&gitignore).unwrap();
     assert!(saved.starts_with("target/\n"));
-    assert!(saved.contains(agent_env::git::GITIGNORE_START_MARKER));
+    assert!(saved.contains(agent_env::project::git::GITIGNORE_START_MARKER));
 }
 
 #[test]
@@ -612,7 +629,7 @@ fn tui_with_bad_registry_still_saves_skills_in_legacy_projects() {
     let registry = tmp.path().join("agent-env");
     fs::create_dir_all(&registry).unwrap();
     fs::write(
-        agent_env::mcp::registry::presets_path(&registry),
+        agent_env::registry::presets_path(&registry),
         "invalid private registry",
     )
     .unwrap();
@@ -637,9 +654,9 @@ fn tui_partial_result_loads_saved_selection_and_keeps_pending_deployment() {
     let project = tmp.path().join("project");
     fs::create_dir(&project).unwrap();
     let registry = tmp.path().join("agent-env");
-    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+    fs::create_dir_all(agent_env::registry::mcps_dir(&registry)).unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&registry, "tool"),
+        agent_env::registry::server_path(&registry, "tool"),
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture-tool'\n",
     )
     .unwrap();
@@ -679,7 +696,7 @@ fn empty_sync_reads_registry_again_and_detects_manifest_edit() {
     let registry = tmp.path().join("registry");
     fs::create_dir_all(&registry).unwrap();
     fs::write(
-        agent_env::mcp::registry::presets_path(&registry),
+        agent_env::registry::presets_path(&registry),
         "version = 1\n",
     )
     .unwrap();
@@ -689,9 +706,9 @@ fn empty_sync_reads_registry_again_and_detects_manifest_edit() {
     manifest.save(&root, &[]).unwrap();
     let mut app = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(registry.clone());
-    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+    fs::create_dir_all(agent_env::registry::mcps_dir(&registry)).unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&registry, "new"),
+        agent_env::registry::server_path(&registry, "new"),
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     )
     .unwrap();
@@ -866,15 +883,19 @@ fn app_state_key_handling_search_filters_and_revised_confirmation() {
     assert_eq!(app.preview_scroll, 0);
 
     app.apply_item(
-        agent_env::library::Kind::Skill,
+        agent_env::project::items::ItemKind::Skill,
         "skill-000".into(),
         Some(true),
     );
-    assert!(app.state.effective_enabled.contains("skill-000"));
+    assert!(app.project.state().effective_enabled.contains("skill-000"));
     let local_md = proj.join(".agents/skills/skill-000/SKILL.md");
     fs::write(&local_md, "# Modified v1\n").unwrap();
     app.refresh_local().unwrap();
-    app.apply_item(agent_env::library::Kind::Skill, "skill-000".into(), None);
+    app.apply_item(
+        agent_env::project::items::ItemKind::Skill,
+        "skill-000".into(),
+        None,
+    );
     assert!(matches!(
         app.modal,
         ModalState::Confirm { revised: false, .. }
@@ -900,7 +921,11 @@ fn app_state_key_handling_search_filters_and_revised_confirmation() {
         "# Modified v2 during dialog\n"
     );
 
-    app.apply_item(agent_env::library::Kind::Skill, "skill-000".into(), None);
+    app.apply_item(
+        agent_env::project::items::ItemKind::Skill,
+        "skill-000".into(),
+        None,
+    );
     handle_key_event(&mut app, key(KeyCode::Char('y')));
     assert_eq!(
         fs::read(&local_md).unwrap(),
@@ -1332,7 +1357,7 @@ fn status_line_explains_selected_preset_skill_agent_and_empty_state() {
     );
 
     // Empty agent list shows canonical-only note.
-    let empty_app = AppState::new_with_protected(&proj, Catalog::default(), None, vec![]).unwrap();
+    let empty_app = AppState::new_with_protected(&proj, Registry::default(), None, vec![]).unwrap();
     let empty_buf = render_to_test_buffer(&empty_app, 100, 24);
     let empty_agents = row_text(&empty_buf, empty_buf.area.height - 4);
     assert!(
@@ -1361,9 +1386,9 @@ fn mcp_items_render_like_skill_items_merge_presets_and_hide_uids() {
     fs::create_dir_all(&proj).unwrap();
 
     let registry = tmp.path().join("agent-env");
-    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+    fs::create_dir_all(agent_env::registry::mcps_dir(&registry)).unwrap();
     fs::write(
-        agent_env::mcp::registry::presets_path(&registry),
+        agent_env::registry::presets_path(&registry),
         r#"version = 1
 [presets.Core]
 description = "Core preset"
@@ -1377,7 +1402,7 @@ mcps = ["docs-api"]
     )
     .unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&registry, "docs-api"),
+        agent_env::registry::server_path(&registry, "docs-api"),
         r#"version = 1
 description = "Query online docs"
 transport = "http"
@@ -1387,7 +1412,7 @@ bearer_token_env_var = "DOCS_TOKEN"
     )
     .unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&registry, "local-cli"),
+        agent_env::registry::server_path(&registry, "local-cli"),
         r#"version = 1
 transport = "stdio"
 command = "mcp-cli"
@@ -1531,15 +1556,15 @@ fn tui_background_mcp_health_checks_enabled_servers_and_supports_manual_c_rechec
 
     use agent_env::mcp::health::{Availability, HealthMonitor, MonitorConfig, ProberFn};
     use agent_env::mcp::probe::ProbeOutcome;
-    use agent_env::mcp::registry::Connection;
+    use agent_env::registry::Connection;
 
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("repo");
     fs::create_dir_all(&project).unwrap();
     let registry_path = tmp.path().join("agent-env");
-    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry_path)).unwrap();
+    fs::create_dir_all(agent_env::registry::mcps_dir(&registry_path)).unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&registry_path, "live_srv"),
+        agent_env::registry::server_path(&registry_path, "live_srv"),
         r#"version = 1
 description = "Healthy MCP"
 transport = "stdio"
@@ -1548,7 +1573,7 @@ command = "ok-bin"
     )
     .unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&registry_path, "down_srv"),
+        agent_env::registry::server_path(&registry_path, "down_srv"),
         r#"version = 1
 description = "Broken MCP"
 transport = "stdio"
@@ -1563,9 +1588,9 @@ command = "broken-bin"
     .unwrap();
 
     // Provide codex so enabled server is in sync rather than NoTarget.
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ["codex".into()].into(),
-        skills: Vec::new(),
+        ..Registry::default()
     };
     let mut app = AppState::new_with_protected(&project, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(registry_path);

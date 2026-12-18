@@ -484,7 +484,7 @@ cursor = true
         assert!(!saved.contains("[agents]"));
 
         // Legacy [mcp] section is rejected
-        fs::write(&path, "version = 1\n[mcp.servers]\nfoo = true\n").unwrap();
+        fs::write(&path, "version = 1\n[mcp.mcp_servers]\nfoo = true\n").unwrap();
         let err = Manifest::load(tmp.path()).unwrap_err();
         assert!(format!("{err:#}").contains("failed to parse manifest"));
 

@@ -3,13 +3,13 @@
 use std::fmt::Write as _;
 
 use agent_env::blocker::{ConfirmableBlocker, HardBlocker};
-use agent_env::config::Manifest;
-use agent_env::engine::{
+use agent_env::project::git::GitAwareness;
+use agent_env::project::manifest::Manifest;
+use agent_env::project::{
     CommitOutcome, GitignorePlan, PlannedMutation, ProjectState, SkillOpKind, SkillProvenance,
     SkillStatus,
 };
-use agent_env::git::GitAwareness;
-use agent_env::mcp::registry::Registry;
+use agent_env::registry::Registry;
 
 /// Filter criteria for [`format_skill_list`].
 #[derive(Debug, Default, Clone, Copy)]
@@ -73,7 +73,7 @@ pub fn format_status(
     if enabled_presets.is_empty() {
         out.push_str("  (none enabled)\n");
     } else {
-        let mcp_selection = registry.map(|reg| reg.selection(manifest));
+        let mcp_selection = registry.map(|reg| manifest.mcp_selection(reg));
         for p in enabled_presets {
             if state.missing_presets.contains(p) {
                 let _ = writeln!(out, "  [!] {p} (Missing Preset)");
@@ -187,8 +187,8 @@ pub fn format_preset_list(
 ) -> String {
     let mut out = String::new();
     if let Some(reg) = registry {
-        let mcp_selection = reg.selection(manifest);
-        let mut presets: Vec<(&str, &agent_env::mcp::registry::Preset)> = reg
+        let mcp_selection = manifest.mcp_selection(reg);
+        let mut presets: Vec<(&str, &agent_env::registry::Preset)> = reg
             .presets
             .iter()
             .map(|(id, preset)| (id.as_str(), preset))
@@ -341,7 +341,7 @@ pub(super) fn format_sync_preview(plan: &PlannedMutation) -> String {
 }
 
 /// Formats MCP actions and execution summaries after a successful commit.
-pub use agent_env::engine::{format_mcp_action, format_summary};
+pub use agent_env::project::{format_mcp_action, format_summary};
 
 pub(super) fn format_mcp_plan(plan: &agent_env::mcp::plan::Plan) -> String {
     let mut output = String::new();
@@ -448,8 +448,8 @@ pub fn render_outcome(
 
 fn preset_active_counts(
     state: &ProjectState,
-    preset: &agent_env::mcp::registry::Preset,
-    mcp_selection: Option<&agent_env::mcp::McpSelection>,
+    preset: &agent_env::registry::Preset,
+    mcp_selection: Option<&agent_env::project::McpSelection>,
 ) -> (usize, usize) {
     let active_skills = preset
         .skills
@@ -465,7 +465,7 @@ fn preset_active_counts(
     )
 }
 
-fn agent_shared_note(agent: &agent_env::engine::AgentState) -> String {
+fn agent_shared_note(agent: &agent_env::project::AgentState) -> String {
     if agent.project_disabled && agent.dir_actively_linked {
         format!(
             " — disabled (shared dir {} still linked via {})",
@@ -482,7 +482,7 @@ fn agent_shared_note(agent: &agent_env::engine::AgentState) -> String {
     }
 }
 
-fn agent_destination(agent: &agent_env::engine::AgentState) -> &str {
+fn agent_destination(agent: &agent_env::project::AgentState) -> &str {
     if agent.target_dir.is_empty() || agent.target_dir == ".agents/skills" {
         "MCP targeting only; canonical skills stay available"
     } else {

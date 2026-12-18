@@ -5,7 +5,9 @@ mod inspector;
 mod library;
 mod mcp_inspector;
 mod presets;
-mod project;
+#[cfg(test)]
+#[path = "project/tests.rs"]
+mod project_tests;
 mod registry;
 mod sidebar;
 mod skills;
@@ -18,8 +20,9 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agent_env::engine::MutationIntent;
 use agent_env::mcp::health::HealthMonitor;
+use agent_env::project::MutationIntent;
+use agent_env::project::{ApplyOutcome, Confirmation, Project};
 use inspector::Detail;
 use nsh_base::{button, checkbox, theme};
 use nsh_core::desktop::WindowAttributes;
@@ -28,11 +31,9 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::prelude::*;
 use nsh_core::storage::Storage;
-use project::{Confirmation, Project, SaveOutcome};
 use ui::{
-    CARD_DIVIDER, LIBRARY_SURFACE, PENDING_FOREGROUND, PRESSABLE, WORKSPACE_BORDER,
-    WORKSPACE_SURFACE, agent_toggle, project_mark, secondary_button, selection_mark,
-    styled_tooltip,
+    CARD_DIVIDER, LIBRARY_SURFACE, PRESSABLE, WORKSPACE_BORDER, WORKSPACE_SURFACE, agent_toggle,
+    project_mark, secondary_button, selection_mark, styled_tooltip,
 };
 
 #[native_module("agent-env/native")]
@@ -54,7 +55,7 @@ pub(crate) enum Destination {
 pub(crate) enum RegistryPrompt {
     Discard(Destination),
     Delete(registry::Delete, String),
-    Missing(agent_env::library::Kind, BTreeSet<String>),
+    Missing(agent_env::project::items::ItemKind, BTreeSet<String>),
 }
 
 #[derive(Default)]
@@ -234,32 +235,29 @@ impl Workspace {
         let Some(project) = self.project_mut() else {
             return;
         };
-        if let Err(error) = project.stage(intent) {
-            self.message = error;
-            return;
-        }
-        self.commit(None);
+        let result = project.apply(intent);
+        self.handle_apply(result);
     }
 
-    pub(crate) fn commit(&mut self, confirmation: Option<Confirmation>) {
-        let Some(project) = self.project_mut() else {
-            return;
-        };
-        match project.save(confirmation) {
-            Ok(SaveOutcome::Saved) => self.message.clear(),
-            Ok(SaveOutcome::Confirm(confirmation)) => self.prompt = Some(confirmation),
-            Err(error) => {
-                project.discard();
-                self.message = error;
-            }
+    pub(crate) fn confirm(&mut self) {
+        if let Some(confirmation) = self.prompt.take()
+            && let Some(project) = self.project_mut()
+        {
+            let result = project.confirm(confirmation);
+            self.handle_apply(result);
+        }
+    }
+
+    fn handle_apply(&mut self, result: Result<ApplyOutcome, String>) {
+        match result {
+            Ok(ApplyOutcome::Applied) => self.message.clear(),
+            Ok(ApplyOutcome::Confirm(confirmation)) => self.prompt = Some(confirmation),
+            Err(error) => self.message = error,
         }
     }
 
     pub(crate) fn cancel(&mut self) {
         self.prompt = None;
-        if let Some(project) = self.project_mut() {
-            project.discard();
-        }
     }
 
     fn open(&mut self, path: PathBuf) {
@@ -268,10 +266,10 @@ impl Workspace {
                 let index = self
                     .recent
                     .iter()
-                    .position(|p| p == &project.root || p == &path)
+                    .position(|p| p == project.root() || p == &path)
                     .unwrap_or(0);
-                self.recent.retain(|p| p != &project.root && p != &path);
-                self.recent.insert(index, project.root.clone());
+                self.recent.retain(|p| p != project.root() && p != &path);
+                self.recent.insert(index, project.root().to_owned());
                 self.route = ActiveRoute::Project {
                     project: Box::new(project),
                     detail: None,
@@ -299,7 +297,7 @@ impl Workspace {
             return;
         }
         self.recent = recent;
-        if self.project().is_some_and(|project| project.root == path) {
+        if self.project().is_some_and(|project| project.root() == path) {
             self.route = ActiveRoute::Empty;
         }
         self.message.clear();
@@ -310,11 +308,11 @@ impl Workspace {
         let mut loaded = false;
         if let Some(reg) = self.registry.registry() {
             loaded = true;
-            keep.extend(reg.servers.keys().cloned());
+            keep.extend(reg.mcp_servers.keys().cloned());
         }
-        if let Some(reg) = self.project().and_then(Project::registry) {
+        if let Some(reg) = self.project().and_then(Project::definitions) {
             loaded = true;
-            keep.extend(reg.servers.keys().cloned());
+            keep.extend(reg.mcp_servers.keys().cloned());
         }
         if loaded {
             self.health.prune(&keep);
@@ -324,7 +322,7 @@ impl Workspace {
     pub(crate) fn sync_view_health_checks(&mut self) -> bool {
         match &self.route {
             ActiveRoute::Project { project, .. } => {
-                let targets: Vec<(String, agent_env::mcp::registry::Server)> = project
+                let targets: Vec<(String, agent_env::registry::McpServer)> = project
                     .enabled_mcp_servers()
                     .into_iter()
                     .map(|(id, srv)| (id.to_owned(), srv.clone()))
@@ -445,10 +443,10 @@ impl Ui {
 
     pub(crate) fn edit(&self, f: impl FnOnce(&mut Workspace)) {
         let mut state = self.workspace.borrow_mut();
-        let previous = state.project().map(|p| p.root.clone());
+        let previous = state.project().map(|p| p.root().to_owned());
         f(&mut state);
         state.sync_view_health_checks();
-        let switched = previous.as_ref() != state.project().map(|p| &p.root);
+        let switched = previous.as_deref() != state.project().map(|p| p.root());
         drop(state);
         if switched {
             self.browse.set(library::Browse::default());
@@ -473,7 +471,7 @@ impl Ui {
 
     pub(crate) fn set_item_enabled(
         &self,
-        kind: agent_env::library::Kind,
+        kind: agent_env::project::items::ItemKind,
         id: String,
         enabled: bool,
     ) {
@@ -487,7 +485,7 @@ impl Ui {
         });
     }
 
-    pub(crate) fn repair_item(&self, kind: agent_env::library::Kind, id: String) {
+    pub(crate) fn repair_item(&self, kind: agent_env::project::items::ItemKind, id: String) {
         self.edit(|workspace| {
             if let Some(intent) = workspace.project().map(|p| p.repair_item_intent(kind, id)) {
                 workspace.apply(intent);
@@ -496,8 +494,8 @@ impl Ui {
     }
 }
 
-pub(crate) fn missing_kind(kind: agent_env::library::Kind) -> &'static str {
-    if kind == agent_env::library::Kind::Preset {
+pub(crate) fn missing_kind(kind: agent_env::project::items::ItemKind) -> &'static str {
+    if kind == agent_env::project::items::ItemKind::Preset {
         "presets"
     } else {
         "MCP servers"
@@ -527,11 +525,10 @@ fn choice(
     label: &str,
     tip: &'static str,
     enabled: bool,
-    pending: bool,
     intent: MutationIntent,
 ) -> impl IntoElement + use<> {
     let ui = ui.clone();
-    let mut row = checkbox()
+    checkbox()
         .checked(enabled)
         .accessibility_label(label.to_owned())
         .accessibility_description(tip)
@@ -549,21 +546,12 @@ fn choice(
             text(label.to_owned())
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM),
-        );
-    if pending {
-        row = row.child(
-            text("Pending")
-                .text_size(px(11.5))
-                .text_color(PENDING_FOREGROUND),
-        );
-    }
-    row.child(ui::info_hint(tip))
+        )
+        .child(ui::info_hint(tip))
 }
 
 fn project_page(ui: &Ui, p: &Project, health: &HealthMonitor) -> impl IntoElement + use<> {
-    let plan = &p.plan;
-    let manifest = &plan.target_manifest;
-    let saved = &plan.initial_manifest;
+    let manifest = p.manifest();
     let refresh = ui.clone();
     let mut header = view()
         .flex_row()
@@ -576,19 +564,19 @@ fn project_page(ui: &Ui, p: &Project, health: &HealthMonitor) -> impl IntoElemen
                 .min_w_0()
                 .gap(px(2.0))
                 .child(
-                    text(folder_name(&p.root))
+                    text(folder_name(p.root()))
                         .truncate()
                         .text_size(px(24.0))
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(
-                    text(p.root.display().to_string())
+                    text(p.root().display().to_string())
                         .text_size(px(13.0))
                         .truncate()
                         .text_color(|| theme().muted_foreground),
                 ),
         );
-    if p.reload_required {
+    if p.reload_required() {
         header = header.child(secondary_button("Reload", move || {
             refresh.edit(|w| {
                 if let Some(p) = w.project_mut() {
@@ -602,21 +590,21 @@ fn project_page(ui: &Ui, p: &Project, health: &HealthMonitor) -> impl IntoElemen
         .px(px(28.0))
         .py_5()
         .gap(px(14.0))
-        .child(ui::breadcrumb(ui, "Projects", folder_name(&p.root)))
+        .child(ui::breadcrumb(ui, "Projects", folder_name(p.root())))
         .child(header);
-    for warning in &p.plan.warnings {
+    for warning in &p.status().warnings {
         body = body.child(text(warning.clone()));
     }
-    for blocker in &p.plan.hard_blockers {
+    for blocker in &p.status().hard_blockers {
         body = body.child(text(blocker.to_string()));
     }
-    if p.reload_required {
+    if p.reload_required() {
         return view().flex_1().child(body);
     }
 
-    let has_agents = !plan.target_state.agents.is_empty();
+    let has_agents = !p.state().agents.is_empty();
     let mut agents = view().flex_row().flex_wrap().items_center().gap_1();
-    for agent in &plan.target_state.agents {
+    for agent in &p.state().agents {
         let key = &agent.key;
         let enabled = !agent.project_disabled;
         let change = if enabled {
@@ -643,7 +631,6 @@ fn project_page(ui: &Ui, p: &Project, health: &HealthMonitor) -> impl IntoElemen
         "Git ignore skills",
         "Automatically add agent-env managed skill symlinks and config files to this project's .gitignore.",
         manifest.gitignore,
-        saved.gitignore != manifest.gitignore,
         MutationIntent::SetGitignore {
             enabled: !manifest.gitignore,
         },
@@ -836,7 +823,7 @@ mod tests {
 
     use agent_env::mcp::health::{Availability, HealthMonitor, MonitorConfig, ProberFn};
     use agent_env::mcp::probe::ProbeOutcome;
-    use agent_env::skills_manager::Catalog;
+    use agent_env::registry::Registry;
 
     use super::*;
 
@@ -859,14 +846,14 @@ mod tests {
         let root = temp.path().join("repo");
         let registry_path = temp.path().join("agent-env");
         fs::create_dir_all(&root).unwrap();
-        fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry_path)).unwrap();
+        fs::create_dir_all(agent_env::registry::mcps_dir(&registry_path)).unwrap();
         fs::write(
-            agent_env::mcp::registry::server_path(&registry_path, "enabled_srv"),
+            agent_env::registry::server_path(&registry_path, "enabled_srv"),
             "version = 1\ntransport = \"stdio\"\ncommand = \"ok-cmd\"\n",
         )
         .unwrap();
         fs::write(
-            agent_env::mcp::registry::server_path(&registry_path, "disabled_srv"),
+            agent_env::registry::server_path(&registry_path, "disabled_srv"),
             "version = 1\ntransport = \"stdio\"\ncommand = \"fail-cmd\"\n",
         )
         .unwrap();
@@ -877,18 +864,18 @@ mod tests {
         .unwrap();
 
         let prober: ProberFn = Arc::new(|server, _| match &server.connection {
-            agent_env::mcp::registry::Connection::Stdio { command, .. } if command == "ok-cmd" => {
+            agent_env::registry::Connection::Stdio { command, .. } if command == "ok-cmd" => {
                 ProbeOutcome::connected(Some(server.name), None, Some(1), Duration::from_millis(2))
             }
             _ => ProbeOutcome::failed("unreachable", Duration::from_millis(2)),
         });
 
-        let catalog: Catalog = serde_json::from_value(serde_json::json!({
+        let catalog: Registry = serde_json::from_value(serde_json::json!({
             "installed_agents": [],
             "skills": []
         }))
         .unwrap();
-        let project = Project::with_catalog(&root, catalog, registry_path.clone()).unwrap();
+        let project = Project::with_registry(&root, catalog, registry_path.clone()).unwrap();
         assert_eq!(
             project
                 .enabled_mcp_servers()
@@ -898,10 +885,10 @@ mod tests {
             vec!["enabled_srv"]
         );
 
-        let enabled_conn = project.registry().unwrap().servers["enabled_srv"]
+        let enabled_conn = project.registry().mcp_servers["enabled_srv"]
             .connection
             .clone();
-        let disabled_conn = project.registry().unwrap().servers["disabled_srv"]
+        let disabled_conn = project.registry().mcp_servers["disabled_srv"]
             .connection
             .clone();
 

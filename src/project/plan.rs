@@ -7,20 +7,21 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 
 use crate::blocker::{ConfirmableBlocker, HardBlocker};
-use crate::config::{self, Manifest};
-use crate::engine::state::{
-    EvaluatedSkill, ProjectState, RepairReason, SkillStatus, evaluate_project,
-};
 use crate::fs_ops::{
     canonicalize_project_root, check_containment, is_managed_symlink, validate_relative_path,
     validate_skill_name,
 };
-use crate::git::has_managed_gitignore_block;
 use crate::hash::hash_skill_dir;
-use crate::ledger::StateLedger;
-use crate::library::Kind;
-use crate::mcp::{commands, registry};
-use crate::skills_manager::Catalog;
+use crate::mcp::commands;
+use crate::project::git::has_managed_gitignore_block;
+use crate::project::items::ItemKind;
+use crate::project::ledger::StateLedger;
+use crate::project::manifest::{self, Manifest};
+use crate::project::state::{
+    EvaluatedSkill, ProjectState, RepairReason, SkillStatus, evaluate_project,
+};
+use crate::registry;
+use crate::registry::Registry;
 
 /// The selection operation shared by skill and MCP catalogs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +70,7 @@ pub enum MutationIntent {
     UpdateSkills(Vec<String>),
     /// Reconciles one Library item (or a preset's members), optionally changing its selection.
     ReconcileItem {
-        kind: Kind,
+        kind: ItemKind,
         id: String,
         enabled: Option<bool>,
         registry_path: Option<PathBuf>,
@@ -89,7 +90,7 @@ pub enum MutationIntent {
         action: SelectionAction,
         registry_path: PathBuf,
     },
-    /// Applies staged actions in order, then reconciles their final state in one transaction.
+    /// Applies actions in order, then reconciles their final state in one transaction.
     Batch(Vec<MutationIntent>),
     /// Plans skills and MCP together before either domain can apply.
     Combined {
@@ -98,11 +99,11 @@ pub enum MutationIntent {
     },
     /// Disables exactly the confirmed missing selections and reconciles MCP only.
     DisableMissingMcp {
-        kind: Kind,
+        kind: ItemKind,
         ids: BTreeSet<String>,
         registry_path: PathBuf,
     },
-    /// Alters only the draft's MCP selection until a combined save or staged CLI write.
+    /// Changes the manifest selection. Combined plans also reconcile native files.
     McpSelection {
         change: crate::mcp::commands::SelectionChange,
         registry_path: PathBuf,
@@ -111,8 +112,8 @@ pub enum MutationIntent {
 
 impl MutationIntent {
     /// Creates an item operation whose registry is loaded for presets and MCP servers.
-    pub fn library_item(
-        kind: Kind,
+    pub fn project_item(
+        kind: ItemKind,
         id: String,
         enabled: Option<bool>,
         registry: Option<&Path>,
@@ -122,8 +123,8 @@ impl MutationIntent {
             id,
             enabled,
             registry_path: match kind {
-                Kind::Preset | Kind::McpServer => registry.map(Path::to_owned),
-                Kind::Skill => None,
+                ItemKind::Preset | ItemKind::McpServer => registry.map(Path::to_owned),
+                ItemKind::Skill => None,
             },
         }
     }
@@ -181,7 +182,6 @@ pub struct PlannedMutation {
     pub initial_state: ProjectState,
     pub target_manifest: Manifest,
     pub manifest_changed: bool,
-    pub unresolved_intent: bool,
     pub target_state: ProjectState,
     pub skill_ops: Vec<PlannedSkillOp>,
     pub pending_cleanup_count: usize,
@@ -193,19 +193,6 @@ pub struct PlannedMutation {
 }
 
 impl PlannedMutation {
-    pub fn retains_edits(&self, edits: &[MutationIntent]) -> bool {
-        self.manifest_changed
-            || self.unresolved_intent
-            || edits.iter().any(|intent| {
-                matches!(
-                    intent,
-                    MutationIntent::Sync { .. }
-                        | MutationIntent::UpdateSkills(_)
-                        | MutationIntent::ReconcileItem { .. }
-                )
-            })
-    }
-
     /// Returns `true` if any operation in the plan mutates disk state.
     pub fn has_changes(&self) -> bool {
         self.manifest_changed
@@ -233,13 +220,13 @@ fn intent_registry_path(intent: &MutationIntent) -> Option<&Path> {
 /// Plans a mutation purely in memory with zero disk writes (Phase 1).
 pub fn plan_mutation(
     project_root: &Path,
-    catalog: &Catalog,
+    catalog: &Registry,
     intent: &MutationIntent,
 ) -> Result<PlannedMutation> {
     let protected = catalog.default_protected_paths();
     let registry = intent_registry_path(intent)
         .map(Path::to_path_buf)
-        .or_else(|| commands::registry_dir().ok());
+        .or_else(|| registry::default_dir().ok());
     plan_mutation_with_registry_and_protected(
         project_root,
         catalog,
@@ -252,7 +239,7 @@ pub fn plan_mutation(
 /// Pure testable variant of [`plan_mutation`] with explicit protected paths.
 pub fn plan_mutation_with_protected(
     project_root: &Path,
-    catalog: &Catalog,
+    catalog: &Registry,
     intent: &MutationIntent,
     protected: &[PathBuf],
 ) -> Result<PlannedMutation> {
@@ -267,38 +254,52 @@ pub fn plan_mutation_with_protected(
 
 pub(crate) fn plan_mutation_with_registry_and_protected(
     project_root: &Path,
-    catalog: &Catalog,
+    catalog: &Registry,
     intent: &MutationIntent,
     registry: Option<&Path>,
     protected: &[PathBuf],
 ) -> Result<PlannedMutation> {
-    let snapshot = DraftSnapshot::load(project_root, catalog, registry, protected)?;
+    let snapshot = ProjectSnapshot::load(project_root, catalog, registry, protected)?;
     plan_intent(&snapshot, catalog, intent, protected, false)
 }
 
 /// Observations shared by both interactive frontends until an explicit reload.
-pub struct DraftSnapshot {
-    manifest: Manifest,
-    state: ProjectState,
+pub struct ProjectSnapshot {
+    pub(super) manifest: Manifest,
+    pub(super) state: ProjectState,
     ledger: StateLedger,
     toml_snapshot: Option<[u8; 32]>,
     ledger_snapshot: Option<[u8; 32]>,
     native: Option<(PathBuf, crate::mcp::plan::Snapshot)>,
 }
 
-impl DraftSnapshot {
+impl ProjectSnapshot {
     pub fn load(
         root: &Path,
-        catalog: &Catalog,
+        catalog: &Registry,
         registry: Option<&Path>,
         protected: &[PathBuf],
     ) -> Result<Self> {
-        let toml_snapshot = config::snapshot_hash(&Manifest::path_in(root))?;
+        Self::from_inputs(
+            root,
+            catalog,
+            registry.map(|path| (path, registry::RegistryLoad::read(path))),
+            protected,
+        )
+    }
+
+    pub(super) fn from_inputs(
+        root: &Path,
+        catalog: &Registry,
+        registry: Option<(&Path, registry::RegistryLoad)>,
+        protected: &[PathBuf],
+    ) -> Result<Self> {
+        let toml_snapshot = manifest::snapshot_hash(&Manifest::path_in(root))?;
         let manifest = Manifest::load(root)?;
         let (ledger, ledger_snapshot) = StateLedger::read_snapshot(root, protected)?;
         let native = registry
-            .map(|path| {
-                crate::mcp::plan::Snapshot::load(root, path, catalog, protected)
+            .map(|(path, definitions)| {
+                crate::mcp::plan::Snapshot::load(root, definitions, catalog, protected)
                     .map(|snapshot| (path.to_owned(), snapshot))
             })
             .transpose()?;
@@ -323,27 +324,30 @@ impl DraftSnapshot {
         self.native.as_ref().map(|(_, n)| &n.registry)
     }
 
-    pub fn draft(
+    /// Evaluate deployment status without requesting any selection changes.
+    pub fn status(&self, catalog: &Registry, protected: &[PathBuf]) -> Result<PlannedMutation> {
+        self.plan(catalog, MutationIntent::Batch(Vec::new()), protected)
+    }
+
+    /// Plan one interactive action against the open snapshot.
+    pub fn plan(
         &self,
-        catalog: &Catalog,
-        edits: &[MutationIntent],
+        catalog: &Registry,
+        intent: MutationIntent,
         protected: &[PathBuf],
     ) -> Result<PlannedMutation> {
-        if let [
-            intent @ (MutationIntent::ReconcileItem { .. }
-            | MutationIntent::SetGitignore { .. }
-            | MutationIntent::DisableMissingMcp { .. }),
-        ] = edits
-        {
-            return plan_intent(self, catalog, intent, protected, true);
-        }
-        let batch = MutationIntent::Batch(edits.to_vec());
-        let intent = match &self.native {
-            Some((registry_path, _)) => MutationIntent::Combined {
-                skills: Box::new(batch),
+        let intent = match (&self.native, intent) {
+            (
+                _,
+                scoped @ (MutationIntent::ReconcileItem { .. }
+                | MutationIntent::SetGitignore { .. }
+                | MutationIntent::DisableMissingMcp { .. }),
+            ) => scoped,
+            (Some((registry_path, _)), skills) => MutationIntent::Combined {
+                skills: Box::new(skills),
                 registry_path: registry_path.clone(),
             },
-            None => batch,
+            (None, intent) => intent,
         };
         plan_intent(self, catalog, &intent, protected, true)
     }
@@ -435,7 +439,7 @@ fn validate_project_paths(
 
 fn resolve_reconcile_scope(
     intent: &MutationIntent,
-    snapshot: &DraftSnapshot,
+    snapshot: &ProjectSnapshot,
     target_manifest: &Manifest,
     options: &mut MutationOptions,
 ) -> (Option<BTreeSet<String>>, Option<BTreeSet<String>>) {
@@ -443,15 +447,15 @@ fn resolve_reconcile_scope(
         MutationIntent::ReconcileItem {
             kind, id, enabled, ..
         } => match kind {
-            Kind::Skill => {
+            ItemKind::Skill => {
                 let ids = BTreeSet::from([id.clone()]);
                 if enabled.is_none() {
                     options.update_skills.extend(ids.iter().cloned());
                 }
                 (Some(ids), None)
             }
-            Kind::McpServer => (Some(BTreeSet::new()), Some(BTreeSet::from([id.clone()]))),
-            Kind::Preset => {
+            ItemKind::McpServer => (Some(BTreeSet::new()), Some(BTreeSet::from([id.clone()]))),
+            ItemKind::Preset => {
                 let preset = snapshot
                     .registry()
                     .and_then(registry::RegistryLoad::registry)
@@ -699,9 +703,9 @@ fn plan_skill_ops(
 
 fn plan_mcp_phase(
     intent: &MutationIntent,
-    snapshot: &DraftSnapshot,
+    snapshot: &ProjectSnapshot,
     target_manifest: &Manifest,
-    catalog: &Catalog,
+    catalog: &Registry,
     protected: &[PathBuf],
     mcp_scope: Option<&BTreeSet<String>>,
 ) -> Result<Option<crate::mcp::plan::Plan>> {
@@ -725,7 +729,7 @@ fn plan_mcp_phase(
                 .native
                 .as_ref()
                 .ok_or_else(|| anyhow!("MCP apply stopped: MCP registry is unavailable"))?;
-            let scope = if *kind == Kind::Preset {
+            let scope = if *kind == ItemKind::Preset {
                 native.cleanup_scope(target_manifest)
             } else {
                 ids.clone()
@@ -738,7 +742,7 @@ fn plan_mcp_phase(
             )))
         }
         MutationIntent::ReconcileItem {
-            kind: Kind::McpServer,
+            kind: ItemKind::McpServer,
             ..
         } => {
             let (path, native) = snapshot
@@ -753,7 +757,8 @@ fn plan_mcp_phase(
             )))
         }
         MutationIntent::ReconcileItem {
-            kind: Kind::Preset, ..
+            kind: ItemKind::Preset,
+            ..
         } => {
             let Some(scope) = mcp_scope else {
                 return Ok(None);
@@ -773,9 +778,18 @@ fn plan_mcp_phase(
     }
 }
 
+pub(super) fn plan_command(
+    snapshot: &ProjectSnapshot,
+    registry: &Registry,
+    intent: &MutationIntent,
+    protected: &[PathBuf],
+) -> Result<PlannedMutation> {
+    plan_intent(snapshot, registry, intent, protected, false)
+}
+
 fn plan_intent(
-    snapshot: &DraftSnapshot,
-    catalog: &Catalog,
+    snapshot: &ProjectSnapshot,
+    catalog: &Registry,
     intent: &MutationIntent,
     protected: &[PathBuf],
     interactive: bool,
@@ -807,7 +821,6 @@ fn plan_intent(
         },
         &mut options,
     )?;
-    let unresolved_intent = !options.hard_blockers.is_empty();
     hard_blockers.append(&mut options.hard_blockers);
 
     let manifest_changed =
@@ -894,7 +907,7 @@ fn plan_intent(
     });
     if gitignore_plan == GitignorePlan::Sync
         && mcp_has_changes
-        && let Err(error) = crate::git::mcp_ignore_entries(project_root, protected)
+        && let Err(error) = crate::project::git::mcp_ignore_entries(project_root, protected)
     {
         hard_blockers.push(HardBlocker::new(format!("{error:#}")));
     }
@@ -909,7 +922,6 @@ fn plan_intent(
         ledger_snapshot: snapshot.ledger_snapshot,
         initial_manifest: initial_manifest.clone(),
         initial_state: initial_state.clone(),
-        unresolved_intent,
         target_manifest,
         manifest_changed,
         target_state,
@@ -940,7 +952,7 @@ struct MutationOptions {
 struct IntentContext<'a> {
     interactive: bool,
     registry: Option<&'a registry::RegistryLoad>,
-    catalog: &'a Catalog,
+    catalog: &'a Registry,
     ledger: &'a StateLedger,
     initial_state: &'a ProjectState,
     manifest_exists: bool,
@@ -1085,17 +1097,17 @@ fn apply_intent(
         } => {
             if let Some(enabled) = enabled {
                 let edit = match (kind, *enabled) {
-                    (Kind::Skill, true) => MutationIntent::EnableSkills(vec![id.clone()]),
-                    (Kind::Skill, false) => MutationIntent::DisableSkills(vec![id.clone()]),
-                    (Kind::Preset, true) => MutationIntent::EnablePresets(vec![id.clone()]),
-                    (Kind::Preset, false) => MutationIntent::DisablePresets(vec![id.clone()]),
-                    (Kind::McpServer, true) => MutationIntent::McpSelection {
+                    (ItemKind::Skill, true) => MutationIntent::EnableSkills(vec![id.clone()]),
+                    (ItemKind::Skill, false) => MutationIntent::DisableSkills(vec![id.clone()]),
+                    (ItemKind::Preset, true) => MutationIntent::EnablePresets(vec![id.clone()]),
+                    (ItemKind::Preset, false) => MutationIntent::DisablePresets(vec![id.clone()]),
+                    (ItemKind::McpServer, true) => MutationIntent::McpSelection {
                         change: commands::SelectionChange::EnableServer(id.clone()),
                         registry_path: registry_path.clone().ok_or_else(|| {
                             anyhow!("MCP apply stopped: MCP registry is unavailable")
                         })?,
                     },
-                    (Kind::McpServer, false) => MutationIntent::McpSelection {
+                    (ItemKind::McpServer, false) => MutationIntent::McpSelection {
                         change: commands::SelectionChange::DisableServer(id.clone()),
                         registry_path: registry_path.clone().ok_or_else(|| {
                             anyhow!("MCP apply stopped: MCP registry is unavailable")
@@ -1174,14 +1186,14 @@ fn apply_intent(
             let current = context
                 .registry
                 .and_then(registry::RegistryLoad::registry)
-                .map(|registry| registry.missing_enabled(target_manifest, *kind));
+                .map(|registry| target_manifest.missing_enabled(registry, *kind));
             if ids.is_empty() || current.as_ref() != Some(ids) {
                 options
                     .hard_blockers
                     .push(HardBlocker::stale_snapshot(registry_path.display()));
             } else {
                 for id in ids {
-                    if *kind == Kind::Preset {
+                    if *kind == ItemKind::Preset {
                         target_manifest.presets.remove(id);
                     } else {
                         target_manifest.mcps.disable(id.clone());
@@ -1327,7 +1339,7 @@ fn apply_catalog_selection(
     commands::change_selections_from_registry(manifest, &mcp, registry.as_ref(), registry_path)
 }
 
-fn ensure_agent_eligible(catalog: &Catalog, key: &str) -> Result<()> {
+fn ensure_agent_eligible(catalog: &Registry, key: &str) -> Result<()> {
     crate::agent::check_toggle_eligible(key, &catalog.installed_agents)
 }
 
@@ -1404,8 +1416,8 @@ mod tests {
     use tempfile::TempDir;
 
     use crate::blocker::ConfirmableBlocker;
-    use crate::config::Manifest;
     use crate::fs_ops::{LockOutcome, ProjectLock};
+    use crate::project::manifest::Manifest;
 
     fn acquire_lock(root: &std::path::Path) -> ProjectLock {
         match ProjectLock::try_acquire(root, &[]).unwrap() {
@@ -1415,20 +1427,20 @@ mod tests {
     }
     use crate::fs_ops::relative_symlink_target;
     use crate::hash::hash_skill_dir;
-    use crate::ledger::{DeployedSkill, StateLedger};
-    use crate::skills_manager::{Catalog, SkillInfo};
+    use crate::project::ledger::{DeployedSkill, StateLedger};
+    use crate::registry::{Registry, Skill};
 
     use super::{
         MutationIntent, SkillOpKind, plan_mutation_with_protected,
         plan_mutation_with_registry_and_protected,
     };
 
-    fn setup_catalog(lib: &Path) -> Catalog {
+    fn setup_catalog(lib: &Path) -> Registry {
         let make = |name: &str, body: &str| {
             let dir = lib.join(name);
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("SKILL.md"), body).unwrap();
-            SkillInfo {
+            Skill {
                 id: format!("id-{name}"),
                 name: name.into(),
                 description: None,
@@ -1440,13 +1452,14 @@ mod tests {
                 deployed_to: vec![],
             }
         };
-        Catalog {
+        Registry {
             installed_agents: ["codex".into()].into(),
-            skills: vec![
+            skills: Registry::index_skills([
                 make("rust-best", "# Best\n"),
                 make("rust-review", "# Review\n"),
                 make("standalone", "# Standalone\n"),
-            ],
+            ]),
+            ..Registry::default()
         }
     }
 
@@ -1454,7 +1467,7 @@ mod tests {
         let dir = root.join("agent-env");
         fs::create_dir_all(&dir).unwrap();
         fs::write(
-            crate::mcp::registry::presets_path(&dir),
+            crate::registry::presets_path(&dir),
             "version = 1\n[presets.Rust]\nskills = [\"rust-best\", \"rust-review\"]\n",
         )
         .unwrap();

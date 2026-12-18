@@ -7,20 +7,21 @@ use std::os::unix::fs::symlink;
 
 use tempfile::TempDir;
 
-use agent_env::config::Manifest;
-use agent_env::engine::{MutationIntent, SkillStatus, evaluate_project};
 use agent_env::fs_ops::relative_symlink_target;
-use agent_env::ledger::StateLedger;
-use agent_env::mcp::registry;
-use agent_env::skills_manager::Catalog;
+use agent_env::project::ledger::StateLedger;
+use agent_env::project::manifest::Manifest;
+use agent_env::project::{MutationIntent, SkillStatus, evaluate_project};
+use agent_env::registry;
+use agent_env::registry::Registry;
 use agent_env_cli::tui::app::{AppState, ModalState};
 
 #[test]
 fn sync_dry_run_previews_changes_without_writing() {
     let ws = common::TestWorkspace::new();
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![ws.add_central_skill("review", "# Central\n")],
+        skills: Registry::index_skills([ws.add_central_skill("review", "# Central\n")]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
 
@@ -88,9 +89,10 @@ fn sync_dry_run_previews_changes_without_writing() {
 #[test]
 fn sync_dry_run_reports_hard_blockers_even_with_force() {
     let ws = common::TestWorkspace::new();
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![ws.add_central_skill("review", "# Central\n")],
+        skills: Registry::index_skills([ws.add_central_skill("review", "# Central\n")]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
     let external = TempDir::new().unwrap();
@@ -116,9 +118,10 @@ fn acceptance_2_missing_preset_safeguards() {
     let s_review = ws.add_central_skill("rust-review", "# Review\n");
     let s_jeffrey = ws.add_central_skill("jeff-skill", "# Jeff\n");
 
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![s_best.clone(), s_review.clone(), s_jeffrey.clone()],
+        skills: Registry::index_skills([s_best.clone(), s_review.clone(), s_jeffrey.clone()]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
     ws.write_presets(
@@ -149,9 +152,10 @@ skills = ["jeff-skill"]
     fs::write(local_skill.join("SKILL.md"), "# Local\n").unwrap();
 
     // Remove Rust from local registry
-    let catalog_missing_rust = Catalog {
+    let catalog_missing_rust = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![s_jeffrey],
+        skills: Registry::index_skills([s_jeffrey]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog_missing_rust);
     ws.write_presets(
@@ -226,9 +230,10 @@ skills = ["jeff-skill"]
 
     // Restore Rust with rust-extra added
     let s_extra = ws.add_central_skill("rust-extra", "# Extra\n");
-    let restored = Catalog {
+    let restored = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![s_best, s_review, s_extra],
+        skills: Registry::index_skills([s_best, s_review, s_extra]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&restored);
     let reg_path = ws.write_presets(
@@ -267,9 +272,10 @@ skills = ["rust-best-practices", "rust-review", "rust-extra"]
     assert!(!ws.project.join(".agents/skills/jeff-skill").exists());
 
     // Preset drops rust-extra -> clean member cleaned up on sync
-    let dropped = Catalog {
+    let dropped = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![ws.add_central_skill("rust-best-practices", "# Best\n")],
+        skills: Registry::index_skills([ws.add_central_skill("rust-best-practices", "# Best\n")]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&dropped);
     ws.write_presets(
@@ -286,9 +292,10 @@ skills = ["rust-best-practices"]
 fn acceptance_3_embedded_git_protection() {
     let ws = common::TestWorkspace::new();
     let s = ws.add_central_skill("git-skill", "# V1\n");
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![s],
+        skills: Registry::index_skills([s]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
 
@@ -333,9 +340,10 @@ fn acceptance_3_embedded_git_protection() {
 fn acceptance_7_unmanaged_collision_vs_fresh_clone_adoption() {
     let ws = common::TestWorkspace::new();
     let review = ws.add_central_skill("review", "# Central\n");
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![review],
+        skills: Registry::index_skills([review]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
 
@@ -374,9 +382,10 @@ fn acceptance_7_unmanaged_collision_vs_fresh_clone_adoption() {
 fn acceptance_8_resolved_path_containment_even_with_force() {
     let ws = common::TestWorkspace::new();
     let foo = ws.add_central_skill("foo", "# Foo\n");
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![foo],
+        skills: Registry::index_skills([foo]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
 
@@ -403,9 +412,10 @@ fn acceptance_8_resolved_path_containment_even_with_force() {
 fn acceptance_9_unconditional_missing_source_blocker() {
     let ws = common::TestWorkspace::new();
     let a = ws.add_central_skill("skill-a", "# A\n");
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![a],
+        skills: Registry::index_skills([a]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
 
@@ -433,9 +443,10 @@ fn acceptance_9_unconditional_missing_source_blocker() {
 fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() {
     let ws = common::TestWorkspace::new();
     let s = ws.add_central_skill("s", "# S\n");
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![s],
+        skills: Registry::index_skills([s]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
     ws.write_presets("version = 1\n[presets.P]\nskills = [\"s\"]\n");
@@ -468,9 +479,10 @@ fn acceptance_11_all_or_nothing_preflight_and_tui_cancel() {
     let ws = common::TestWorkspace::new();
     let s1 = ws.add_central_skill("s1", "# S1\n");
     let s2 = ws.add_central_skill("s2", "# S2\n");
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![s1, s2],
+        skills: Registry::index_skills([s1, s2]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
     let reg_path = ws.write_presets("version = 1\n[presets.P]\nskills = [\"s1\", \"s2\"]\n");
@@ -515,9 +527,10 @@ fn acceptance_12_obsolete_links_unmanaged_preservation_and_final_skill_gitignore
     common::init_git_repo(&ws.project);
 
     let s = ws.add_central_skill("alpha", "# Alpha\n");
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![s],
+        skills: Registry::index_skills([s]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
 
@@ -574,9 +587,10 @@ fn gitignore_stays_synced_with_subsequent_changes_until_removed() {
     let ws = common::TestWorkspace::new();
     let s1 = ws.add_central_skill("alpha", "alpha-v1");
     let s2 = ws.add_central_skill("beta", "beta-v1");
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![s1, s2],
+        skills: Registry::index_skills([s1, s2]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
 

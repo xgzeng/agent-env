@@ -3,9 +3,9 @@
 use nsh_base::{dialog, theme};
 use nsh_core::prelude::*;
 
-use crate::project::Confirmation;
 use crate::ui::{PRESSABLE, SAVE_FOREGROUND, SAVE_SURFACE};
 use crate::{Destination, RegistryPrompt, Ui, Workspace, action, missing_kind, registry};
+use agent_env::project::Confirmation;
 
 fn modal_dialog(
     title: &'static str,
@@ -45,13 +45,7 @@ pub(crate) fn apply_prompt(
     let buttons = view()
         .flex_row()
         .gap_2()
-        .child(action("Apply", move || {
-            confirm.edit(|w| {
-                if let Some(confirmation) = w.prompt.take() {
-                    w.commit(Some(confirmation));
-                }
-            })
-        }))
+        .child(action("Apply", move || confirm.edit(Workspace::confirm)))
         .child(action("Cancel", move || discard.edit(Workspace::cancel)));
     let cancel = ui.clone();
     modal_dialog(
@@ -130,7 +124,7 @@ pub(crate) fn registry_prompt(ui: &Ui, prompt: &RegistryPrompt) -> impl IntoElem
                     }
                 }
                 Some(RegistryPrompt::Missing(kind, ids)) => {
-                    if let Some(intent) = w.project().map(|p| p.disable_missing(kind, ids)) {
+                    if let Some(intent) = w.project().and_then(|p| p.disable_missing(kind, ids)) {
                         w.apply(intent);
                     }
                 }

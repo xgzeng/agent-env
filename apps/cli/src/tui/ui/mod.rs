@@ -51,7 +51,7 @@ pub(super) struct TableRows {
 impl TableRows {
     pub(super) fn new(table: Rect, state: &TableState) -> Self {
         let mut area = table.inner(Margin::new(1, 1));
-        // Rows begin below the one-line column header.
+        // ProjectItems begin below the one-line column header.
         area.y = area.y.saturating_add(1);
         area.height = area.height.saturating_sub(1);
         Self {

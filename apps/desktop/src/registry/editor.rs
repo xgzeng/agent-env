@@ -3,19 +3,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use agent_env::mcp::commands;
-use agent_env::mcp::registry::{
-    Connection, Preset, Registry, Server, Transport,
+use agent_env::registry::ImportedPreset;
+use agent_env::registry::{
+    Connection, McpServer, McpTransportType, Preset, Registry,
     editor::{Edit, ImportConflict, PresetMember, SaveOutcome, Snapshot},
 };
-use agent_env::skills_manager::ImportedPreset;
 
 use super::probe::ProbeState;
 
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Filter {
     pub(super) query: String,
-    pub(super) transport: Option<Transport>,
+    pub(super) transport: Option<McpTransportType>,
 }
 
 #[derive(Clone)]
@@ -104,7 +103,7 @@ impl From<&Preset> for PresetForm {
 pub(super) struct ServerForm {
     pub(super) name: String,
     pub(super) description: String,
-    pub(super) transport: Transport,
+    pub(super) transport: McpTransportType,
     pub(super) command_line: String,
     pub(super) env: Vec<(String, String)>,
     pub(super) endpoint: String,
@@ -112,8 +111,8 @@ pub(super) struct ServerForm {
     pub(super) headers: Vec<(String, String)>,
 }
 
-impl From<&Server> for ServerForm {
-    fn from(server: &Server) -> Self {
+impl From<&McpServer> for ServerForm {
+    fn from(server: &McpServer) -> Self {
         let mut form = Self {
             name: server.name.clone(),
             description: server.description.clone().unwrap_or_default(),
@@ -140,7 +139,7 @@ impl From<&Server> for ServerForm {
                     .collect();
             }
         }
-        form.mapping_rows_mut(form.transport == Transport::Http)
+        form.mapping_rows_mut(form.transport == McpTransportType::Http)
             .push(Default::default());
         form
     }
@@ -209,8 +208,8 @@ impl ServerForm {
         true
     }
 
-    pub(super) fn server(&self) -> Result<Server, String> {
-        let connection = if self.transport == Transport::Http {
+    pub(super) fn server(&self) -> Result<McpServer, String> {
+        let connection = if self.transport == McpTransportType::Http {
             Connection::Http {
                 url: self.endpoint.trim().into(),
                 bearer_token_env_var: optional(self.bearer.trim()),
@@ -227,7 +226,7 @@ impl ServerForm {
                 env: mappings(&self.env)?,
             }
         };
-        Ok(Server {
+        Ok(McpServer {
             name: self.name.trim().to_owned(),
             description: optional(&self.description),
             connection,
@@ -237,7 +236,7 @@ impl ServerForm {
 
 impl Default for Editor {
     fn default() -> Self {
-        Self::with_path(commands::registry_dir().map_err(|e| format!("{e:#}")))
+        Self::with_path(agent_env::registry::default_dir().map_err(|e| format!("{e:#}")))
     }
 }
 
@@ -274,7 +273,7 @@ impl Editor {
             Ok(snapshot) => {
                 let server_removed = matches!(
                     &self.page,
-                    Page::Server(id) if !snapshot.registry().servers.contains_key(id)
+                    Page::Server(id) if !snapshot.registry().mcp_servers.contains_key(id)
                 );
                 let preset_removed = self
                     .preset_draft
@@ -328,7 +327,7 @@ impl Editor {
         self.draft.as_ref().is_some_and(|draft| match &self.page {
             Page::Server(id) => self
                 .registry()
-                .and_then(|registry| registry.servers.get(id))
+                .and_then(|registry| registry.mcp_servers.get(id))
                 .is_none_or(|server| draft.server().as_ref() != Ok(server)),
             Page::Library => *draft != ServerForm::default(),
         })
@@ -341,7 +340,7 @@ impl Editor {
             Page::Library => None,
             Page::Server(id) => self
                 .registry()
-                .and_then(|registry| registry.servers.get(id))
+                .and_then(|registry| registry.mcp_servers.get(id))
                 .map(ServerForm::from),
         };
         self.page = page;
@@ -418,7 +417,7 @@ impl Editor {
         }
     }
 
-    pub(crate) fn add_server(&mut self, transport: Transport) {
+    pub(crate) fn add_server(&mut self, transport: McpTransportType) {
         match self.save(Edit::AddServer(transport)) {
             Ok(Some(id)) => self.open(Page::Server(id)),
             Ok(None) => (),
@@ -534,7 +533,7 @@ impl Editor {
     pub(crate) fn delete_message(&self, item: &Delete) -> Option<String> {
         let registry = self.registry()?;
         let name = match item {
-            Delete::Server(id) => registry.servers.get(id)?.name.as_str(),
+            Delete::Server(id) => registry.mcp_servers.get(id)?.name.as_str(),
             Delete::Preset(id) => registry.presets.get(id)?.name.as_str(),
         };
         let discards = match item {
@@ -599,8 +598,8 @@ mod tests {
             ..Workspace::default()
         };
         workspace.request(Destination::Registry(Page::Library));
-        workspace.registry.add_server(Transport::Stdio);
-        let server_file = agent_env::mcp::registry::server_path(&dir, "new-server");
+        workspace.registry.add_server(McpTransportType::Stdio);
+        let server_file = agent_env::registry::server_path(&dir, "new-server");
         let before = std::fs::read(&server_file).unwrap();
         workspace.registry.draft.as_mut().unwrap().name = "Unsaved server".into();
         workspace.request(Destination::AddPreset);
@@ -609,7 +608,7 @@ mod tests {
             Some(RegistryPrompt::Discard(_))
         ));
         assert_eq!(std::fs::read(&server_file).unwrap(), before);
-        assert!(!agent_env::mcp::registry::presets_path(&dir).exists());
+        assert!(!agent_env::registry::presets_path(&dir).exists());
         assert_eq!(
             workspace.registry.draft.as_ref().unwrap().name,
             "Unsaved server"
@@ -628,7 +627,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("agent-env-secret-dir");
         std::fs::create_dir_all(&dir).unwrap();
-        let presets = agent_env::mcp::registry::presets_path(&dir);
+        let presets = agent_env::registry::presets_path(&dir);
         std::fs::write(&presets, "malformed = [").unwrap();
         let mut editor = Editor::with_path(Ok(dir));
         let message = editor.error().unwrap();
@@ -638,7 +637,7 @@ mod tests {
 
         std::fs::remove_file(presets).unwrap();
         editor.reload();
-        editor.add_server(Transport::Http);
+        editor.add_server(McpTransportType::Http);
         editor.draft.as_mut().unwrap().endpoint = "invalid endpoint".into();
         editor.save_server();
         let message = editor.error().unwrap();
@@ -653,15 +652,15 @@ mod tests {
         let mut editor = Editor::with_path(Ok(dir.clone()));
 
         for (transport, destination) in [
-            (Transport::Stdio, "CHILD_TOKEN"),
-            (Transport::Http, "X-Token"),
+            (McpTransportType::Stdio, "CHILD_TOKEN"),
+            (McpTransportType::Http, "X-Token"),
         ] {
-            let http = transport == Transport::Http;
+            let http = transport == McpTransportType::Http;
             editor.add_server(transport);
             let Page::Server(id) = editor.page.clone() else {
                 panic!("expected the newly created server editor");
             };
-            let server_file = agent_env::mcp::registry::server_path(&dir, &id);
+            let server_file = agent_env::registry::server_path(&dir, &id);
             let before = std::fs::read(&server_file).unwrap();
             let form = editor.draft.as_mut().unwrap();
             assert_eq!(
@@ -682,7 +681,7 @@ mod tests {
 
             editor.save_server();
             let saved = Snapshot::read(&dir).unwrap();
-            let mappings = match &saved.registry().servers[&id].connection {
+            let mappings = match &saved.registry().mcp_servers[&id].connection {
                 Connection::Stdio { env, .. } => env,
                 Connection::Http { header_env, .. } => header_env,
             };
@@ -693,7 +692,7 @@ mod tests {
 
     #[test]
     fn command_line_round_trips_literal_arguments() {
-        let server = Server {
+        let server = McpServer {
             name: "Search".into(),
             description: None,
             connection: Connection::Stdio {
@@ -722,30 +721,30 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("agent-env");
         let mut editor = Editor::with_path(Ok(dir.clone()));
-        editor.add_server(Transport::Stdio);
+        editor.add_server(McpTransportType::Stdio);
         let Page::Server(id) = editor.page.clone() else {
             panic!("expected the newly saved server editor");
         };
         assert_eq!(id, "new-server");
         let saved = Snapshot::read(&dir).unwrap();
-        let server = &saved.registry().servers[&id];
+        let server = &saved.registry().mcp_servers[&id];
         assert_eq!(server.name, "new-server");
         assert!(
             matches!(&server.connection, Connection::Stdio { command, .. } if command == "false")
         );
         assert!(!editor.dirty());
 
-        editor.add_server(Transport::Stdio);
+        editor.add_server(McpTransportType::Stdio);
         let Page::Server(second) = &editor.page else {
             panic!("expected the second saved server editor");
         };
         assert_ne!(&id, second);
         assert_eq!(
-            editor.registry().unwrap().servers[second].name,
+            editor.registry().unwrap().mcp_servers[second].name,
             "new-server-2"
         );
         editor.open(Page::Server(id.clone()));
-        let first_file = agent_env::mcp::registry::server_path(&dir, &id);
+        let first_file = agent_env::registry::server_path(&dir, &id);
         let saved = std::fs::read(&first_file).unwrap();
         editor.draft.as_mut().unwrap().name = "Discarded".into();
         editor.commit_preset_fields();
@@ -758,24 +757,24 @@ mod tests {
         editor.save_server();
         assert!(matches!(editor.page, Page::Library));
         assert!(!first_file.exists());
-        assert!(agent_env::mcp::registry::server_path(&dir, "Research").is_file());
+        assert!(agent_env::registry::server_path(&dir, "Research").is_file());
         let saved = Snapshot::read(&dir).unwrap();
-        assert_eq!(saved.registry().servers.len(), 2);
-        assert_eq!(saved.registry().servers["Research"].name, "Research");
+        assert_eq!(saved.registry().mcp_servers.len(), 2);
+        assert_eq!(saved.registry().mcp_servers["Research"].name, "Research");
 
-        editor.add_server(Transport::Http);
+        editor.add_server(McpTransportType::Http);
         let Page::Server(http) = editor.page.clone() else {
             panic!("expected the HTTP server editor");
         };
         let saved = Snapshot::read(&dir).unwrap();
         assert_eq!(
-            saved.registry().servers[&http].connection.transport(),
-            Transport::Http
+            saved.registry().mcp_servers[&http].connection.transport(),
+            McpTransportType::Http
         );
         editor.draft.as_mut().unwrap().endpoint = "https://example.invalid/mcp".into();
         editor.save_server();
         assert!(matches!(
-            &Snapshot::read(&dir).unwrap().registry().servers[&http].connection,
+            &Snapshot::read(&dir).unwrap().registry().mcp_servers[&http].connection,
             Connection::Http { url, .. } if url == "https://example.invalid/mcp"
         ));
         assert!(!editor.dirty());
@@ -786,7 +785,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("agent-env");
         let mut editor = Editor::with_path(Ok(dir.clone()));
-        editor.add_server(Transport::Stdio);
+        editor.add_server(McpTransportType::Stdio);
         let server = editor.draft.as_mut().unwrap();
         server.name = "Search".into();
         server.command_line = "search-mcp".into();
@@ -794,7 +793,7 @@ mod tests {
         let server = editor
             .registry()
             .unwrap()
-            .servers
+            .mcp_servers
             .keys()
             .next()
             .unwrap()
@@ -833,7 +832,7 @@ mod tests {
 
     #[test]
     fn dirty_mcp_draft_prompts_before_navigating_to_skills_or_presets() {
-        use agent_env::skills_manager::Catalog;
+        use agent_env::registry::Registry;
 
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("agent-env");
@@ -856,11 +855,11 @@ mod tests {
         // Unsaved MCP server edits prompt before navigating to Skill Library or a Preset.
         let mut workspace = Workspace {
             registry: editor,
-            skills: crate::skills::Viewer::with_catalog(Ok(Catalog::default())),
+            skills: crate::skills::Viewer::with_catalog(Ok(Registry::default())),
             ..Workspace::default()
         };
         workspace.request(Destination::Registry(Page::Library));
-        workspace.registry.add_server(Transport::Stdio);
+        workspace.registry.add_server(McpTransportType::Stdio);
         workspace.registry.draft.as_mut().unwrap().name = "Unsaved".into();
         workspace.request(Destination::Skills(crate::skills::Page::Library));
         assert!(matches!(

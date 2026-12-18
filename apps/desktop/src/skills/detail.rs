@@ -1,9 +1,9 @@
 //! Shared Skill Detail page used from Skill Library, Presets, and Project Library.
 
 use agent_env::hash::{SkillDoc, parse_skill_md};
-use agent_env::library::{Kind, Row, Rows};
-use agent_env::mcp::registry::Registry;
-use agent_env::skills_manager::SkillInfo;
+use agent_env::project::items::{ItemKind, ProjectItem, ProjectItems};
+use agent_env::registry::Registry;
+use agent_env::registry::Skill;
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
@@ -87,7 +87,7 @@ fn preset_pill(
 
 fn skill_metadata_card(
     ui: &Ui,
-    skill: Option<&SkillInfo>,
+    skill: Option<&Skill>,
     skill_name: &str,
     doc: &SkillDoc,
     registry: Option<&Registry>,
@@ -227,9 +227,9 @@ fn skill_doc_card(doc: SkillDoc, local_copy: bool) -> impl IntoElement + use<> {
 fn project_status_card(
     ui: &Ui,
     p: &Project,
-    rows: &Rows,
+    rows: &ProjectItems,
     id: &str,
-    row: &Row,
+    row: &ProjectItem,
     status_text: String,
     local_dir: Option<&std::path::Path>,
 ) -> impl IntoElement + use<> {
@@ -237,14 +237,14 @@ fn project_status_card(
         ui::section_card("Project").child(ui::kv_row("Status", META_LABEL_WIDTH, status_text));
 
     let enabled_presets: Vec<(Option<String>, String)> = rows
-        .get(&Kind::Preset)
+        .get(&ItemKind::Preset)
         .into_iter()
         .flatten()
         .filter(|(_, r)| {
-            r.draft.enabled
+            r.selection.enabled
                 && r.preset
                     .as_ref()
-                    .is_some_and(|preset| preset.contains_member(Kind::Skill, id))
+                    .is_some_and(|preset| preset.contains_member(ItemKind::Skill, id))
         })
         .map(|(_, r)| {
             (
@@ -254,15 +254,15 @@ fn project_status_card(
         })
         .collect();
 
-    let selection_label = if row.draft.disabled {
+    let selection_label = if row.selection.disabled {
         "Disabled by project override"
-    } else if row.draft.direct && !enabled_presets.is_empty() {
+    } else if row.selection.direct && !enabled_presets.is_empty() {
         "Selected directly and via presets"
-    } else if row.draft.direct {
+    } else if row.selection.direct {
         "Selected directly"
     } else if !enabled_presets.is_empty() {
         "Enabled via presets"
-    } else if !row.draft.enabled {
+    } else if !row.selection.enabled {
         "Unselected in this project"
     } else {
         "Enabled"
@@ -294,7 +294,7 @@ fn project_status_card(
         ));
     }
 
-    if let Some(evaluated) = p.plan.initial_state.skills.get(id) {
+    if let Some(evaluated) = p.state().skills.get(id) {
         for (label, links) in [
             ("Missing links", &evaluated.missing_links),
             ("Foreign links", &evaluated.foreign_links),
@@ -319,10 +319,10 @@ fn project_status_card(
 pub(crate) fn project_skill_page(
     ui: &Ui,
     p: &Project,
-    rows: &Rows,
+    rows: &ProjectItems,
     id: &str,
 ) -> impl IntoElement + use<> {
-    let row = rows.get(&Kind::Skill).and_then(|group| group.get(id));
+    let row = rows.get(&ItemKind::Skill).and_then(|group| group.get(id));
     let label = row.map_or(id, |r| r.label.as_str()).to_owned();
     let back = ui.clone();
     let mut body =
@@ -334,7 +334,7 @@ pub(crate) fn project_skill_page(
             .child(ui::breadcrumb_subpage(
                 ui,
                 "Projects",
-                folder_name(&p.root),
+                folder_name(p.root()),
                 "Back to project",
                 move || back.edit(|w| w.set_detail(None)),
                 label.clone(),
@@ -355,10 +355,10 @@ pub(crate) fn project_skill_page(
         return scroll().flex_1().child(body);
     };
 
-    let status_text = row.status(Kind::Skill, rows);
+    let status_text = row.status(ItemKind::Skill, rows);
     let (badge_bg, badge_fg) = if row.repair || row.registry_unavailable {
         (ui::WARNING_BADGE_SURFACE, ui::WARNING_FOREGROUND)
-    } else if row.draft.enabled {
+    } else if row.selection.enabled {
         (ui::SUCCESS_SURFACE, ui::SUCCESS_FOREGROUND)
     } else {
         (ui::MUTED_TILE_SURFACE, ui::MUTED_TILE_FOREGROUND)
@@ -368,7 +368,7 @@ pub(crate) fn project_skill_page(
     let mut trailing = view().flex_row().items_center().gap_3().flex_shrink_0();
     if can_repair {
         let detail = p
-            .repair_detail(Kind::Skill, id, rows)
+            .repair_detail(ItemKind::Skill, id, rows)
             .unwrap_or_else(|| status_text.clone());
         let repair_ui = ui.clone();
         let repair_id = id.to_owned();
@@ -378,7 +378,7 @@ pub(crate) fn project_skill_page(
             format!("Repair {label}"),
             detail,
             false,
-            move || repair_ui.repair_item(Kind::Skill, repair_id.clone()),
+            move || repair_ui.repair_item(ItemKind::Skill, repair_id.clone()),
         ));
     } else {
         trailing = trailing.child(ui::pill_badge(status_text.clone(), badge_bg, badge_fg));
@@ -389,16 +389,16 @@ pub(crate) fn project_skill_page(
         trailing = trailing.child(ui::enable_switch(
             &format!("project-skill-detail/{id}"),
             format!("Enable {label}"),
-            row.draft.enabled,
+            row.selection.enabled,
             move |value| {
-                toggle_ui.set_item_enabled(Kind::Skill, toggle_id.clone(), *value);
+                toggle_ui.set_item_enabled(ItemKind::Skill, toggle_id.clone(), *value);
             },
         ));
     }
 
-    let evaluated = p.plan.initial_state.skills.get(id);
+    let evaluated = p.state().skills.get(id);
     let catalog_entry = evaluated.and_then(|s| s.catalog_entry.as_ref());
-    let local_dir = p.root.join(".agents/skills").join(id);
+    let local_dir = p.root().join(".agents/skills").join(id);
     let has_local_dir = local_dir.is_dir();
     let has_local_doc = local_dir.join("SKILL.md").is_file();
     let doc = if has_local_doc {
@@ -417,7 +417,7 @@ pub(crate) fn project_skill_page(
         .child(skill_header(
             label,
             row.description.as_deref(),
-            row.draft.enabled,
+            row.selection.enabled,
             trailing,
         ))
         .child(project_status_card(
@@ -430,7 +430,7 @@ pub(crate) fn project_skill_page(
             has_local_dir.then_some(local_dir.as_path()),
         ));
 
-    if let Some(meta_card) = skill_metadata_card(ui, catalog_entry, id, &doc, p.registry()) {
+    if let Some(meta_card) = skill_metadata_card(ui, catalog_entry, id, &doc, p.definitions()) {
         body = body.child(meta_card);
     }
 

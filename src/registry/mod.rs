@@ -1,6 +1,17 @@
-//! Per-user MCP registry directory (`mcps/<name>.toml` + `presets.toml`) and transport validation.
+//! Shared skills, MCP servers and presets, with independent source loading.
 
 pub mod editor;
+mod mcp_server;
+mod preset;
+pub use mcp_server::{Connection, McpServer, McpTransportType};
+pub use preset::Preset;
+mod skill;
+mod skills_manager;
+
+pub use skill::{ImportedPreset, Skill};
+pub use skills_manager::{importable_presets, load_skills, load_skills_with_home};
+use std::env;
+use std::sync::Arc;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -23,13 +34,96 @@ pub const PRESETS_FILE: &str = "presets.toml";
 /// Subdirectory holding one `<name>.toml` file per MCP server inside the registry directory.
 pub const MCPS_DIR: &str = "mcps";
 
-/// Server definitions and preset membership shared by the user's projects.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Shared skills, server definitions and preset membership.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Registry {
+    #[serde(default)]
+    pub installed_agents: crate::agent::InstalledAgents,
+    #[serde(deserialize_with = "deserialize_skills")]
+    pub skills: BTreeMap<String, Skill>,
+    #[serde(skip)]
     /// MCP server definitions keyed by their unique name (matching `mcps/<name>.toml`).
-    pub servers: BTreeMap<String, Server>,
+    pub mcp_servers: BTreeMap<String, McpServer>,
     /// Unified presets keyed by their unique trimmed display name (matching `[presets.<name>]`).
+    #[serde(skip)]
     pub presets: BTreeMap<String, Preset>,
+}
+
+fn deserialize_skills<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Skill>, D::Error> {
+    Ok(Registry::index_skills(Vec::<Skill>::deserialize(
+        deserializer,
+    )?))
+}
+
+impl Registry {
+    /// Index skills by name, preserving the first match from the source.
+    pub fn index_skills(skills: impl IntoIterator<Item = Skill>) -> BTreeMap<String, Skill> {
+        let mut by_name = BTreeMap::new();
+        for skill in skills {
+            by_name.entry(skill.name.clone()).or_insert(skill);
+        }
+        by_name
+    }
+
+    /// Combine the current skill index with the on-disk definitions.
+    /// A failed read must drop stale servers and presets while retaining skills.
+    pub(crate) fn load_definitions(mut self, path: &Path) -> (Arc<Self>, RegistryLoad) {
+        let mut load = RegistryLoad::read(path);
+        let combined = match &mut load {
+            RegistryLoad::Loaded(shared) => {
+                let definitions = Arc::make_mut(shared);
+                definitions.skills = self.skills;
+                definitions.installed_agents = self.installed_agents;
+                Arc::clone(shared)
+            }
+            RegistryLoad::Absent | RegistryLoad::Failed(_) => {
+                self.mcp_servers.clear();
+                self.presets.clear();
+                Arc::new(self)
+            }
+        };
+        (combined, load)
+    }
+
+    /// Creates a registry containing only host-detected installed agents (for workflows that skip skills).
+    #[must_use]
+    pub fn detect_agents_only() -> Self {
+        Self {
+            installed_agents: crate::agent::detect_installed(),
+            ..Self::default()
+        }
+    }
+
+    /// Returns protected Skills Manager and global agent paths that project operations must never overlap.
+    pub fn protected_paths(&self, home: Option<&Path>) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Some(h) = home {
+            out.push(h.join(".skills-manager"));
+            out.extend(crate::agent::protected_global_dirs(h));
+        }
+        for skill in self.skills.values() {
+            if !skill.path.as_os_str().is_empty() {
+                out.push(skill.path.clone());
+            }
+        }
+        out
+    }
+
+    /// Returns [`Self::protected_paths`] using the process `HOME` environment variable.
+    #[must_use]
+    pub fn default_protected_paths(&self) -> Vec<PathBuf> {
+        let home = env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from);
+        self.protected_paths(home.as_deref())
+    }
+
+    /// Finds a skill in the central catalog by exact name.
+    pub fn find_skill(&self, name: &str) -> Option<&Skill> {
+        self.skills.get(name)
+    }
 }
 
 fn looks_like_uuid(word: &str) -> bool {
@@ -53,7 +147,9 @@ impl Registry {
     /// Native MCP entry name and manifest key for a server (its required trimmed `name`, or `id` if unknown).
     #[must_use]
     pub fn server_key<'a>(&'a self, id: &'a str) -> &'a str {
-        self.servers.get(id).map_or(id, |server| server.name.trim())
+        self.mcp_servers
+            .get(id)
+            .map_or(id, |server| server.name.trim())
     }
 
     /// Human-readable manifest keys for all presets defined in this registry.
@@ -89,11 +185,11 @@ impl Registry {
     /// Resolves a server reference to its registry key (matching `mcps/<name>.toml`).
     #[must_use]
     pub fn resolve_server_id<'a>(&'a self, key: &str) -> Option<&'a str> {
-        self.servers
+        self.mcp_servers
             .get_key_value(key)
             .map(|(id, _)| id.as_str())
             .or_else(|| {
-                self.servers
+                self.mcp_servers
                     .iter()
                     .find(|(_, server)| server.name.trim() == key)
                     .map(|(id, _)| id.as_str())
@@ -111,7 +207,7 @@ impl Registry {
                 .trim_end_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
             if looks_like_uuid(word) {
                 let label = self
-                    .servers
+                    .mcp_servers
                     .get(word)
                     .map(|server| server.name.as_str())
                     .or_else(|| self.presets.get(word).map(|preset| preset.name.as_str()))
@@ -131,157 +227,6 @@ impl Registry {
     #[must_use]
     pub fn is_uuid_like(word: &str) -> bool {
         looks_like_uuid(word)
-    }
-
-    /// Resolves project MCP server selections against the definitions currently available.
-    #[must_use]
-    pub fn selection(&self, manifest: &crate::config::Manifest) -> super::McpSelection {
-        let mut presets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for (id, preset) in &self.presets {
-            let key = preset.name.trim().to_owned();
-            presets.insert(key, preset.mcps.clone());
-            presets
-                .entry(id.clone())
-                .or_insert_with(|| preset.mcps.clone());
-        }
-        let servers: BTreeSet<String> = self.servers.keys().cloned().collect();
-        let mut server_key_to_id = BTreeMap::new();
-        for id in self.servers.keys() {
-            server_key_to_id.insert(id.clone(), id.clone());
-            server_key_to_id.insert(self.server_key(id).to_owned(), id.clone());
-        }
-        super::resolve_selection(
-            &manifest.presets,
-            &manifest.mcps,
-            &presets,
-            &servers,
-            &server_key_to_id,
-        )
-    }
-
-    /// Enabled selections of the requested kind with no registry definition.
-    #[must_use]
-    pub fn missing_enabled(
-        &self,
-        manifest: &crate::config::Manifest,
-        kind: crate::library::Kind,
-    ) -> BTreeSet<String> {
-        let selection = self.selection(manifest);
-        match kind {
-            crate::library::Kind::McpServer => selection
-                .missing_servers
-                .intersection(&selection.enabled_servers)
-                .cloned()
-                .collect(),
-            crate::library::Kind::Preset => selection.missing_presets,
-            crate::library::Kind::Skill => BTreeSet::new(),
-        }
-    }
-}
-
-/// A named unified preset holding both central skill names and MCP server references.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Preset {
-    /// Required unique trimmed display name (matches its `[presets.<name>]` table key).
-    pub name: String,
-    /// Optional summary for display in the Library.
-    pub description: Option<String>,
-    /// Central skill names (from Skills Manager) included in this preset.
-    pub skills: BTreeSet<String>,
-    /// MCP server names (matching `mcps/<name>.toml`) included in this preset.
-    pub mcps: BTreeSet<String>,
-}
-
-/// A centrally defined MCP server loaded from `mcps/<name>.toml`.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Server {
-    /// Required unique identifier (`[A-Za-z0-9_-]+`), matching the `mcps/<name>.toml` file stem
-    /// and used verbatim as the native MCP entry key.
-    pub name: String,
-    /// Optional summary for display in the Library.
-    pub description: Option<String>,
-    /// Default transport configuration and credential references.
-    pub connection: Connection,
-}
-
-impl std::fmt::Debug for Server {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Server")
-            .field("name", &self.name)
-            .field("connection", &self.connection)
-            .finish()
-    }
-}
-
-/// Transport chosen when creating a server in the MCP Library.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Transport {
-    /// Local subprocess.
-    #[default]
-    Stdio,
-    /// Streamable HTTP endpoint.
-    Http,
-}
-
-/// A transport definition with credential references resolved only by the target agent.
-#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Connection {
-    /// Local subprocess with configurable environment forwarding.
-    Stdio {
-        /// Executable name or path.
-        command: String,
-        /// Literal arguments. Store credentials in environment references instead.
-        #[serde(default)]
-        args: Vec<String>,
-        /// Child environment variable names mapped to source environment names.
-        #[serde(default)]
-        env: BTreeMap<String, String>,
-    },
-    /// Streamable HTTP with environment-based authentication references.
-    Http {
-        /// HTTP or HTTPS endpoint.
-        url: String,
-        /// Source variable for the bearer token, when configured.
-        bearer_token_env_var: Option<String>,
-        /// HTTP header names mapped to source environment variables.
-        #[serde(default)]
-        header_env: BTreeMap<String, String>,
-    },
-}
-
-impl Connection {
-    /// Returns the transport family of this definition.
-    #[must_use]
-    pub const fn transport(&self) -> Transport {
-        match self {
-            Self::Stdio { .. } => Transport::Stdio,
-            Self::Http { .. } => Transport::Http,
-        }
-    }
-
-    /// Formats a concise transport summary (`stdio: <command> [args]` or `http: <url>`).
-    #[must_use]
-    pub fn summary(&self) -> String {
-        match self {
-            Self::Stdio { command, args, .. } => {
-                if args.is_empty() {
-                    format!("stdio: {command}")
-                } else {
-                    format!("stdio: {command} {}", args.join(" "))
-                }
-            }
-            Self::Http { url, .. } => format!("http: {url}"),
-        }
-    }
-}
-
-impl std::fmt::Debug for Connection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Stdio { .. } => f.write_str("Stdio { .. }"),
-            Self::Http { .. } => f.write_str("Http { .. }"),
-        }
     }
 }
 
@@ -361,7 +306,7 @@ struct HttpServerOut<'a> {
 /// Registry observation shared by interactive planning and display.
 #[derive(Clone)]
 pub enum RegistryLoad {
-    Loaded(Registry),
+    Loaded(Arc<Registry>),
     Absent,
     Failed(String),
 }
@@ -370,7 +315,7 @@ impl RegistryLoad {
     #[must_use]
     pub fn read(dir: &Path) -> Self {
         match load(dir) {
-            Ok(Some(registry)) => Self::Loaded(registry),
+            Ok(Some(registry)) => Self::Loaded(registry.into()),
             Ok(None) => Self::Absent,
             Err(error) => Self::Failed(format!("{error:#}")),
         }
@@ -383,6 +328,20 @@ impl RegistryLoad {
             _ => None,
         }
     }
+}
+
+/// Resolves the per-user registry directory from the same home as the CLI catalog.
+///
+/// # Errors
+///
+/// Reports a missing home directory environment variable.
+pub fn default_dir() -> Result<PathBuf> {
+    let home = env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow!("MCP apply stopped: HOME is required to locate the MCP registry"))?;
+    let xdg = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    Ok(registry_dir(&home, xdg.as_deref()))
 }
 
 /// Locates the per-user registry directory (`agent-env/`) for the current home and absolute XDG config directory.
@@ -555,7 +514,7 @@ pub fn load(dir: &Path) -> Result<Option<Registry>> {
                 let server = parse_server_bytes(stem, &bytes).map_err(|reason| {
                     anyhow!("invalid MCP registry '{}': {reason}", entry_path.display())
                 })?;
-                registry.servers.insert(stem.to_owned(), server);
+                registry.mcp_servers.insert(stem.to_owned(), server);
             }
         }
         Err(Errno::NOENT) => {
@@ -678,7 +637,7 @@ pub(super) fn encode_presets(
 pub(super) fn parse_server_bytes(
     name: &str,
     bytes: &[u8],
-) -> std::result::Result<Server, &'static str> {
+) -> std::result::Result<McpServer, &'static str> {
     if !valid_id(name) {
         return Err("invalid server name");
     }
@@ -722,14 +681,14 @@ pub(super) fn parse_server_bytes(
     if let Some(reason) = invalid_connection(&connection) {
         return Err(reason);
     }
-    Ok(Server {
+    Ok(McpServer {
         name: name.to_owned(),
         description,
         connection,
     })
 }
 
-pub(super) fn encode_server(server: &Server) -> std::result::Result<Vec<u8>, toml::ser::Error> {
+pub(super) fn encode_server(server: &McpServer) -> std::result::Result<Vec<u8>, toml::ser::Error> {
     let rendered = match &server.connection {
         Connection::Stdio { command, args, env } => toml::to_string(&StdioServerOut {
             version: REGISTRY_VERSION,
@@ -896,16 +855,16 @@ bearer_token_env_var = "REMOTE_TOKEN"
         assert_eq!(registry.presets["Work"].name, "Work");
         assert!(registry.presets["Work"].skills.contains("rust-review"));
         assert!(registry.presets["Work"].mcps.contains("retired"));
-        assert_eq!(registry.servers["local"].name, "local");
+        assert_eq!(registry.mcp_servers["local"].name, "local");
         assert_eq!(
-            registry.servers["local"].description.as_deref(),
+            registry.mcp_servers["local"].description.as_deref(),
             Some("Local tool")
         );
         assert!(matches!(
-            registry.servers["remote"].connection,
+            registry.mcp_servers["remote"].connection,
             Connection::Http { .. }
         ));
-        assert!(!format!("{:?}", registry.servers["remote"]).contains("REMOTE_TOKEN"));
+        assert!(!format!("{:?}", registry.mcp_servers["remote"]).contains("REMOTE_TOKEN"));
     }
 
     #[test]
@@ -925,8 +884,8 @@ bearer_token_env_var = "REMOTE_TOKEN"
         .unwrap();
         let loaded = load(&dir).unwrap().unwrap();
         assert!(loaded.presets.is_empty());
-        assert_eq!(loaded.servers.len(), 1);
-        assert_eq!(loaded.servers["solo"].name, "solo");
+        assert_eq!(loaded.mcp_servers.len(), 1);
+        assert_eq!(loaded.mcp_servers["solo"].name, "solo");
 
         // Presets-only (no mcps/).
         fs::remove_dir_all(mcps_dir(&dir)).unwrap();
@@ -936,7 +895,7 @@ bearer_token_env_var = "REMOTE_TOKEN"
         )
         .unwrap();
         let loaded = load(&dir).unwrap().unwrap();
-        assert!(loaded.servers.is_empty());
+        assert!(loaded.mcp_servers.is_empty());
         assert_eq!(loaded.presets["My Preset"].name, "My Preset");
     }
 

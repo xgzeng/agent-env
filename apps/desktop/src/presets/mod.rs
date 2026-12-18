@@ -4,7 +4,7 @@ mod detail;
 mod import_dialog;
 mod overview;
 
-use agent_env::mcp::registry::{Preset, Registry};
+use agent_env::registry::{Preset, Registry};
 
 pub(crate) use detail::{page as detail_page, project_preset_page};
 pub(crate) use import_dialog::{ImportSession, dialog_view as import_dialog, open as open_import};
@@ -60,7 +60,7 @@ impl Filter {
             || preset.mcps.iter().any(|server_id| {
                 server_id.to_lowercase().contains(&query)
                     || registry
-                        .servers
+                        .mcp_servers
                         .get(server_id)
                         .is_some_and(|server| server.name.to_lowercase().contains(&query))
             })
@@ -71,15 +71,15 @@ impl Filter {
 mod tests {
     use std::collections::BTreeSet;
 
-    use agent_env::mcp::registry::{Connection, Preset, Registry, Server};
+    use agent_env::registry::{Connection, McpServer, Preset, Registry};
 
     use super::*;
 
     fn fixture_registry() -> Registry {
         let mut reg = Registry::default();
-        reg.servers.insert(
+        reg.mcp_servers.insert(
             "srv-1".into(),
-            Server {
+            McpServer {
                 name: "local-search".into(),
                 description: None,
                 connection: Connection::Stdio {

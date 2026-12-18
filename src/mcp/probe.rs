@@ -12,7 +12,7 @@ use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use tokio::io::AsyncReadExt;
 use tokio::process::{ChildStderr, Command};
 
-use super::registry::{Connection, Server};
+use crate::registry::{Connection, McpServer};
 
 /// Default timeout for a live MCP server check.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -319,7 +319,7 @@ fn run_on_temp_runtime<T>(
 
 /// Probes an MCP server synchronously using a dedicated single-threaded Tokio runtime.
 #[must_use]
-pub fn check_server(server: &Server, timeout: Duration) -> ProbeOutcome {
+pub fn check_server(server: &McpServer, timeout: Duration) -> ProbeOutcome {
     let started = Instant::now();
     run_on_temp_runtime(
         |msg| ProbeOutcome::failed(msg, started.elapsed()),
@@ -330,7 +330,7 @@ pub fn check_server(server: &Server, timeout: Duration) -> ProbeOutcome {
 /// Probes multiple MCP servers concurrently and returns outcomes in input order.
 #[must_use]
 pub fn check_servers(
-    servers: &[(&str, &Server)],
+    servers: &[(&str, &McpServer)],
     timeout: Duration,
 ) -> Vec<(String, ProbeOutcome)> {
     if servers.is_empty() {
@@ -384,7 +384,7 @@ pub fn check_servers(
 
 /// Probes an MCP server asynchronously over stdio or Streamable HTTP using `rmcp`.
 #[must_use]
-pub async fn check_server_async(server: &Server, timeout: Duration) -> ProbeOutcome {
+pub async fn check_server_async(server: &McpServer, timeout: Duration) -> ProbeOutcome {
     match connect_server(server, timeout).await {
         Ok((service, started)) => finish_probe(service, started, timeout).await,
         Err((message, elapsed)) => ProbeOutcome::failed(message, elapsed),
@@ -393,7 +393,7 @@ pub async fn check_server_async(server: &Server, timeout: Duration) -> ProbeOutc
 
 /// Inspects an MCP server synchronously using a dedicated single-threaded Tokio runtime.
 #[must_use]
-pub fn inspect_server(server: &Server, timeout: Duration) -> InspectionReport {
+pub fn inspect_server(server: &McpServer, timeout: Duration) -> InspectionReport {
     let started = Instant::now();
     run_on_temp_runtime(
         |msg| InspectionReport::failed(msg, started.elapsed()),
@@ -404,7 +404,7 @@ pub fn inspect_server(server: &Server, timeout: Duration) -> InspectionReport {
 /// Inspects an MCP server asynchronously, collecting server info, capabilities,
 /// instructions, tools, resources, resource templates, and prompts.
 #[must_use]
-pub async fn inspect_server_async(server: &Server, timeout: Duration) -> InspectionReport {
+pub async fn inspect_server_async(server: &McpServer, timeout: Duration) -> InspectionReport {
     match connect_server(server, timeout).await {
         Ok((service, started)) => finish_inspection(service, started, timeout).await,
         Err((message, elapsed)) => InspectionReport::failed(message, elapsed),
@@ -412,7 +412,7 @@ pub async fn inspect_server_async(server: &Server, timeout: Duration) -> Inspect
 }
 
 async fn connect_server(
-    server: &Server,
+    server: &McpServer,
     timeout: Duration,
 ) -> Result<(RunningService<RoleClient, ClientConfig>, Instant), (String, Duration)> {
     match &server.connection {
@@ -868,7 +868,7 @@ mod tests {
             r#"printf '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"mock-mcp","version":"1.2.3"}}}\n'; "#,
             r#"read notif"#,
         );
-        let server = Server {
+        let server = McpServer {
             name: "Mock".into(),
             description: None,
             connection: Connection::Stdio {
@@ -898,7 +898,7 @@ mod tests {
             r#"printf '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"echo","description":"Echo","inputSchema":{"type":"object"}}]}}\n'; "#,
             r#"read done"#,
         );
-        let server = Server {
+        let server = McpServer {
             name: "ToolsMock".into(),
             description: None,
             connection: Connection::Stdio {
@@ -915,7 +915,7 @@ mod tests {
 
     #[test]
     fn stdio_probe_reports_missing_env_var() {
-        let server = Server {
+        let server = McpServer {
             name: "NeedsEnv".into(),
             description: None,
             connection: Connection::Stdio {
@@ -936,7 +936,7 @@ mod tests {
     #[test]
     fn stdio_probe_times_out_promptly_on_hanging_process() {
         let started = Instant::now();
-        let server = Server {
+        let server = McpServer {
             name: "Hangs".into(),
             description: None,
             connection: Connection::Stdio {
@@ -957,7 +957,7 @@ mod tests {
 
     #[test]
     fn http_probe_rejects_non_http_scheme() {
-        let server = Server {
+        let server = McpServer {
             name: "BadScheme".into(),
             description: None,
             connection: Connection::Http {
@@ -999,7 +999,7 @@ while IFS= read -r line; do
   esac
 done
 "#;
-        let server = Server {
+        let server = McpServer {
             name: "FullMock".into(),
             description: None,
             connection: Connection::Stdio {
@@ -1084,7 +1084,7 @@ while IFS= read -r line; do
   esac
 done
 "#;
-        let server = Server {
+        let server = McpServer {
             name: "ResMock".into(),
             description: None,
             connection: Connection::Stdio {

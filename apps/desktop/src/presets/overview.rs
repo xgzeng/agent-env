@@ -1,7 +1,7 @@
 //! Presets overview page: searchable, filterable 2-column card grid of unified presets.
 
-use agent_env::mcp::registry::{Preset, Registry};
-use agent_env::skills_manager::Catalog;
+use agent_env::registry::{Preset, Registry};
+
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
@@ -36,7 +36,7 @@ impl PresetCardData {
         id: &str,
         preset: &Preset,
         registry: &Registry,
-        catalog: Option<&Catalog>,
+        catalog: Option<&Registry>,
     ) -> Self {
         let name = preset.name.trim().to_owned();
         let description = preset
@@ -64,7 +64,7 @@ impl PresetCardData {
         let mut mcp_entries: Vec<(String, bool)> = preset
             .mcps
             .iter()
-            .map(|server_id| match registry.servers.get(server_id) {
+            .map(|server_id| match registry.mcp_servers.get(server_id) {
                 Some(server) => (server.name.clone(), false),
                 None => {
                     let label = if Registry::is_uuid_like(server_id) {
@@ -330,7 +330,7 @@ fn empty_state_card(ui: &Ui, disabled: bool) -> impl IntoElement + use<> {
 pub(crate) fn page(
     ui: &Ui,
     editor: &Editor,
-    catalog: Option<&Catalog>,
+    catalog: Option<&Registry>,
     import_notice: Option<&str>,
 ) -> impl IntoElement + use<> {
     let mut body = view()

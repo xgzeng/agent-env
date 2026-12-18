@@ -21,7 +21,7 @@ use crate::mcp::capabilities::{Capabilities, Mapping};
 use crate::mcp::exec::FaultPoint;
 use crate::mcp::journal::{FileIdentity, Fingerprint, STAGING_PREFIX, STATE_PATH, Staging};
 use crate::mcp::paths::{checked_file_path, open_parent, open_parent_if_exists, read_project_file};
-use crate::mcp::registry::{Connection, Server, valid_id};
+use crate::registry::{Connection, McpServer, valid_id};
 
 use super::McpEntry;
 
@@ -70,7 +70,7 @@ impl FileMcpSpec {
     pub(super) fn preview(
         &self,
         id: &str,
-        server: &Server,
+        server: &McpServer,
         capabilities: Capabilities,
     ) -> RenderOutcome<McpEntry> {
         match self.render_entry(id, server, capabilities) {
@@ -87,7 +87,7 @@ impl FileMcpSpec {
     fn render_entry(
         &self,
         id: &str,
-        server: &Server,
+        server: &McpServer,
         capabilities: Capabilities,
     ) -> RenderOutcome<NativeEntry> {
         use Mapping::{
@@ -178,7 +178,7 @@ impl FileMcpSpec {
         root: &Path,
         protected: &[PathBuf],
         expected_snapshot: Option<Fingerprint>,
-        changes: &[(&str, Option<&Server>)],
+        changes: &[(&str, Option<&McpServer>)],
         capabilities: Capabilities,
         on_staged: &mut dyn FnMut(Staging) -> Result<()>,
         on_fault: &mut dyn FnMut(FaultPoint) -> Result<()>,

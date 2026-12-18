@@ -23,7 +23,7 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
-use agent_env::skills_manager::Catalog;
+use agent_env::registry::Registry;
 
 use app::AppState;
 
@@ -99,13 +99,13 @@ fn install_panic_hook() {
 }
 
 /// Launches the interactive TUI for `project_root` and `catalog`.
-pub fn run(project_root: &Path, catalog: Catalog) -> anyhow::Result<()> {
+pub fn run(project_root: &Path, catalog: Registry) -> anyhow::Result<()> {
     run_with_catalog_path(project_root, catalog, None)
 }
 
 pub(crate) fn run_with_catalog_path(
     project_root: &Path,
-    catalog: Catalog,
+    catalog: Registry,
     cli_override: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     let mut app = AppState::new(project_root, catalog, cli_override)?;

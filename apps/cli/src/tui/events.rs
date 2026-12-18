@@ -184,7 +184,7 @@ pub fn handle_key_event(app: &mut AppState, key: KeyEvent) {
         KeyCode::Char('c') => app.check_selected_or_enabled_mcp(),
         KeyCode::Char(' ') => app.toggle_selected(),
         KeyCode::Char('R') => {
-            if let Err(e) = app.refresh_from_skills_manager() {
+            if let Err(e) = app.refresh_registry() {
                 app.toast = Some(format!("Refresh failed: {e}"));
             } else {
                 app.toast

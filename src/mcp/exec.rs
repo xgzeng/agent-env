@@ -134,7 +134,7 @@ fn apply_files(
         check_snapshot(root, adapter, file, protected)?;
     }
     if !plan.has_changes() {
-        return crate::project_state::recover(lock, protected);
+        return crate::project::storage::recover(lock, protected);
     }
     let (mut state, snapshot) = State::read_snapshot(root, protected)?;
     if snapshot != plan.state_snapshot {
@@ -158,7 +158,7 @@ fn apply_files(
             );
         }
     }
-    crate::project_state::recover(lock, protected)?;
+    crate::project::storage::recover(lock, protected)?;
     for file in &plan.files {
         if !file.pending && file.actions.is_empty() {
             continue;
@@ -214,7 +214,7 @@ fn apply_agent(
                 entries.insert(action.server.clone(), transition);
             }
         }
-        let changes: Vec<(&str, Option<&super::registry::Server>)> = file
+        let changes: Vec<(&str, Option<&crate::registry::McpServer>)> = file
             .changes
             .iter()
             .map(|(id, server)| (id.as_str(), server.as_ref()))

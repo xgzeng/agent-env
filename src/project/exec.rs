@@ -9,20 +9,20 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 
 use crate::blocker::{ConfirmableBlocker, HardBlocker};
-use crate::config::{self, Manifest};
-use crate::engine::plan::{
-    GitignorePlan, MutationIntent, PlannedMutation, PlannedSkillOp, SkillOpKind,
-    plan_mutation_with_registry_and_protected,
-};
 use crate::fs_ops::{
     CleanupOp, LockOutcome, PendingCleanup, ProjectLock, canonicalize_project_root,
     check_containment, cleanup_recorded_entries, copy_skill_staged_with_hook, ensure_dir_contained,
     is_managed_symlink, relative_symlink_target, remove_dir_atomic,
 };
-use crate::git::{compute_managed_ignore_entries, remove_gitignore_block, sync_gitignore};
-use crate::ledger::{DeployedSkill, StateLedger, now_utc_rfc3339};
-use crate::library::Kind;
-use crate::skills_manager::Catalog;
+use crate::project::git::{compute_managed_ignore_entries, remove_gitignore_block, sync_gitignore};
+use crate::project::items::ItemKind;
+use crate::project::ledger::{DeployedSkill, StateLedger, now_utc_rfc3339};
+use crate::project::manifest::{self, Manifest};
+use crate::project::plan::{
+    GitignorePlan, MutationIntent, PlannedMutation, PlannedSkillOp, SkillOpKind,
+    plan_mutation_with_registry_and_protected,
+};
+use crate::registry::Registry;
 
 /// Summary of applied changes returned by a successful transaction commit.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -37,26 +37,6 @@ pub struct ExecutionSummary {
     pub gitignore_updated: bool,
     pub gitignore_removed: bool,
     pub warnings: Vec<String>,
-}
-
-impl ExecutionSummary {
-    /// Reconstructs the remaining interactive draft after an interrupted commit.
-    pub fn retain_pending(&self, edits: &mut Vec<MutationIntent>) {
-        if !self.manifest_written {
-            return;
-        }
-        let update = edits
-            .iter()
-            .any(|edit| matches!(edit, MutationIntent::Sync { update: true }));
-        edits.retain_mut(|edit| match edit {
-            MutationIntent::UpdateSkills(names) => {
-                names.retain(|name| !self.copied_or_updated.contains(name));
-                !names.is_empty()
-            }
-            _ => false,
-        });
-        edits.push(MutationIntent::Sync { update });
-    }
 }
 
 /// Outcome of attempting to commit a [`PlannedMutation`].
@@ -107,7 +87,7 @@ pub enum FaultHook {
 /// Clean production entrypoint for committing a planned mutation.
 pub fn commit_mutation(
     project_root: &Path,
-    catalog: &Catalog,
+    catalog: &Registry,
     plan: &PlannedMutation,
     confirmed: Option<&HashSet<ConfirmableBlocker>>,
     force: bool,
@@ -162,7 +142,7 @@ fn partial_outcome(
 #[doc(hidden)]
 pub fn commit_mutation_with_hook(
     project_root: &Path,
-    catalog: &Catalog,
+    catalog: &Registry,
     plan: &PlannedMutation,
     confirmed: Option<&HashSet<ConfirmableBlocker>>,
     force: bool,
@@ -181,7 +161,7 @@ pub fn commit_mutation_with_hook(
     // avoid creating .agent-env.lock on untouched workspaces.
     if !plan.has_changes()
         && matches!(hook, FaultHook::None)
-        && !crate::project_state::recovery_pending(project_root)
+        && !crate::project::storage::recovery_pending(project_root)
     {
         let current = plan_mutation_with_registry_and_protected(
             project_root,
@@ -230,7 +210,7 @@ pub fn commit_mutation_with_hook(
         callback()?;
     }
 
-    crate::project_state::recover(&lock, protected)?;
+    crate::project::storage::recover(&lock, protected)?;
     let mut progress = ApplyProgress::default();
     progress
         .summary
@@ -281,14 +261,14 @@ pub fn commit_mutation_with_hook(
 
 fn revalidate_under_lock(
     project_root: &Path,
-    catalog: &Catalog,
+    catalog: &Registry,
     plan: &PlannedMutation,
     confirmed: Option<&HashSet<ConfirmableBlocker>>,
     force: bool,
     protected: &[PathBuf],
 ) -> Result<std::result::Result<PlannedMutation, CommitOutcome>> {
     let toml_path = Manifest::path_in(project_root);
-    if config::snapshot_hash(&toml_path)? != plan.toml_snapshot {
+    if manifest::snapshot_hash(&toml_path)? != plan.toml_snapshot {
         return Ok(Err(CommitOutcome::HardBlocked(vec![
             HardBlocker::stale_snapshot(".agent-env.toml"),
         ])));
@@ -345,7 +325,7 @@ fn stale_registry_path(intent: &MutationIntent) -> Option<&Path> {
     match intent {
         MutationIntent::Select { registry_path, .. } => Some(registry_path.as_path()),
         MutationIntent::ReconcileItem {
-            kind: Kind::Preset | Kind::McpServer,
+            kind: ItemKind::Preset | ItemKind::McpServer,
             registry_path: Some(registry_path),
             ..
         } => Some(registry_path.as_path()),
@@ -469,7 +449,7 @@ fn apply_deployments(
 
     if let Some(mcp_plan) = &refreshed_plan.mcp {
         if mcp_plan.has_changes() && refreshed_plan.gitignore_plan == GitignorePlan::Sync {
-            let entries = crate::git::mcp_ignore_entries(project_root, protected)?;
+            let entries = crate::project::git::mcp_ignore_entries(project_root, protected)?;
             let result = sync_gitignore(project_root, &entries, protected)?;
             summary.gitignore_updated |= result.changed;
         }
@@ -728,24 +708,24 @@ mod tests {
     use tempfile::TempDir;
 
     use crate::blocker::ConfirmableBlocker;
-    use crate::config::Manifest;
-    use crate::engine::plan::{MutationIntent, plan_mutation_with_protected};
-    use crate::engine::state::{SkillStatus, evaluate_project};
     use crate::fs_ops::LockOutcome;
+    use crate::project::manifest::Manifest;
+    use crate::project::plan::{MutationIntent, plan_mutation_with_protected};
+    use crate::project::state::{SkillStatus, evaluate_project};
 
     use super::InjectedFault;
     use crate::fs_ops::ProjectLock;
-    use crate::ledger::StateLedger;
-    use crate::skills_manager::{Catalog, SkillInfo};
+    use crate::project::ledger::StateLedger;
+    use crate::registry::{Registry, Skill};
 
     use super::{CommitOutcome, FaultHook, commit_mutation_with_hook};
 
-    fn make_catalog(lib: &Path) -> Catalog {
+    fn make_catalog(lib: &Path) -> Registry {
         let make = |name: &str, body: &str| {
             let dir = lib.join(name);
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join("SKILL.md"), body).unwrap();
-            SkillInfo {
+            Skill {
                 id: format!("id-{name}"),
                 name: name.into(),
                 description: None,
@@ -757,9 +737,13 @@ mod tests {
                 deployed_to: vec![],
             }
         };
-        Catalog {
+        Registry {
             installed_agents: ["codex".into(), "claude_code".into()].into(),
-            skills: vec![make("skill-a", "# A v1\n"), make("skill-b", "# B v1\n")],
+            skills: Registry::index_skills([
+                make("skill-a", "# A v1\n"),
+                make("skill-b", "# B v1\n"),
+            ]),
+            ..Registry::default()
         }
     }
 

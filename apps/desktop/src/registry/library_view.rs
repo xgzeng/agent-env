@@ -1,7 +1,7 @@
 //! MCP Library browse page and server summary cards.
 
 use agent_env::mcp::health::{HealthEntry, HealthMonitor};
-use agent_env::mcp::registry::{Connection, Registry, Server, Transport};
+use agent_env::registry::{Connection, McpServer, McpTransportType, Registry};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -9,7 +9,7 @@ use super::editor::{Delete, Editor, Page};
 use super::navigate;
 use crate::{Ui, mcp_inspector, ui};
 
-pub(crate) fn server_summary(server: &Server) -> String {
+pub(crate) fn server_summary(server: &McpServer) -> String {
     match &server.connection {
         Connection::Stdio { .. } => format!(
             "$ {}",
@@ -23,7 +23,7 @@ pub(crate) fn server_summary(server: &Server) -> String {
     }
 }
 
-fn server_meta(server: &Server) -> Option<String> {
+fn server_meta(server: &McpServer) -> Option<String> {
     match &server.connection {
         Connection::Stdio { env, .. } => {
             (!env.is_empty()).then(|| ui::plural(env.len(), "env var", "env vars"))
@@ -59,7 +59,7 @@ fn preset_names_for<'a>(registry: &'a Registry, server_id: &str) -> Vec<&'a str>
 fn server_card(
     ui: &Ui,
     id: &str,
-    server: &Server,
+    server: &McpServer,
     presets: Vec<&str>,
     health: Option<&HealthEntry>,
     stale: bool,
@@ -220,9 +220,9 @@ pub(super) fn library_body(
     registry: &Registry,
     health: &HealthMonitor,
 ) -> impl IntoElement + use<> {
-    let total = registry.servers.len();
+    let total = registry.mcp_servers.len();
     let preset_count = registry.presets.len();
-    let any_checking = health.any_checking(registry.servers.keys().map(String::as_str));
+    let any_checking = health.any_checking(registry.mcp_servers.keys().map(String::as_str));
     let check_all_ui = ui.clone();
     let add_http_ui = ui.clone();
     let add_stdio_ui = ui.clone();
@@ -264,11 +264,11 @@ pub(super) fn library_body(
                 .bg(ui::LIBRARY_SURFACE)
                 .on_press(move || {
                     check_all_ui.edit(|w| {
-                        let targets: Vec<(String, Server)> = w
+                        let targets: Vec<(String, McpServer)> = w
                             .registry
                             .registry()
                             .into_iter()
-                            .flat_map(|reg| reg.servers.iter())
+                            .flat_map(|reg| reg.mcp_servers.iter())
                             .map(|(id, srv)| (id.clone(), srv.clone()))
                             .collect();
                         w.health
@@ -300,8 +300,10 @@ pub(super) fn library_body(
                 .border_1()
                 .border_color(ui::WORKSPACE_BORDER)
                 .bg(ui::LIBRARY_SURFACE)
-                .on_press(move || add_http_ui.edit(|w| w.registry.add_server(Transport::Http)))
-                .child(ui::transport_svg(Transport::Http, 14.0))
+                .on_press(move || {
+                    add_http_ui.edit(|w| w.registry.add_server(McpTransportType::Http))
+                })
+                .child(ui::transport_svg(McpTransportType::Http, 14.0))
                 .child(
                     text("Add HTTP server")
                         .text_size(px(13.0))
@@ -319,8 +321,10 @@ pub(super) fn library_body(
                 .rounded_md()
                 .bg(ui::SAVE_SURFACE)
                 .text_color(ui::SAVE_FOREGROUND)
-                .on_press(move || add_stdio_ui.edit(|w| w.registry.add_server(Transport::Stdio)))
-                .child(ui::transport_svg(Transport::Stdio, 14.0))
+                .on_press(move || {
+                    add_stdio_ui.edit(|w| w.registry.add_server(McpTransportType::Stdio))
+                })
+                .child(ui::transport_svg(McpTransportType::Stdio, 14.0))
                 .child(
                     text("Add stdio server")
                         .text_size(px(13.0))
@@ -329,9 +333,9 @@ pub(super) fn library_body(
         );
 
     let stdio_count = registry
-        .servers
+        .mcp_servers
         .values()
-        .filter(|s| s.connection.transport() == Transport::Stdio)
+        .filter(|s| s.connection.transport() == McpTransportType::Stdio)
         .count();
     let http_count = total - stdio_count;
     let filter = ui.registry_filter;
@@ -358,18 +362,18 @@ pub(super) fn library_body(
             ))
             .child(ui::filter_chip(
                 format!("Stdio · {stdio_count}"),
-                current == Some(Transport::Stdio),
-                move || filter.update(|f| f.transport = Some(Transport::Stdio)),
+                current == Some(McpTransportType::Stdio),
+                move || filter.update(|f| f.transport = Some(McpTransportType::Stdio)),
             ))
             .child(ui::filter_chip(
                 format!("HTTP · {http_count}"),
-                current == Some(Transport::Http),
-                move || filter.update(|f| f.transport = Some(Transport::Http)),
+                current == Some(McpTransportType::Http),
+                move || filter.update(|f| f.transport = Some(McpTransportType::Http)),
             ))
     });
 
-    let mut servers: Vec<(String, Server, Vec<String>, Option<HealthEntry>)> = registry
-        .servers
+    let mut servers: Vec<(String, McpServer, Vec<String>, Option<HealthEntry>)> = registry
+        .mcp_servers
         .iter()
         .map(|(id, server)| {
             let presets = preset_names_for(registry, id)

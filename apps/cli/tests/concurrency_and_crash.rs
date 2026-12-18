@@ -6,14 +6,16 @@ use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use agent_env::config::Manifest;
-use agent_env::engine::exec::{CommitOutcome, FaultHook, InjectedFault, commit_mutation_with_hook};
-use agent_env::engine::plan::{MutationIntent, plan_mutation_with_protected};
-use agent_env::engine::{SkillStatus, evaluate_project};
 use agent_env::fs_ops::{CleanupOp, LockOutcome, PendingCleanup, ProjectLock};
-use agent_env::ledger::StateLedger;
-use agent_env::mcp::registry;
-use agent_env::skills_manager::Catalog;
+use agent_env::project::exec::{
+    CommitOutcome, FaultHook, InjectedFault, commit_mutation_with_hook,
+};
+use agent_env::project::ledger::StateLedger;
+use agent_env::project::manifest::Manifest;
+use agent_env::project::plan::{MutationIntent, plan_mutation_with_protected};
+use agent_env::project::{SkillStatus, evaluate_project};
+use agent_env::registry;
+use agent_env::registry::Registry;
 use agent_env_cli::tui::app::{AppState, ModalState};
 
 fn assert_injected_fault(res: anyhow::Result<CommitOutcome>, name: &str) {
@@ -41,9 +43,10 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     let ws = common::TestWorkspace::new();
     let s_a = ws.add_central_skill("skill-a", "# A\n");
     let s_b = ws.add_central_skill("skill-b", "# B\n");
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![s_a, s_b],
+        skills: Registry::index_skills([s_a, s_b]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
     ws.write_presets("version = 1\n[presets.P]\nskills = [\"skill-a\", \"skill-b\"]\n");
@@ -70,9 +73,10 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     let ws2 = common::TestWorkspace::new();
     let sa = ws2.add_central_skill("skill-a", "# A\n");
     let sb = ws2.add_central_skill("skill-b", "# B\n");
-    let cat2 = Catalog {
+    let cat2 = Registry {
         installed_agents: ws2.default_installed_agents(),
-        skills: vec![sa, sb],
+        skills: Registry::index_skills([sa, sb]),
+        ..Registry::default()
     };
     ws2.write_catalog_cli(&cat2);
 
@@ -114,9 +118,10 @@ fn acceptance_4_concurrency_stale_snapshot_and_tui_re_preflight() {
     let ws3 = common::TestWorkspace::new();
     let sa3 = ws3.add_central_skill("skill-a", "# A\n");
     let sb3 = ws3.add_central_skill("skill-b", "# B\n");
-    let cat3 = Catalog {
+    let cat3 = Registry {
         installed_agents: ws3.default_installed_agents(),
-        skills: vec![sa3, sb3],
+        skills: Registry::index_skills([sa3, sb3]),
+        ..Registry::default()
     };
     ws3.write_catalog_cli(&cat3);
     let reg3 = ws3.write_presets("version = 1\n[presets.P]\nskills = [\"skill-a\", \"skill-b\"]\n");
@@ -185,9 +190,10 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
     let ws = common::TestWorkspace::new();
     let s1 = ws.add_central_skill("s1", "# S1 v1\n");
     let s2 = ws.add_central_skill("s2", "# S2 v1\n");
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![s1, s2],
+        skills: Registry::index_skills([s1, s2]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
     let reg_path = ws.write_presets("version = 1\n[presets.P]\nskills = [\"s1\", \"s2\"]\n");
@@ -491,11 +497,11 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_pending_cleanup_and_manifest_first
 fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
     use std::os::unix::fs::PermissionsExt;
 
-    use agent_env::config::Manifest;
-    use agent_env::engine::exec::InjectedFault;
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
     use agent_env::mcp::journal::{STATE_PATH, State};
     use agent_env::mcp::plan::{ActionKind, plan};
+    use agent_env::project::exec::InjectedFault;
+    use agent_env::project::manifest::Manifest;
 
     for point in [
         FaultPoint::BeforeStagingIdentity,
@@ -511,7 +517,7 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
             "example",
             "version = 1\ntransport = \"stdio\"\ncommand = \"fixture-command\"\n",
         );
-        let catalog = agent_env::skills_manager::Catalog {
+        let catalog = agent_env::registry::Registry {
             installed_agents: ["codex".into()].into_iter().collect(),
             ..Default::default()
         };
@@ -609,12 +615,12 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
-    use agent_env::config::Manifest;
-    use agent_env::engine::exec::InjectedFault;
     use agent_env::mcp::commands::{apply_relinquishment, review_relinquishment};
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked_with_hook};
     use agent_env::mcp::journal::State;
     use agent_env::mcp::plan::{ActionKind, plan};
+    use agent_env::project::exec::InjectedFault;
+    use agent_env::project::manifest::Manifest;
 
     let ws = common::TestWorkspace::new();
     let config_home = ws.home.join(".config");
@@ -629,7 +635,7 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
         "second",
         "version = 1\ntransport = \"stdio\"\ncommand = \"second-command\"\n",
     );
-    let catalog = agent_env::skills_manager::Catalog {
+    let catalog = agent_env::registry::Registry {
         installed_agents: ["codex".into()].into_iter().collect(),
         ..Default::default()
     };
@@ -741,10 +747,10 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
-    use agent_env::config::Manifest;
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
     use agent_env::mcp::journal::State;
     use agent_env::mcp::plan::plan;
+    use agent_env::project::manifest::Manifest;
 
     let ws = common::TestWorkspace::new();
     let registry = ws.home.join("agent-env");
@@ -753,7 +759,7 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
         "example",
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     );
-    let catalog = agent_env::skills_manager::Catalog {
+    let catalog = agent_env::registry::Registry {
         installed_agents: ws.default_installed_agents(),
         ..Default::default()
     };
@@ -799,10 +805,10 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn mcp_retries_approved_removal_without_persisting_native_credentials() {
-    use agent_env::config::Manifest;
     use agent_env::mcp::exec::{Approval, FaultPoint, apply_locked, apply_locked_with_hook};
     use agent_env::mcp::journal::{STATE_PATH, State};
     use agent_env::mcp::plan::plan;
+    use agent_env::project::manifest::Manifest;
 
     let ws = common::TestWorkspace::new();
     let registry = ws.home.join("agent-env");
@@ -811,7 +817,7 @@ fn mcp_retries_approved_removal_without_persisting_native_credentials() {
         "remote",
         "version = 1\ntransport = 'http'\nurl = 'https://example.test/mcp'\n",
     );
-    let catalog = agent_env::skills_manager::Catalog {
+    let catalog = agent_env::registry::Registry {
         installed_agents: ["codex".into()].into_iter().collect(),
         ..Default::default()
     };
@@ -892,9 +898,9 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
             &format!("version = 1\ntransport = 'stdio'\ncommand = '{command}'\n"),
         );
     };
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ["codex".into()].into_iter().collect(),
-        ..Catalog::default()
+        ..Registry::default()
     };
     let mut manifest = Manifest::default();
     manifest.mcps.enable("example");
@@ -1026,9 +1032,10 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
         "example",
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     );
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![ws.add_central_skill("skill-a", "# Skill")],
+        skills: Registry::index_skills([ws.add_central_skill("skill-a", "# Skill")]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
     let mut manifest = Manifest::default();
@@ -1089,9 +1096,10 @@ fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() 
         "example",
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     );
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![ws.add_central_skill("skill-a", "# Skill")],
+        skills: Registry::index_skills([ws.add_central_skill("skill-a", "# Skill")]),
+        ..Registry::default()
     };
     let mut manifest = Manifest::default();
     manifest.mcps.enable("example");
@@ -1156,9 +1164,9 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
         "example",
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     );
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ["codex".into()].into_iter().collect(),
-        ..Catalog::default()
+        ..Registry::default()
     };
     let mut manifest = Manifest::default();
     manifest.mcps.enable("example");
@@ -1241,9 +1249,10 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
         "example",
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     );
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ["codex".into()].into_iter().collect(),
-        skills: vec![ws.add_central_skill("skill-a", "# Skill")],
+        skills: Registry::index_skills([ws.add_central_skill("skill-a", "# Skill")]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
     let run = |args: &[&str]| {
@@ -1300,8 +1309,8 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     let skill_repair = plan_mutation_with_protected(
         &ws.project,
         &catalog,
-        &MutationIntent::library_item(
-            agent_env::library::Kind::Skill,
+        &MutationIntent::project_item(
+            agent_env::project::items::ItemKind::Skill,
             "skill-a".into(),
             None,
             None,
@@ -1350,9 +1359,9 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
         let meta = fs::metadata(&stage).unwrap();
         let registry = ws.home.join(".config/agent-env");
         common::write_presets_file(&registry, "version = 1\n");
-        let catalog = Catalog {
+        let catalog = Registry {
             installed_agents: ws.default_installed_agents(),
-            ..Catalog::default()
+            ..Registry::default()
         };
         ws.write_catalog_cli(&catalog);
         let mut pending = PendingFile {
@@ -1432,11 +1441,11 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
 #[test]
 fn scoped_mcp_sync_preserves_other_native_entries_and_unrelated_drift() {
     use agent_env::agent;
-    use agent_env::engine::exec::commit_mutation;
-    use agent_env::library::Kind;
+    use agent_env::project::exec::commit_mutation;
+    use agent_env::project::items::ItemKind;
 
     let ws = common::TestWorkspace::new();
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ["codex".into()].into_iter().collect(),
         ..Default::default()
     };
@@ -1474,8 +1483,8 @@ fn scoped_mcp_sync_preserves_other_native_entries_and_unrelated_drift() {
         plan_mutation_with_protected(
             &ws.project,
             &catalog,
-            &MutationIntent::library_item(
-                Kind::McpServer,
+            &MutationIntent::project_item(
+                ItemKind::McpServer,
                 "first".into(),
                 enabled,
                 Some(&registry),

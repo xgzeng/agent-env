@@ -10,16 +10,16 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
-use agent_env::skills_manager::{Catalog, SkillInfo};
+use agent_env::registry::{Registry, Skill};
 
 pub fn write_presets_file(reg_dir: &Path, toml: &str) {
     fs::create_dir_all(reg_dir).unwrap();
-    fs::write(agent_env::mcp::registry::presets_path(reg_dir), toml).unwrap();
+    fs::write(agent_env::registry::presets_path(reg_dir), toml).unwrap();
 }
 
 pub fn write_server_file(reg_dir: &Path, name: &str, toml: &str) {
-    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(reg_dir)).unwrap();
-    fs::write(agent_env::mcp::registry::server_path(reg_dir, name), toml).unwrap();
+    fs::create_dir_all(agent_env::registry::mcps_dir(reg_dir)).unwrap();
+    fs::write(agent_env::registry::server_path(reg_dir, name), toml).unwrap();
 }
 
 pub fn bin() -> &'static str {
@@ -120,11 +120,11 @@ impl TestWorkspace {
         dir
     }
 
-    pub fn add_central_skill(&self, name: &str, skill_md: &str) -> SkillInfo {
+    pub fn add_central_skill(&self, name: &str, skill_md: &str) -> Skill {
         let dir = self.central_lib.join(name);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("SKILL.md"), skill_md).unwrap();
-        SkillInfo {
+        Skill {
             id: format!("id-{name}"),
             name: name.to_string(),
             description: Some(format!("Description for {name}")),
@@ -161,9 +161,10 @@ impl TestWorkspace {
     }
 
     /// Writes an executable shell fixture serving `catalog` to `self.cli_script`.
-    pub fn write_catalog_cli(&self, catalog: &Catalog) {
+    pub fn write_catalog_cli(&self, catalog: &Registry) {
         self.install_agent_stubs(&catalog.installed_agents);
-        let skills_json = serde_json::to_string(&catalog.skills).unwrap();
+        let skills_json =
+            serde_json::to_string(&catalog.skills.values().collect::<Vec<_>>()).unwrap();
 
         let script = format!(
             "#!/bin/sh\ncase \"$*\" in\n  \"--json skills list\")\n    cat <<'EOF'\n{skills_json}\nEOF\n    ;;\n  *)\n    echo \"unexpected args: $*\" >&2\n    exit 1\n    ;;\nesac\n"

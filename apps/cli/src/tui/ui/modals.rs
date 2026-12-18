@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
 use agent_env::blocker::{ConfirmableBlocker, HardBlocker};
-use agent_env::engine::{ExecutionSummary, PlannedMutation};
+use agent_env::project::{ExecutionSummary, PlannedMutation};
 
 use crate::tui::app::AppState;
 

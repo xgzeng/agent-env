@@ -7,16 +7,16 @@ use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
 use agent_env::blocker::{ConfirmableBlocker, HardBlocker};
-use agent_env::config::Manifest;
-use agent_env::engine::exec::{CommitOutcome, FaultHook, commit_mutation_with_hook};
-use agent_env::engine::plan::{DraftSnapshot, MutationIntent, PlannedMutation};
-use agent_env::engine::{ExecutionSummary, ProjectState};
 use agent_env::hash::{SkillDoc, parse_skill_md};
-pub use agent_env::library::StatusFilter;
-use agent_env::library::{self, Kind, Row, Rows, Snapshot};
 use agent_env::mcp::health::{HealthEntry, HealthMonitor};
-use agent_env::mcp::registry::Registry;
-use agent_env::skills_manager::{Catalog, load_catalog};
+use agent_env::project::ExecutionSummary;
+use agent_env::project::Project;
+use agent_env::project::exec::{CommitOutcome, FaultHook};
+pub use agent_env::project::items::StatusFilter;
+use agent_env::project::items::{ItemKind, ProjectItem, ProjectItems};
+use agent_env::project::plan::{MutationIntent, PlannedMutation};
+use agent_env::registry::Registry;
+use agent_env::registry::load_skills;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
@@ -50,11 +50,11 @@ impl ListItem {
         !matches!(self, Self::VirtualGroup { .. })
     }
 
-    pub(super) fn target(&self) -> Option<(Kind, String)> {
+    pub(super) fn target(&self) -> Option<(ItemKind, String)> {
         match self {
-            Self::Preset { name, .. } => Some((Kind::Preset, name.clone())),
-            Self::Skill { name, .. } => Some((Kind::Skill, name.clone())),
-            Self::McpServer { id, .. } => Some((Kind::McpServer, id.clone())),
+            Self::Preset { name, .. } => Some((ItemKind::Preset, name.clone())),
+            Self::Skill { name, .. } => Some((ItemKind::Skill, name.clone())),
+            Self::McpServer { id, .. } => Some((ItemKind::McpServer, id.clone())),
             Self::VirtualGroup { .. } => None,
         }
     }
@@ -90,12 +90,8 @@ pub enum ModalState {
 }
 
 pub struct AppState {
-    pub project_root: PathBuf,
+    pub project: Project,
     pub cli_override: Option<PathBuf>,
-    pub protected_paths: Vec<PathBuf>,
-    pub catalog: Catalog,
-    pub manifest: Manifest,
-    pub state: ProjectState,
     pub view_mode: ViewMode,
     pub(super) search_cursor: Option<usize>,
     pub search_query: String,
@@ -108,13 +104,8 @@ pub struct AppState {
     pub modal: ModalState,
     pub toast: Option<String>,
     pub should_quit: bool,
-    snapshot: DraftSnapshot,
-    reload_required: bool,
-    uses_skills_manager: bool,
-    pub library: Rows,
-    pub(super) registry_path: Option<PathBuf>,
-    pub(super) mcp_registry: Registry,
-    pub(super) mcp_plan: Option<agent_env::mcp::plan::Plan>,
+    reload_skills: bool,
+    pub items: ProjectItems,
     mcp_health: HealthMonitor,
     auto_check_mcp: bool,
     matcher: Matcher,
@@ -170,7 +161,7 @@ impl AppState {
     /// Initializes TUI state from `project_root` and `catalog`.
     pub fn new(
         project_root: &Path,
-        catalog: Catalog,
+        catalog: Registry,
         cli_override: Option<PathBuf>,
     ) -> anyhow::Result<Self> {
         let protected = catalog.default_protected_paths();
@@ -179,14 +170,14 @@ impl AppState {
             catalog,
             cli_override,
             protected,
-            Some(agent_env::mcp::commands::registry_dir()?),
+            Some(agent_env::registry::default_dir()?),
         )
     }
 
     /// Initializes TUI state with explicit `protected_paths` (for deterministic tests).
     pub fn new_with_protected(
         project_root: &Path,
-        catalog: Catalog,
+        catalog: Registry,
         cli_override: Option<PathBuf>,
         protected_paths: Vec<PathBuf>,
     ) -> anyhow::Result<Self> {
@@ -195,31 +186,17 @@ impl AppState {
 
     fn with_inputs(
         project_root: &Path,
-        catalog: Catalog,
+        catalog: Registry,
         cli_override: Option<PathBuf>,
         protected_paths: Vec<PathBuf>,
         registry_path: Option<PathBuf>,
     ) -> anyhow::Result<Self> {
-        let snapshot = DraftSnapshot::load(
-            project_root,
-            &catalog,
-            registry_path.as_deref(),
-            &protected_paths,
-        )?;
-        let plan = snapshot.draft(&catalog, &[], &protected_paths)?;
-        let registry = snapshot
-            .registry()
-            .and_then(agent_env::mcp::registry::RegistryLoad::registry);
-        let mcp_registry = registry.cloned().unwrap_or_default();
-
+        let reload_skills = registry_path.is_some();
+        let project = Project::with_inputs(project_root, catalog, registry_path, protected_paths)?;
+        let plan = project.status();
         let mut app = Self {
-            project_root: project_root.to_path_buf(),
             cli_override,
-            protected_paths,
-            catalog,
-            library: Rows::new(),
-            manifest: plan.initial_manifest,
-            state: plan.initial_state,
+            items: ProjectItems::new(),
             view_mode: ViewMode::List,
             search_cursor: None,
             search_query: String::new(),
@@ -236,70 +213,43 @@ impl AppState {
                 .map(ToString::to_string)
                 .or_else(|| plan.warnings.first().cloned()),
             should_quit: false,
-            snapshot,
-            reload_required: false,
-            uses_skills_manager: registry_path.is_some(),
-            registry_path,
-            mcp_registry,
-            mcp_plan: plan.mcp,
+            project,
+            reload_skills,
             mcp_health: HealthMonitor::default(),
             auto_check_mcp: false,
             matcher: Matcher::new(MatcherConfig::DEFAULT),
         };
-        app.rebuild_library();
+        app.rebuild_items();
         Ok(app)
     }
 
     /// Re-evaluates manifest, ledger, and filesystem state without spawning Skills Manager CLI.
     pub fn refresh_local(&mut self) -> anyhow::Result<()> {
-        self.reload(
-            self.catalog.clone(),
-            self.protected_paths.clone(),
-            self.registry_path.clone(),
-        )
+        self.project.refresh_local()?;
+        self.after_refresh();
+        Ok(())
     }
 
     fn reload_inputs(&mut self) -> anyhow::Result<()> {
-        if self.uses_skills_manager {
-            self.refresh_from_skills_manager()
+        if self.reload_skills {
+            self.refresh_registry()
         } else {
             self.refresh_local()
         }
     }
 
-    fn reload(
-        &mut self,
-        catalog: Catalog,
-        protected: Vec<PathBuf>,
-        path: Option<PathBuf>,
-    ) -> anyhow::Result<()> {
-        let snapshot =
-            DraftSnapshot::load(&self.project_root, &catalog, path.as_deref(), &protected)?;
-        let plan = snapshot.draft(&catalog, &[], &protected)?;
-        self.mcp_registry = snapshot
-            .registry()
-            .and_then(agent_env::mcp::registry::RegistryLoad::registry)
-            .cloned()
-            .unwrap_or_default();
-        self.catalog = catalog;
-        self.protected_paths = protected;
-        self.registry_path = path;
-        self.snapshot = snapshot;
-        self.reload_required = false;
+    fn after_refresh(&mut self) {
+        let plan = self.project.status();
         self.toast = plan
             .hard_blockers
             .first()
             .map(ToString::to_string)
             .or_else(|| plan.warnings.first().cloned());
-        self.manifest = plan.target_manifest;
-        self.state = plan.target_state;
-        self.mcp_plan = plan.mcp;
         self.cached_skill_doc = None;
-        self.rebuild_library();
+        self.rebuild_items();
         if self.auto_check_mcp {
             self.sync_mcp_health_checks(false);
         }
-        Ok(())
     }
 
     /// Enables automatic background availability checks for enabled MCP servers in this project.
@@ -323,21 +273,28 @@ impl AppState {
     /// Returns the cached live availability entry for an MCP server if its definition matches.
     #[must_use]
     pub fn mcp_server_health(&self, id: &str) -> Option<&HealthEntry> {
-        let server = self.mcp_registry.servers.get(id)?;
+        let server = self.project.registry().mcp_servers.get(id)?;
         self.mcp_health.get(id, &server.connection)
     }
 
     /// Prunes deleted server IDs and schedules background checks for currently enabled MCP servers.
     pub fn sync_mcp_health_checks(&mut self, force: bool) -> bool {
-        let keep: BTreeSet<String> = self.mcp_registry.servers.keys().cloned().collect();
+        let keep: BTreeSet<String> = self
+            .project
+            .registry()
+            .mcp_servers
+            .keys()
+            .cloned()
+            .collect();
         self.mcp_health.prune(&keep);
         let selection = self.mcp_selection();
-        let targets: Vec<(&str, &agent_env::mcp::registry::Server)> = selection
+        let targets: Vec<(&str, &agent_env::registry::McpServer)> = selection
             .enabled_servers
             .iter()
             .filter_map(|id| {
-                self.mcp_registry
-                    .servers
+                self.project
+                    .registry()
+                    .mcp_servers
                     .get_key_value(id)
                     .map(|(k, v)| (k.as_str(), v))
             })
@@ -353,7 +310,7 @@ impl AppState {
     pub fn check_selected_or_enabled_mcp(&mut self) {
         match self.selected_item().cloned() {
             Some(ListItem::McpServer { id, .. }) => {
-                if let Some(server) = self.mcp_registry.servers.get(&id).cloned() {
+                if let Some(server) = self.project.registry().mcp_servers.get(&id).cloned() {
                     let name = self.mcp_server_name(&id).to_owned();
                     self.mcp_health.force_check([(id.as_str(), &server)]);
                     self.toast = Some(format!("Checking MCP server '{name}'…"));
@@ -362,14 +319,15 @@ impl AppState {
                 }
             }
             Some(ListItem::Preset { name, .. }) => {
-                let members: Vec<(String, agent_env::mcp::registry::Server)> = self
-                    .library_row(Kind::Preset, &name)
+                let members: Vec<(String, agent_env::registry::McpServer)> = self
+                    .item(ItemKind::Preset, &name)
                     .and_then(|row| row.preset.as_ref())
                     .into_iter()
                     .flat_map(|preset| preset.mcps.iter())
                     .filter_map(|id| {
-                        self.mcp_registry
-                            .servers
+                        self.project
+                            .registry()
+                            .mcp_servers
                             .get(id)
                             .map(|srv| (id.clone(), srv.clone()))
                     })
@@ -392,7 +350,7 @@ impl AppState {
             .mcp_selection()
             .enabled_servers
             .iter()
-            .filter(|id| self.mcp_registry.servers.contains_key(*id))
+            .filter(|id| self.project.registry().mcp_servers.contains_key(*id))
             .count();
         if count == 0 {
             self.toast = Some("No enabled MCP servers to check.".into());
@@ -404,37 +362,46 @@ impl AppState {
 
     pub fn set_mcp_registry_path(&mut self, path: PathBuf) {
         self.selected_idx = 0;
-        if let Err(error) = self.reload(
-            self.catalog.clone(),
-            self.protected_paths.clone(),
+        match Project::with_inputs(
+            self.project.root(),
+            self.project.registry().clone(),
             Some(path),
+            self.project.protected_paths().to_vec(),
         ) {
-            self.toast = Some(error.to_string());
+            Ok(project) => {
+                self.project = project;
+                self.after_refresh();
+            }
+            Err(error) => self.toast = Some(error.to_string()),
         }
     }
 
-    pub(super) fn mcp_selection(&self) -> agent_env::mcp::McpSelection {
-        self.mcp_registry.selection(&self.manifest)
+    pub(super) fn mcp_selection(&self) -> agent_env::project::McpSelection {
+        self.project
+            .manifest()
+            .mcp_selection(self.project.registry())
     }
 
-    /// Refreshes catalog sequentially from `skills-manager-cli` and re-evaluates local state.
-    pub fn refresh_from_skills_manager(&mut self) -> anyhow::Result<()> {
-        let catalog = load_catalog(self.cli_override.as_deref())?;
-        let protected = catalog.default_protected_paths();
-        self.reload(catalog, protected, self.registry_path.clone())?;
+    /// Refresh both registry sources and re-evaluate local state.
+    pub fn refresh_registry(&mut self) -> anyhow::Result<()> {
+        self.project
+            .refresh_with_registry(load_skills(self.cli_override.as_deref())?)
+            .map_err(anyhow::Error::msg)?;
+        self.after_refresh();
         if self.auto_check_mcp {
             self.sync_mcp_health_checks(true);
         }
         Ok(())
     }
 
-    pub(super) fn library_row(&self, kind: Kind, id: &str) -> Option<&Row> {
-        self.library.get(&kind)?.get(id)
+    pub(super) fn item(&self, kind: ItemKind, id: &str) -> Option<&ProjectItem> {
+        self.items.get(&kind)?.get(id)
     }
 
     pub(super) fn skill_preset_names(&self, skill_name: &str) -> Vec<String> {
         let mut names: Vec<String> = self
-            .mcp_registry
+            .project
+            .registry()
             .presets
             .values()
             .filter(|preset| preset.skills.contains(skill_name))
@@ -444,18 +411,8 @@ impl AppState {
         names
     }
 
-    fn rebuild_library(&mut self) {
-        let snapshot = Snapshot {
-            manifest: &self.manifest,
-            state: &self.state,
-        };
-        self.library = library::rows(
-            self.snapshot.registry(),
-            snapshot,
-            snapshot,
-            self.mcp_plan.as_ref(),
-            &[],
-        );
+    fn rebuild_items(&mut self) {
+        self.items = self.project.items();
         self.rebuild_filtered_items();
     }
 
@@ -466,21 +423,20 @@ impl AppState {
         let mut filter = FuzzyFilter::new(&self.search_query, &mut self.matcher);
 
         let matching_skills = Self::matching_skills(
-            &self.library,
-            &self.catalog,
-            &self.mcp_registry,
+            &self.items,
+            self.project.registry(),
             self.status_filter,
             &mut filter,
         );
         let matching_servers = Self::matching_mcp_servers(
-            &self.library,
-            &self.mcp_registry,
+            &self.items,
+            self.project.registry(),
             self.status_filter,
             &mut filter,
         );
 
         Self::append_presets(
-            &self.library,
+            &self.items,
             self.status_filter,
             &self.folded_presets,
             &matching_skills,
@@ -489,7 +445,7 @@ impl AppState {
             &mut items,
         );
         Self::append_other_group(
-            &self.mcp_registry,
+            self.project.registry(),
             matching_skills,
             &matching_servers,
             &mut items,
@@ -500,25 +456,24 @@ impl AppState {
     }
 
     fn matching_skills(
-        library: &Rows,
-        catalog: &Catalog,
-        mcp_registry: &Registry,
+        library: &ProjectItems,
+        registry: &Registry,
         status_filter: StatusFilter,
         filter: &mut FuzzyFilter<'_>,
     ) -> BTreeSet<String> {
         let mut matching = BTreeSet::new();
-        for (name, row) in library.get(&Kind::Skill).into_iter().flatten() {
+        for (name, row) in library.get(&ItemKind::Skill).into_iter().flatten() {
             if !row.matches(status_filter) {
                 continue;
             }
             if filter.pattern.is_some() {
-                let preset_names: Vec<&str> = mcp_registry
+                let preset_names: Vec<&str> = registry
                     .presets
                     .values()
                     .filter(|preset| preset.skills.contains(name))
                     .map(|preset| preset.name.trim())
                     .collect();
-                let hay = catalog.find_skill(name).map_or_else(
+                let hay = registry.find_skill(name).map_or_else(
                     || format!("{name} {}", preset_names.join(" ")),
                     |entry| {
                         format!(
@@ -539,20 +494,20 @@ impl AppState {
     }
 
     fn matching_mcp_servers(
-        library: &Rows,
-        mcp_registry: &Registry,
+        library: &ProjectItems,
+        registry: &Registry,
         status_filter: StatusFilter,
         filter: &mut FuzzyFilter<'_>,
     ) -> BTreeSet<String> {
         library
-            .get(&Kind::McpServer)
+            .get(&ItemKind::McpServer)
             .into_iter()
             .flatten()
             .filter(|(id, row)| {
                 if !row.matches(status_filter) {
                     return false;
                 }
-                let preset_names = mcp_registry
+                let preset_names = registry
                     .presets
                     .values()
                     .filter(|preset| preset.mcps.contains(*id))
@@ -566,7 +521,7 @@ impl AppState {
     }
 
     fn append_presets(
-        library: &Rows,
+        library: &ProjectItems,
         status_filter: StatusFilter,
         folded: &HashSet<String>,
         matching_skills: &BTreeSet<String>,
@@ -574,7 +529,7 @@ impl AppState {
         filter: &mut FuzzyFilter<'_>,
         items: &mut Vec<ListItem>,
     ) {
-        for (name, row) in library.get(&Kind::Preset).into_iter().flatten() {
+        for (name, row) in library.get(&ItemKind::Preset).into_iter().flatten() {
             let missing = !row.defined;
             let member_skills: Vec<String> = row
                 .preset
@@ -636,14 +591,14 @@ impl AppState {
     }
 
     fn append_other_group(
-        mcp_registry: &Registry,
+        registry: &Registry,
         matching_skills: BTreeSet<String>,
         matching_servers: &BTreeSet<String>,
         items: &mut Vec<ListItem>,
     ) {
         let mut covered_skills: HashSet<&String> = HashSet::new();
         let mut grouped_servers = BTreeSet::new();
-        for preset in mcp_registry.presets.values() {
+        for preset in registry.presets.values() {
             covered_skills.extend(&preset.skills);
             grouped_servers.extend(preset.mcps.iter().cloned());
         }
@@ -733,7 +688,7 @@ impl AppState {
                 name,
                 missing: false,
             } if self
-                .library_row(Kind::Preset, name)
+                .item(ItemKind::Preset, name)
                 .and_then(|row| row.preset.as_ref())
                 .is_some_and(|preset| !preset.is_empty()) =>
             {
@@ -825,10 +780,10 @@ impl AppState {
         {
             return;
         }
-        let project_skill = self.project_root.join(".agents/skills").join(name);
+        let project_skill = self.project.root().join(".agents/skills").join(name);
         let doc = if project_skill.join("SKILL.md").is_file() {
             parse_skill_md(&project_skill)
-        } else if let Some(skill) = self.state.skills.get(name)
+        } else if let Some(skill) = self.project.state().skills.get(name)
             && let Some(cat) = &skill.catalog_entry
         {
             parse_skill_md(&cat.path)
@@ -856,7 +811,7 @@ impl AppState {
     }
 
     pub(super) fn toggle_agent_at(&mut self, index: usize) {
-        let Some(agent) = self.state.agents.get(index) else {
+        let Some(agent) = self.project.state().agents.get(index) else {
             return;
         };
         let key = agent.key.clone();
@@ -870,13 +825,12 @@ impl AppState {
 
     pub(super) fn toggle_gitignore(&mut self) {
         self.apply_change(MutationIntent::SetGitignore {
-            enabled: !self.manifest.gitignore,
+            enabled: !self.project.manifest().gitignore,
         });
     }
 
     pub(super) fn skill_is_drifted(&self, name: &str) -> bool {
-        self.library_row(Kind::Skill, name)
-            .is_some_and(|r| r.repair)
+        self.item(ItemKind::Skill, name).is_some_and(|r| r.repair)
     }
 
     /// Applies one UI operation immediately or opens a confirmation modal if required.
@@ -886,39 +840,33 @@ impl AppState {
 
     #[doc(hidden)]
     pub fn apply_change_with_hook(&mut self, intent: MutationIntent, hook: &mut FaultHook) {
-        if self.reload_required {
-            self.toast = Some("Refresh the project before editing.".into());
-            return;
-        }
-        match self
-            .snapshot
-            .draft(&self.catalog, &[intent], &self.protected_paths)
-        {
+        match self.project.plan(intent) {
             Ok(plan) => self.execute_commit(&plan, None, hook),
             Err(error) => self.toast = Some(format!("Could not apply the change: {error}")),
         }
     }
 
-    pub(super) fn apply_item(&mut self, kind: Kind, id: String, enabled: Option<bool>) {
-        self.apply_change(MutationIntent::library_item(
+    pub(super) fn apply_item(&mut self, kind: ItemKind, id: String, enabled: Option<bool>) {
+        self.apply_change(MutationIntent::project_item(
             kind,
             id,
             enabled,
-            self.registry_path.as_deref(),
+            self.project.registry_path(),
         ));
     }
 
     pub(super) fn display_message(&self, message: &str) -> String {
-        self.mcp_registry.replace_uuid_labels(message)
+        self.project.registry().replace_uuid_labels(message)
     }
 
     pub(super) fn mcp_server_name<'a>(&'a self, id: &'a str) -> &'a str {
-        self.mcp_registry
-            .servers
+        self.project
+            .registry()
+            .mcp_servers
             .get(id)
             .map(|s| s.name.as_str())
             .unwrap_or_else(|| {
-                self.library_row(Kind::McpServer, id).map_or_else(
+                self.item(ItemKind::McpServer, id).map_or_else(
                     || {
                         if Registry::is_uuid_like(id) {
                             "Unavailable MCP server"
@@ -941,10 +889,10 @@ impl AppState {
         let Some((kind, id)) = self.selected_item().and_then(ListItem::target) else {
             return;
         };
-        if let Some(row) = self.library_row(kind, &id)
+        if let Some(row) = self.item(kind, &id)
             && row.editable
         {
-            self.apply_item(kind, id, Some(!row.draft.enabled));
+            self.apply_item(kind, id, Some(!row.selection.enabled));
         }
     }
 
@@ -952,7 +900,7 @@ impl AppState {
         let Some((kind, id)) = self.selected_item().and_then(ListItem::target) else {
             return;
         };
-        if !self.library_row(kind, &id).is_some_and(Row::can_sync) {
+        if !self.item(kind, &id).is_some_and(ProjectItem::can_sync) {
             self.toast = Some("The selected item has no deployment to repair.".into());
             return;
         }
@@ -998,17 +946,8 @@ impl AppState {
         confirmed: Option<&HashSet<ConfirmableBlocker>>,
         hook: &mut FaultHook,
     ) {
-        match commit_mutation_with_hook(
-            &self.project_root,
-            &self.catalog,
-            plan,
-            confirmed,
-            false,
-            &self.protected_paths,
-            hook,
-        ) {
+        match self.project.execute(plan, confirmed, false, hook) {
             Ok(CommitOutcome::Applied(summary)) => {
-                self.reload_required = true;
                 if let Err(e) = self.reload_inputs() {
                     self.toast = Some(format!("Applied. Refresh the project to continue: {e}"));
                     return;
@@ -1023,7 +962,6 @@ impl AppState {
                 if blockers.iter().any(HardBlocker::is_stale)
                     && let Err(reason) = self.reload_inputs()
                 {
-                    self.reload_required = true;
                     self.toast = Some(format!("Refresh failed: {reason}"));
                 }
                 self.modal = ModalState::HardError {
@@ -1038,7 +976,6 @@ impl AppState {
             }) => {
                 if revised {
                     if let Err(e) = self.reload_inputs() {
-                        self.reload_required = true;
                         self.toast = Some(format!("Could not reload changed project: {e}"));
                         return;
                     }
@@ -1066,7 +1003,6 @@ impl AppState {
             }
             Err(e) => {
                 let reload = self.reload_inputs();
-                self.reload_required = reload.is_err();
                 self.toast = Some(match reload {
                     Ok(()) => format!("Commit failed: {e}"),
                     Err(reason) => format!("Commit failed: {e}. Reload failed: {reason}"),
@@ -1078,7 +1014,6 @@ impl AppState {
                 error,
             }) => {
                 if let Err(reason) = self.reload_inputs() {
-                    self.reload_required = true;
                     self.toast = Some(format!("Refresh failed: {reason}"));
                 }
                 self.preview_scroll = 0;

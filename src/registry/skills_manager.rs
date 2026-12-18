@@ -7,85 +7,9 @@ use std::process::Command;
 use std::{env, fs};
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-/// Complete catalog loaded from `skills-manager-cli --json skills list`
-/// paired with host-detected built-in agent keys.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Catalog {
-    #[serde(default)]
-    pub installed_agents: BTreeSet<String>,
-    pub skills: Vec<SkillInfo>,
-}
-
-impl Catalog {
-    /// Creates a catalog containing only host-detected installed agents (for workflows that skip skills).
-    #[must_use]
-    pub fn detect_agents_only() -> Self {
-        Self {
-            installed_agents: crate::agent::detect_installed(),
-            skills: Vec::new(),
-        }
-    }
-
-    /// Returns protected Skills Manager and global agent paths that project operations must never overlap.
-    pub fn protected_paths(&self, home: Option<&Path>) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        if let Some(h) = home {
-            out.push(h.join(".skills-manager"));
-            out.extend(crate::agent::protected_global_dirs(h));
-        }
-        for skill in &self.skills {
-            if !skill.path.as_os_str().is_empty() {
-                out.push(skill.path.clone());
-            }
-        }
-        out
-    }
-
-    /// Returns [`Self::protected_paths`] using the process `HOME` environment variable.
-    #[must_use]
-    pub fn default_protected_paths(&self) -> Vec<PathBuf> {
-        let home = env::var_os("HOME")
-            .filter(|home| !home.is_empty())
-            .map(PathBuf::from);
-        self.protected_paths(home.as_deref())
-    }
-
-    /// Finds a skill in the central catalog by exact name.
-    pub fn find_skill(&self, name: &str) -> Option<&SkillInfo> {
-        self.skills.iter().find(|s| s.name == name)
-    }
-}
-
-/// Central skill entry from `skills-manager-cli --json skills list`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SkillInfo {
-    #[serde(default)]
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    pub path: PathBuf,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub source_type: Option<String>,
-    #[serde(default)]
-    pub source_ref: Option<String>,
-    #[serde(default)]
-    pub deployed_to: Vec<String>,
-}
-
-/// Preset definition read on-demand from Skills Manager for import into `presets.toml`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportedPreset {
-    pub name: String,
-    pub description: Option<String>,
-    pub skills: BTreeSet<String>,
-}
+use super::{ImportedPreset, Registry, Skill};
 
 #[derive(Debug, Deserialize)]
 struct RawSkillsManagerPreset {
@@ -103,10 +27,6 @@ struct RawSkillsManagerSkillRef {
     preset_ids: Vec<String>,
     #[serde(default)]
     presets: Vec<String>,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 /// Resolves the `skills-manager-cli` binary path in strict priority order:
@@ -188,8 +108,8 @@ pub fn preflight_skills_manager(home: &Path, cli_path: &Path) -> Result<()> {
 }
 
 /// Loads the Skills Manager catalog using `$HOME` from the process environment.
-pub fn load_catalog(cli_override: Option<&Path>) -> Result<Catalog> {
-    load_catalog_with_home(&catalog_home()?, cli_override)
+pub fn load_skills(cli_override: Option<&Path>) -> Result<Registry> {
+    load_skills_with_home(&catalog_home()?, cli_override)
 }
 
 fn catalog_home() -> Result<PathBuf> {
@@ -205,26 +125,27 @@ fn catalog_home() -> Result<PathBuf> {
 }
 
 /// Runs pure read-only pre-flight checks and executes `skills list --json` (never `--skills-root`).
-pub fn load_catalog_with_home(home: &Path, cli_override: Option<&Path>) -> Result<Catalog> {
+pub fn load_skills_with_home(home: &Path, cli_override: Option<&Path>) -> Result<Registry> {
     let cli_path = resolve_cli_path(cli_override, home);
     load_catalog_with_paths(home, &cli_path)
 }
 
 /// Runs pre-flight and queries `skills list --json` against an explicit `home` and `cli_path`.
-pub fn load_catalog_with_paths(home: &Path, cli_path: &Path) -> Result<Catalog> {
+pub fn load_catalog_with_paths(home: &Path, cli_path: &Path) -> Result<Registry> {
     preflight_skills_manager(home, cli_path)?;
 
-    let skills: Vec<SkillInfo> = run_cli_json(home, cli_path, &["--json", "skills", "list"])?;
+    let skills: Vec<Skill> = run_cli_json(home, cli_path, &["--json", "skills", "list"])?;
 
-    Ok(Catalog {
+    Ok(Registry {
         installed_agents: crate::agent::detect_installed(),
-        skills,
+        skills: Registry::index_skills(skills),
+        ..Registry::default()
     })
 }
 
 /// On-demand reader that queries Skills Manager presets and joins their member skills
 /// for explicit import into `agent-env`'s `presets.toml`.
-pub fn load_skills_manager_presets(cli_override: Option<&Path>) -> Result<Vec<ImportedPreset>> {
+pub fn importable_presets(cli_override: Option<&Path>) -> Result<Vec<ImportedPreset>> {
     load_skills_manager_presets_with_home(&catalog_home()?, cli_override)
 }
 
@@ -328,7 +249,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        Catalog, ImportedPreset, load_catalog_with_paths, load_skills_manager_presets_with_paths,
+        ImportedPreset, Registry, load_catalog_with_paths, load_skills_manager_presets_with_paths,
         preflight_skills_manager, resolve_cli_path_with_env,
     };
 
@@ -419,10 +340,10 @@ esac
         fs::write(&cli_path, script).unwrap();
         fs::set_permissions(&cli_path, fs::Permissions::from_mode(0o755)).unwrap();
 
-        let catalog: Catalog = load_catalog_with_paths(&home, &cli_path).unwrap();
+        let catalog: Registry = load_catalog_with_paths(&home, &cli_path).unwrap();
         assert_eq!(catalog.skills.len(), 1);
-        assert_eq!(catalog.skills[0].name, "rust-review");
-        assert_eq!(catalog.skills[0].deployed_to, vec!["codex"]);
+        assert_eq!(catalog.skills["rust-review"].name, "rust-review");
+        assert_eq!(catalog.skills["rust-review"].deployed_to, vec!["codex"]);
 
         let log = fs::read_to_string(&log_file).unwrap();
         let lines: Vec<_> = log.lines().collect();

@@ -9,7 +9,7 @@ use serde_json::{Map, json};
 use crate::mcp::capabilities::{Capabilities, Mapping};
 use crate::mcp::exec::FaultPoint;
 use crate::mcp::journal::{Fingerprint, Staging};
-use crate::mcp::registry::{Connection, Server};
+use crate::registry::{Connection, McpServer};
 
 use super::file_mcp::{FileMcpSpec, Format, NativeEntry};
 use super::{AgentAdapter, McpEntry, RenderOutcome, SkillInstallDir};
@@ -77,14 +77,14 @@ impl AgentAdapter for AntigravityAgent {
         SPEC.inspect(root, protected)
     }
 
-    fn preview_mcp_server(&self, id: &str, server: &Server) -> RenderOutcome<McpEntry> {
+    fn preview_mcp_server(&self, id: &str, server: &McpServer) -> RenderOutcome<McpEntry> {
         SPEC.preview(id, server, CAPABILITIES)
     }
 
     fn preview_mcp_server_with_capabilities(
         &self,
         id: &str,
-        server: &Server,
+        server: &McpServer,
         capabilities: Capabilities,
     ) -> RenderOutcome<McpEntry> {
         SPEC.preview(id, server, capabilities)
@@ -95,7 +95,7 @@ impl AgentAdapter for AntigravityAgent {
         root: &Path,
         protected: &[PathBuf],
         expected_snapshot: Option<Fingerprint>,
-        changes: &[(&str, Option<&Server>)],
+        changes: &[(&str, Option<&McpServer>)],
         on_staged: &mut dyn FnMut(Staging) -> Result<()>,
         on_fault: &mut dyn FnMut(FaultPoint) -> Result<()>,
     ) -> Result<()> {

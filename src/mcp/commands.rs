@@ -1,19 +1,18 @@
 //! Shared MCP command workflows that use the same project lock as skill operations.
 
-use std::env;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 
 use crate::agent::{self, AgentAdapter};
-use crate::config::{self, Manifest};
 use crate::fs_ops::{LockOutcome, ProjectLock, sync_directory};
-use crate::skills_manager::Catalog;
+use crate::project::manifest::{self, Manifest};
+use crate::registry::Registry;
 
 use super::exec::{Approval, Outcome, apply_locked};
 use super::journal::{EntryState, Fingerprint, Recovery, State};
 use super::plan::{Plan, plan};
-use super::registry::{self, valid_id};
+use crate::registry::{self, valid_id};
 
 /// A typed selection change affecting a project's manifest only.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,20 +52,6 @@ impl SelectionChange {
     }
 }
 
-/// Resolves the per-user registry directory from the same home as the CLI catalog.
-///
-/// # Errors
-///
-/// Reports a missing home directory environment variable.
-pub fn registry_dir() -> Result<PathBuf> {
-    let home = env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| anyhow!("MCP apply stopped: HOME is required to locate the MCP registry"))?;
-    let xdg = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-    Ok(registry::registry_dir(&home, xdg.as_deref()))
-}
-
 fn acquire_lock(root: &Path, protected: &[PathBuf]) -> Result<ProjectLock> {
     match ProjectLock::try_acquire(root, protected)? {
         LockOutcome::Acquired(lock) => Ok(lock),
@@ -76,7 +61,7 @@ fn acquire_lock(root: &Path, protected: &[PathBuf]) -> Result<ProjectLock> {
 
 /// Computes protected user and catalog paths for an MCP operation.
 #[must_use]
-pub fn protected_paths(catalog: &Catalog) -> Vec<PathBuf> {
+pub fn protected_paths(catalog: &Registry) -> Vec<PathBuf> {
     catalog.default_protected_paths()
 }
 
@@ -103,7 +88,7 @@ pub fn stage_selections(
     Ok(true)
 }
 
-/// Updates a draft without writing project files.
+/// Updates the in-memory manifest without writing project files.
 ///
 /// # Errors
 ///
@@ -206,30 +191,30 @@ pub(crate) fn change_selections_from_registry(
 pub fn sync(
     root: &Path,
     registry_path: &Path,
-    catalog: &Catalog,
+    catalog: &Registry,
     protected: &[PathBuf],
     approval: Approval,
 ) -> Result<Outcome> {
-    let snapshot = config::snapshot_hash(&Manifest::path_in(root))?;
+    let snapshot = manifest::snapshot_hash(&Manifest::path_in(root))?;
     let manifest = Manifest::load(root)?;
     let initial = plan(root, registry_path, &manifest, catalog, protected);
     validate(&initial, approval)?;
-    if !initial.has_changes() && !crate::project_state::recovery_pending(root) {
+    if !initial.has_changes() && !crate::project::storage::recovery_pending(root) {
         return Ok(Outcome {
             warnings: initial.warnings,
             ..Outcome::default()
         });
     }
     let manage_ignores =
-        manifest.gitignore || crate::git::has_managed_gitignore_block(root, protected);
+        manifest.gitignore || crate::project::git::has_managed_gitignore_block(root, protected);
     if manage_ignores {
-        crate::git::mcp_ignore_entries(root, protected)?;
+        crate::project::git::mcp_ignore_entries(root, protected)?;
     }
     let lock = acquire_lock(root, protected)?;
-    if config::snapshot_hash(&Manifest::path_in(root))? != snapshot {
+    if manifest::snapshot_hash(&Manifest::path_in(root))? != snapshot {
         bail!(
             "project state changed on disk since planning ('{}'); re-run to refresh",
-            config::MANIFEST_FILE_NAME
+            manifest::MANIFEST_FILE_NAME
         );
     }
     let refreshed = plan(
@@ -245,8 +230,8 @@ pub fn sync(
     }
     sync_directory(root)?;
     if manage_ignores {
-        let entries = crate::git::mcp_ignore_entries(root, protected)?;
-        crate::git::sync_gitignore(root, &entries, protected)?;
+        let entries = crate::project::git::mcp_ignore_entries(root, protected)?;
+        crate::project::git::sync_gitignore(root, &entries, protected)?;
     }
     Ok(apply_locked(root, protected, &refreshed, approval, &lock))
 }
@@ -410,11 +395,11 @@ pub fn registry_listing(
     manifest: &Manifest,
     listing: RegistryListing,
 ) -> String {
-    let selection = registry.selection(manifest);
+    let selection = manifest.mcp_selection(registry);
     let mut text = String::new();
     use std::fmt::Write;
     if matches!(listing, RegistryListing::All) {
-        for (id, server) in &registry.servers {
+        for (id, server) in &registry.mcp_servers {
             let status = if selection.disabled_servers.contains(id) {
                 "Disabled override"
             } else if selection.enabled_servers.contains(id) {

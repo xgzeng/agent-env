@@ -10,20 +10,15 @@ use anyhow::anyhow;
 use clap::{Parser, Subcommand};
 
 use crate::tui;
-use agent_env::config::{Manifest, resolve_project_root};
-use agent_env::engine::plan::SelectionAction;
-use agent_env::engine::{
-    CommitOutcome, MutationIntent, ProjectState, commit_mutation, evaluate_project, plan_mutation,
-    run_mutation,
-};
-use agent_env::ledger::StateLedger;
 use agent_env::mcp::{
     commands::{self as mcp_commands, RegistryListing},
     exec::Approval,
-    plan as mcp_plan,
-    registry::{self, Registry},
 };
-use agent_env::skills_manager::{Catalog, load_catalog};
+use agent_env::project::manifest::{Manifest, resolve_project_root};
+use agent_env::project::plan::SelectionAction;
+use agent_env::project::{CommitOutcome, MutationIntent, Project, exec::FaultHook};
+use agent_env::registry::load_skills;
+use agent_env::registry::{self, Registry};
 
 /// Manage project-level coding agent skills and MCP servers.
 #[derive(Debug, Parser)]
@@ -169,34 +164,18 @@ pub enum AgentsCommand {
     Reset,
 }
 
-impl Command {
-    fn mcp_only(&self) -> bool {
-        matches!(self, Self::Relinquish { .. })
-    }
-}
-
-struct CliContext<'a> {
-    root: &'a Path,
-    catalog: &'a Catalog,
+struct CliContext {
+    project: Project,
     force: bool,
 }
 
-impl<'a> CliContext<'a> {
-    fn mcp_approval(&self) -> Approval {
-        if self.force {
-            Approval::Confirmed
-        } else {
-            Approval::None
-        }
-    }
-
-    fn evaluate_with_registry(
-        &self,
-        manifest: &Manifest,
-        loaded_registry: Option<&Registry>,
-    ) -> anyhow::Result<ProjectState> {
-        let ledger = StateLedger::load(self.root)?;
-        evaluate_project(self.root, self.catalog, loaded_registry, manifest, &ledger)
+impl CliContext {
+    fn execute(
+        &mut self,
+        plan: &agent_env::project::PlannedMutation,
+    ) -> anyhow::Result<CommitOutcome> {
+        self.project
+            .execute(plan, None, self.force, &mut FaultHook::None)
     }
 }
 
@@ -214,25 +193,38 @@ pub fn run() -> anyhow::Result<()> {
         return check_mcp(cli.project.as_deref(), &cwd, &servers, all, timeout);
     }
     let project_root = resolve_project_root(cli.project.as_deref(), &cwd)?;
-    let catalog = if cli.command.as_ref().is_some_and(Command::mcp_only) {
-        Catalog::detect_agents_only()
-    } else {
-        load_catalog(cli.skills_manager_cli.as_deref())?
-    };
-
+    if let Some(Command::Relinquish { agent, id }) = &cli.command {
+        let protected = Registry::detect_agents_only().default_protected_paths();
+        let approval = if cli.force {
+            Approval::Confirmed
+        } else {
+            Approval::None
+        };
+        mcp_commands::relinquish(&project_root, &protected, agent, id, approval)?;
+        println!("Cleared MCP ownership for '{id}' on {agent}.");
+        return Ok(());
+    }
+    let skills = load_skills(cli.skills_manager_cli.as_deref())?;
     let Some(command) = cli.command else {
-        return tui::run_with_catalog_path(&project_root, catalog, cli.skills_manager_cli);
+        return tui::run_with_catalog_path(&project_root, skills, cli.skills_manager_cli);
     };
-
-    let ctx = CliContext {
-        root: &project_root,
-        catalog: &catalog,
-        force: cli.force,
-    };
-    dispatch(&ctx, command)
+    let protected = skills.default_protected_paths();
+    let project = Project::with_inputs(
+        &project_root,
+        skills,
+        Some(registry::default_dir()?),
+        protected,
+    )?;
+    dispatch(
+        &mut CliContext {
+            project,
+            force: cli.force,
+        },
+        command,
+    )
 }
 
-fn dispatch(ctx: &CliContext<'_>, command: Command) -> anyhow::Result<()> {
+fn dispatch(ctx: &mut CliContext, command: Command) -> anyhow::Result<()> {
     match command {
         Command::Status => cmd_status(ctx),
         Command::List {
@@ -263,11 +255,7 @@ fn dispatch(ctx: &CliContext<'_>, command: Command) -> anyhow::Result<()> {
         Command::Agents {
             action: AgentsCommand::List,
         } => {
-            let manifest = Manifest::load(ctx.root)?;
-            let reg_path = mcp_commands::registry_dir()?;
-            let loaded = registry::load(&reg_path).ok().flatten();
-            let state = ctx.evaluate_with_registry(&manifest, loaded.as_ref())?;
-            print!("{}", render::format_agents_list(&state));
+            print!("{}", render::format_agents_list(ctx.project.state()));
             Ok(())
         }
         Command::Agents { action } => {
@@ -290,7 +278,7 @@ fn dispatch(ctx: &CliContext<'_>, command: Command) -> anyhow::Result<()> {
             update,
             dry_run: false,
         } => exec_and_print(ctx, sync_intent(update)?, false),
-        Command::Relinquish { agent, id } => relinquish_mcp(ctx, &agent, &id),
+        Command::Relinquish { .. } => unreachable!("handled before loading skills"),
         Command::Gitignore { remove } => {
             exec_and_print(ctx, MutationIntent::UpdateGitignore { remove }, false)
         }
@@ -298,49 +286,37 @@ fn dispatch(ctx: &CliContext<'_>, command: Command) -> anyhow::Result<()> {
     }
 }
 
-fn cmd_status(ctx: &CliContext<'_>) -> anyhow::Result<()> {
-    let manifest = Manifest::load(ctx.root)?;
-    let reg_path = mcp_commands::registry_dir()?;
-    let loaded = registry::load(&reg_path).ok().flatten();
-    let state = ctx.evaluate_with_registry(&manifest, loaded.as_ref())?;
+fn cmd_status(ctx: &CliContext) -> anyhow::Result<()> {
+    let project = &ctx.project;
     print!(
         "{}",
-        render::format_status(&state, loaded.as_ref(), &manifest)
+        render::format_status(project.state(), project.definitions(), project.manifest())
     );
-    print!(
-        "{}",
-        render_mcp_status(ctx, &manifest, &reg_path, loaded.as_ref(), false)
-    );
+    print!("{}", render_mcp_status(project, false));
     Ok(())
 }
 
-fn cmd_list(ctx: &CliContext<'_>, filter: render::SkillListFilter<'_>) -> anyhow::Result<()> {
-    let manifest = Manifest::load(ctx.root)?;
-    let reg_path = mcp_commands::registry_dir()?;
-    let loaded = registry::load(&reg_path).ok().flatten();
-    let state = ctx.evaluate_with_registry(&manifest, loaded.as_ref())?;
+fn cmd_list(ctx: &CliContext, filter: render::SkillListFilter<'_>) -> anyhow::Result<()> {
+    let project = &ctx.project;
     let filtered = filter.is_active();
     if !filtered {
         println!("Skills:");
     }
-    print!("{}", render::format_skill_list(&state, filter));
+    print!("{}", render::format_skill_list(project.state(), filter));
     if !filtered {
         println!("Presets:");
         print!(
             "{}",
-            render::format_preset_list(&state, loaded.as_ref(), &manifest)
+            render::format_preset_list(project.state(), project.definitions(), project.manifest())
         );
-        print!(
-            "{}",
-            render_mcp_status(ctx, &manifest, &reg_path, loaded.as_ref(), true)
-        );
+        print!("{}", render_mcp_status(project, true));
     }
     Ok(())
 }
 
-fn cmd_sync_dry_run(ctx: &CliContext<'_>, update: bool) -> anyhow::Result<()> {
+fn cmd_sync_dry_run(ctx: &CliContext, update: bool) -> anyhow::Result<()> {
     let intent = sync_intent(update)?;
-    let plan = plan_mutation(ctx.root, ctx.catalog, &intent)?;
+    let plan = ctx.project.plan_command(&intent)?;
     print!("{}", render::format_sync_preview(&plan));
 
     if !plan.hard_blockers.is_empty() {
@@ -358,17 +334,13 @@ fn cmd_sync_dry_run(ctx: &CliContext<'_>, update: bool) -> anyhow::Result<()> {
 fn sync_intent(update: bool) -> anyhow::Result<MutationIntent> {
     Ok(MutationIntent::Combined {
         skills: Box::new(MutationIntent::Sync { update }),
-        registry_path: mcp_commands::registry_dir()?,
+        registry_path: registry::default_dir()?,
     })
 }
 
-fn render_mcp_status(
-    ctx: &CliContext<'_>,
-    manifest: &Manifest,
-    registry_path: &Path,
-    loaded_registry: Option<&Registry>,
-    listing: bool,
-) -> String {
+fn render_mcp_status(project: &Project, listing: bool) -> String {
+    let loaded_registry = project.definitions();
+    let manifest = project.manifest();
     let mut text = String::new();
     if listing && let Some(reg) = loaded_registry {
         text.push_str(&mcp_commands::registry_listing(
@@ -377,48 +349,43 @@ fn render_mcp_status(
             RegistryListing::All,
         ));
     }
-    let planned = mcp_plan::plan(
-        ctx.root,
-        registry_path,
-        manifest,
-        ctx.catalog,
-        &mcp_commands::protected_paths(ctx.catalog),
-    );
-    text.push_str(&render::format_mcp_status(&planned));
-    text.push_str(&render::format_mcp_plan(&planned));
+    if let Some(planned) = project.mcp_plan() {
+        text.push_str(&render::format_mcp_status(planned));
+        text.push_str(&render::format_mcp_plan(planned));
+    }
     text
 }
 
-fn list_presets(ctx: &CliContext<'_>) -> anyhow::Result<()> {
-    let manifest = Manifest::load(ctx.root)?;
-    let reg_path = mcp_commands::registry_dir()?;
-    let loaded = registry::load(&reg_path)?;
-    let state = ctx.evaluate_with_registry(&manifest, loaded.as_ref())?;
+fn list_presets(ctx: &CliContext) -> anyhow::Result<()> {
+    let project = &ctx.project;
+    if let Some(registry::RegistryLoad::Failed(reason)) = project.registry_load() {
+        return Err(anyhow!("{reason}"));
+    }
     print!(
         "{}",
-        render::format_preset_list(&state, loaded.as_ref(), &manifest)
+        render::format_preset_list(project.state(), project.definitions(), project.manifest())
     );
     Ok(())
 }
 
 fn select_and_print(
-    ctx: &CliContext<'_>,
+    ctx: &mut CliContext,
     action: SelectionAction,
     names: Vec<String>,
 ) -> anyhow::Result<()> {
-    let registry_path = mcp_commands::registry_dir()?;
-    let loaded = registry::load(&registry_path).ok().flatten();
+    let registry_path = registry::default_dir()?;
+    let loaded = ctx.project.definitions();
     let intent = MutationIntent::Select {
         names,
         action,
         registry_path,
     };
-    let plan = plan_mutation(ctx.root, ctx.catalog, &intent)?;
+    let plan = ctx.project.plan_command(&intent)?;
     let staged_mcp = plan.initial_manifest.mcps != plan.target_manifest.mcps
         || loaded.as_ref().is_some_and(|reg| {
-            reg.selection(&plan.initial_manifest) != reg.selection(&plan.target_manifest)
+            plan.initial_manifest.mcp_selection(reg) != plan.target_manifest.mcp_selection(reg)
         });
-    let outcome = commit_mutation(ctx.root, ctx.catalog, &plan, None, ctx.force)?;
+    let outcome = ctx.execute(&plan)?;
     print!(
         "{}",
         render::render_outcome(&outcome, None).map_err(|err| anyhow!(err))?
@@ -436,23 +403,23 @@ fn check_mcp(
     all: bool,
     timeout: std::time::Duration,
 ) -> anyhow::Result<()> {
-    let path = mcp_commands::registry_dir()?;
+    let path = registry::default_dir()?;
     let Some(reg) = registry::load(&path)? else {
         return Err(anyhow!("MCP registry is missing at '{}'", path.display()));
     };
 
     let targets: Vec<String> = if all {
-        if reg.servers.is_empty() {
+        if reg.mcp_servers.is_empty() {
             println!("No MCP servers configured in registry.");
             return Ok(());
         }
-        reg.servers.keys().cloned().collect()
+        reg.mcp_servers.keys().cloned().collect()
     } else if !server_ids.is_empty() {
         server_ids.to_vec()
     } else {
         let project_root = resolve_project_root(project, cwd)?;
         let manifest = Manifest::load(&project_root)?;
-        let selection = reg.selection(&manifest);
+        let selection = manifest.mcp_selection(&reg);
         if selection.enabled_servers.is_empty() {
             println!("No MCP servers enabled for this project. Pass server IDs or --all.");
             return Ok(());
@@ -460,10 +427,10 @@ fn check_mcp(
         selection.enabled_servers.into_iter().collect()
     };
 
-    let mut to_probe: Vec<(&str, &registry::Server)> = Vec::new();
+    let mut to_probe: Vec<(&str, &registry::McpServer)> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     for id in &targets {
-        if let Some(server) = reg.servers.get(id) {
+        if let Some(server) = reg.mcp_servers.get(id) {
             to_probe.push((id.as_str(), server));
         } else {
             missing.push(id.clone());
@@ -478,7 +445,7 @@ fn check_mcp(
     for id in &targets {
         if let Some(outcome) = results.remove(id) {
             let label = reg
-                .servers
+                .mcp_servers
                 .get(id)
                 .map(|s| s.name.as_str())
                 .filter(|n| !n.is_empty() && *n != id)
@@ -505,29 +472,21 @@ fn check_mcp(
     Ok(())
 }
 
-fn relinquish_mcp(ctx: &CliContext<'_>, agent: &str, id: &str) -> anyhow::Result<()> {
-    let protected = mcp_commands::protected_paths(ctx.catalog);
-    mcp_commands::relinquish(ctx.root, &protected, agent, id, ctx.mcp_approval())?;
-    println!("Cleared MCP ownership for '{id}' on {agent}.");
-    Ok(())
-}
-
 fn exec_and_print(
-    ctx: &CliContext<'_>,
+    ctx: &mut CliContext,
     intent: MutationIntent,
     include_agent_notes: bool,
 ) -> anyhow::Result<()> {
-    let outcome = run_mutation(ctx.root, ctx.catalog, &intent, ctx.force)?;
+    let plan = ctx.project.plan_command(&intent)?;
+    let outcome = ctx.execute(&plan)?;
     let state_after = if include_agent_notes && matches!(outcome, CommitOutcome::Applied(_)) {
-        let manifest = Manifest::load(ctx.root)?;
-        let reg_path = mcp_commands::registry_dir()?;
-        let loaded = registry::load(&reg_path).ok().flatten();
-        Some(ctx.evaluate_with_registry(&manifest, loaded.as_ref())?)
+        ctx.project.refresh_local()?;
+        Some(ctx.project.state())
     } else {
         None
     };
 
-    match render::render_outcome(&outcome, state_after.as_ref()) {
+    match render::render_outcome(&outcome, state_after) {
         Ok(text) => {
             print!("{text}");
             if include_agent_notes {

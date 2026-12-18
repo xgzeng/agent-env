@@ -25,7 +25,7 @@ use rustix::fs::{Access, access};
 use crate::mcp::capabilities::Capabilities;
 use crate::mcp::exec::FaultPoint;
 use crate::mcp::journal::{Fingerprint, Staging};
-use crate::mcp::registry::Server;
+use crate::registry::McpServer;
 
 pub use antigravity::AntigravityAgent;
 pub use claude_code::ClaudeCodeAgent;
@@ -122,7 +122,7 @@ pub trait AgentAdapter: Send + Sync {
     }
 
     /// Checks whether `server` can be represented by this agent and returns its expected entry.
-    fn preview_mcp_server(&self, _id: &str, _server: &Server) -> RenderOutcome<McpEntry> {
+    fn preview_mcp_server(&self, _id: &str, _server: &McpServer) -> RenderOutcome<McpEntry> {
         RenderOutcome::Unsupported("this agent does not support MCP servers")
     }
 
@@ -131,7 +131,7 @@ pub trait AgentAdapter: Send + Sync {
     fn preview_mcp_server_with_capabilities(
         &self,
         id: &str,
-        server: &Server,
+        server: &McpServer,
         _capabilities: Capabilities,
     ) -> RenderOutcome<McpEntry> {
         self.preview_mcp_server(id, server)
@@ -144,7 +144,7 @@ pub trait AgentAdapter: Send + Sync {
         root: &Path,
         protected: &[PathBuf],
         expected_snapshot: Option<Fingerprint>,
-        changes: &[(&str, Option<&Server>)],
+        changes: &[(&str, Option<&McpServer>)],
         on_staged: &mut dyn FnMut(Staging) -> Result<()>,
     ) -> Result<()> {
         self.apply_mcp_changes_with_hook(
@@ -164,7 +164,7 @@ pub trait AgentAdapter: Send + Sync {
         _root: &Path,
         _protected: &[PathBuf],
         _expected_snapshot: Option<Fingerprint>,
-        _changes: &[(&str, Option<&Server>)],
+        _changes: &[(&str, Option<&McpServer>)],
         _on_staged: &mut dyn FnMut(Staging) -> Result<()>,
         _on_fault: &mut dyn FnMut(FaultPoint) -> Result<()>,
     ) -> Result<()> {
@@ -214,9 +214,12 @@ pub fn mcp_agents() -> impl Iterator<Item = &'static dyn AgentAdapter> {
         .filter(|adapter| adapter.supports_mcp())
 }
 
+/// Agent keys available on this host.
+pub type InstalledAgents = std::collections::BTreeSet<String>;
+
 /// Returns the set of built-in agent keys whose binary is present on the resolved login-shell `PATH`.
 #[must_use]
-pub fn detect_installed() -> BTreeSet<String> {
+pub fn detect_installed() -> InstalledAgents {
     detect_installed_in_dirs(resolved_path_dirs())
 }
 

@@ -6,7 +6,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
-use agent_env::git::GitAwareness;
+use agent_env::project::git::GitAwareness;
 
 use crate::tui::app::AppState;
 
@@ -30,7 +30,7 @@ fn spans_width(spans: &[Span<'_>]) -> u16 {
 }
 
 fn gitignore_chip_spans(app: &AppState) -> Vec<Span<'static>> {
-    let (dot, dot_style) = if app.manifest.gitignore {
+    let (dot, dot_style) = if app.project.manifest().gitignore {
         (
             "● ",
             Style::default()
@@ -40,7 +40,7 @@ fn gitignore_chip_spans(app: &AppState) -> Vec<Span<'static>> {
     } else {
         ("○ ", Style::default().fg(Color::DarkGray))
     };
-    let (git_text, git_color) = match app.state.git_awareness {
+    let (git_text, git_color) = match app.project.state().git_awareness {
         GitAwareness::NotARepo => ("No Git repo", Color::DarkGray),
         GitAwareness::NoManagedSkills => ("Git: no managed skills", Color::DarkGray),
         GitAwareness::Ignored => ("Git: Ignored", Color::Green),
@@ -64,7 +64,7 @@ pub(super) fn layout_agents_pane(app: &AppState, inner_width: u16) -> AgentChipL
     let mut cursor_x: u16 = 0;
     let mut row_y: u16 = 0;
 
-    if app.state.agents.is_empty() {
+    if app.project.state().agents.is_empty() {
         let placeholder = Span::styled(
             "Canonical only (.agents/skills/)",
             Style::default().fg(Color::DarkGray),
@@ -72,7 +72,7 @@ pub(super) fn layout_agents_pane(app: &AppState, inner_width: u16) -> AgentChipL
         cursor_x = u16::try_from(placeholder.width()).unwrap_or(u16::MAX);
         current_spans.push(placeholder);
     } else {
-        for (idx, agent) in app.state.agents.iter().enumerate() {
+        for (idx, agent) in app.project.state().agents.iter().enumerate() {
             let (dot, dot_style, name_style) = if !agent.project_disabled {
                 (
                     "● ",

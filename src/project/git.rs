@@ -12,7 +12,7 @@ use crate::fs_ops::{
     atomic_write_bytes, canonicalize_project_root, check_containment,
     check_target_not_escaping_symlink,
 };
-use crate::ledger::StateLedger;
+use crate::project::ledger::StateLedger;
 
 pub const GITIGNORE_START_MARKER: &str = "# >>> agent-env managed (do not edit) >>>";
 pub const GITIGNORE_END_MARKER: &str = "# <<< agent-env managed <<<";
@@ -153,8 +153,8 @@ pub fn compute_managed_ignore_entries(
 fn private_state_ignore_entries() -> impl Iterator<Item = String> {
     let mut entries = vec![
         format!("/{}", crate::fs_ops::ProjectLock::REL_PATH),
-        format!("/{}", crate::project_state::RECOVERY_PATH),
-        format!("/{}*", crate::project_state::STAGE_PREFIX),
+        format!("/{}", crate::project::storage::RECOVERY_PATH),
+        format!("/{}*", crate::project::storage::STAGE_PREFIX),
     ];
     entries.extend(crate::agent::mcp_staging_ignore_patterns(
         crate::mcp::journal::STAGING_PREFIX,
@@ -475,7 +475,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use crate::ledger::{DeployedSkill, StateLedger};
+    use crate::project::ledger::{DeployedSkill, StateLedger};
 
     use super::{
         GITIGNORE_END_MARKER, GITIGNORE_START_MARKER, GitAwareness, compute_managed_ignore_entries,

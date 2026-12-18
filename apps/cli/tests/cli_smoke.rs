@@ -5,10 +5,10 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use agent_env::config::Manifest;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use agent_env::ledger::StateLedger;
 use agent_env::mcp::journal::State as McpState;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use agent_env::project::ledger::StateLedger;
+use agent_env::project::manifest::Manifest;
 
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_agent-env")
@@ -83,7 +83,7 @@ esac
     let default_registry = home.join(".config/agent-env");
     fs::create_dir_all(&default_registry).unwrap();
     fs::write(
-        agent_env::mcp::registry::presets_path(&default_registry),
+        agent_env::registry::presets_path(&default_registry),
         "version = 1\n[presets.Core]\ndescription = \"Core skills\"\nskills = [\"alpha\"]\n",
     )
     .unwrap();
@@ -323,9 +323,9 @@ fn mcp_cli_stages_previews_adopts_and_reconciles_unified_workflows() {
     let settings = tmp.path().join("settings");
     let registry = settings.join("agent-env");
     fs::create_dir(&project).unwrap();
-    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
-    let presets_file = agent_env::mcp::registry::presets_path(&registry);
-    let example_file = agent_env::mcp::registry::server_path(&registry, "example");
+    fs::create_dir_all(agent_env::registry::mcps_dir(&registry)).unwrap();
+    let presets_file = agent_env::registry::presets_path(&registry);
+    let example_file = agent_env::registry::server_path(&registry, "example");
     fs::write(
         &presets_file,
         "version = 1\n[presets.tools]\nmcps = [\"example\"]\n",
@@ -434,7 +434,7 @@ fn mcp_cli_stages_previews_adopts_and_reconciles_unified_workflows() {
     std::os::unix::fs::symlink("absent-registry", &registry).unwrap();
     blocked_registry("cannot read MCP registry");
     fs::remove_file(&registry).unwrap();
-    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+    fs::create_dir_all(agent_env::registry::mcps_dir(&registry)).unwrap();
     fs::write(&presets_file, "invalid registry TOML").unwrap();
     blocked_registry("invalid MCP registry");
     fs::write(&presets_file, &presets_bytes).unwrap();
@@ -492,19 +492,19 @@ fn selection_matches_both_catalogs_and_unifies_presets() {
     let settings = tmp.path().join("settings");
     let registry = settings.join("agent-env");
     fs::create_dir(&project).unwrap();
-    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+    fs::create_dir_all(agent_env::registry::mcps_dir(&registry)).unwrap();
     fs::write(
-        agent_env::mcp::registry::presets_path(&registry),
+        agent_env::registry::presets_path(&registry),
         "version = 1\n[presets.Core]\nskills = [\"alpha\"]\nmcps = [\"alpha\"]\n",
     )
     .unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&registry, "alpha"),
+        agent_env::registry::server_path(&registry, "alpha"),
         "version = 1\ntransport = \"stdio\"\ncommand = \"fixture-alpha\"\n",
     )
     .unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&registry, "extra"),
+        agent_env::registry::server_path(&registry, "extra"),
         "version = 1\ntransport = \"stdio\"\ncommand = \"fixture-extra\"\n",
     )
     .unwrap();
@@ -584,8 +584,8 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
     let two = tmp.path().join("two");
     let settings = tmp.path().join("settings");
     let registry = settings.join("agent-env");
-    let mcps = agent_env::mcp::registry::mcps_dir(&registry);
-    let presets_file = agent_env::mcp::registry::presets_path(&registry);
+    let mcps = agent_env::registry::mcps_dir(&registry);
+    let presets_file = agent_env::registry::presets_path(&registry);
     for path in [&one, &two, &mcps] {
         fs::create_dir_all(path).unwrap();
     }
@@ -594,12 +594,12 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
     let local_def = "version = 1\ntransport = 'stdio'\ncommand = 'local-tool'\n";
     fs::write(&presets_file, original_presets).unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&registry, "original-name"),
+        agent_env::registry::server_path(&registry, "original-name"),
         original_search,
     )
     .unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&registry, "local"),
+        agent_env::registry::server_path(&registry, "local"),
         local_def,
     )
     .unwrap();
@@ -652,13 +652,9 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
     assert_eq!(fs::read_to_string(&presets_file).unwrap(), original_presets);
 
     // Rename server original-name -> updated-name (and update url) and drop preset uncertain & local from tools.
-    fs::remove_file(agent_env::mcp::registry::server_path(
-        &registry,
-        "original-name",
-    ))
-    .unwrap();
+    fs::remove_file(agent_env::registry::server_path(&registry, "original-name")).unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&registry, "updated-name"),
+        agent_env::registry::server_path(&registry, "updated-name"),
         original_search.replace("example.test/one", "example.test/two"),
     )
     .unwrap();
@@ -697,11 +693,7 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
     assert!(Manifest::load(&one).unwrap().mcps.is_disabled("local"));
 
     // Removing a definition keeps the verified deployment until explicit disable.
-    fs::remove_file(agent_env::mcp::registry::server_path(
-        &registry,
-        "updated-name",
-    ))
-    .unwrap();
+    fs::remove_file(agent_env::registry::server_path(&registry, "updated-name")).unwrap();
     fs::write(
         &presets_file,
         "version = 1\n[presets.tools]\nmcps = ['updated-name']\n",
@@ -743,18 +735,18 @@ fn mcp_blocks_mixed_capabilities_and_shares_the_skill_project_lock() {
     let settings = tmp.path().join("settings");
     let registry = settings.join("agent-env");
     fs::create_dir(&project).unwrap();
-    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+    fs::create_dir_all(agent_env::registry::mcps_dir(&registry)).unwrap();
     fs::write(
-        agent_env::mcp::registry::presets_path(&registry),
+        agent_env::registry::presets_path(&registry),
         "version = 1\n[presets.pair]\nmcps = [\"normal\", \"renamed\"]\n",
     )
     .unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&registry, "normal"),
+        agent_env::registry::server_path(&registry, "normal"),
         "version = 1\ntransport = \"http\"\nurl = \"https://example.test/mcp\"\n",
     )
     .unwrap();
-    let renamed_file = agent_env::mcp::registry::server_path(&registry, "renamed");
+    let renamed_file = agent_env::registry::server_path(&registry, "renamed");
     let renamed_def = "version = 1\ntransport = \"stdio\"\ncommand = \"fixture-command\"\nenv = { CHILD_TOKEN = \"SOURCE_TOKEN\" }\n";
     fs::write(&renamed_file, renamed_def).unwrap();
     let run = |args: &[&str]| {
@@ -822,8 +814,8 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
     env.install_agents(&["codex"]);
     let settings = tmp.path().join("settings");
     let registry = settings.join("agent-env");
-    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
-    let search_file = agent_env::mcp::registry::server_path(&registry, "search");
+    fs::create_dir_all(agent_env::registry::mcps_dir(&registry)).unwrap();
+    let search_file = agent_env::registry::server_path(&registry, "search");
     let http = |url: &str| {
         fs::write(
             &search_file,
@@ -933,14 +925,14 @@ fn canonical_agents_stage_mcp_removal_and_respect_host_installation() {
     let settings = tmp.path().join("settings");
     let registry = settings.join("agent-env");
     fs::create_dir(&project).unwrap();
-    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
+    fs::create_dir_all(agent_env::registry::mcps_dir(&registry)).unwrap();
     fs::write(
-        agent_env::mcp::registry::presets_path(&registry),
+        agent_env::registry::presets_path(&registry),
         "version = 1\n[presets.Core]\nskills = ['alpha']\nmcps = ['alpha']\n",
     )
     .unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&registry, "alpha"),
+        agent_env::registry::server_path(&registry, "alpha"),
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     )
     .unwrap();
@@ -1025,8 +1017,8 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
     let settings = tmp.path().join("settings");
     let registry = settings.join("agent-env");
     fs::create_dir_all(project.join(".agents")).unwrap();
-    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&registry)).unwrap();
-    let example_file = agent_env::mcp::registry::server_path(&registry, "example");
+    fs::create_dir_all(agent_env::registry::mcps_dir(&registry)).unwrap();
+    let example_file = agent_env::registry::server_path(&registry, "example");
     let definition = "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n";
     fs::write(&example_file, definition).unwrap();
 
@@ -1200,9 +1192,9 @@ fn cli_check_probes_mcp_servers() {
     .unwrap();
     fs::set_permissions(&mock_script, fs::Permissions::from_mode(0o755)).unwrap();
 
-    fs::create_dir_all(agent_env::mcp::registry::mcps_dir(&config_dir)).unwrap();
+    fs::create_dir_all(agent_env::registry::mcps_dir(&config_dir)).unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&config_dir, "good"),
+        agent_env::registry::server_path(&config_dir, "good"),
         format!(
             "version = 1\ntransport = \"stdio\"\ncommand = \"{}\"\n",
             mock_script.display()
@@ -1210,7 +1202,7 @@ fn cli_check_probes_mcp_servers() {
     )
     .unwrap();
     fs::write(
-        agent_env::mcp::registry::server_path(&config_dir, "broken"),
+        agent_env::registry::server_path(&config_dir, "broken"),
         "version = 1\ntransport = \"stdio\"\ncommand = \"true\"\n[env]\nAPI_KEY = \"AGENT_ENV_CLI_CHECK_MISSING_ENV_999\"\n",
     )
     .unwrap();

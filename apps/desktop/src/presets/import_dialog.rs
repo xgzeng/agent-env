@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use agent_env::mcp::registry::Registry;
-use agent_env::mcp::registry::editor::ImportConflict;
-use agent_env::skills_manager::{ImportedPreset, load_skills_manager_presets};
+use agent_env::registry::Registry;
+use agent_env::registry::editor::ImportConflict;
+use agent_env::registry::{ImportedPreset, importable_presets};
 use nsh_base::{button, checkbox, dialog, theme};
 use nsh_core::prelude::*;
 
@@ -188,7 +188,7 @@ pub(crate) fn open(ui: &Ui) {
         return;
     }
     ui.spawn_blocking(
-        || load_skills_manager_presets(None).map_err(|e| format!("{e:#}")),
+        || importable_presets(None).map_err(|e| format!("{e:#}")),
         move |w| w.preset_import.as_ref().is_some_and(|s| s.seq == seq),
         move |w, result| {
             let registry_snapshot = w.registry.registry().cloned();
@@ -618,9 +618,9 @@ pub(crate) fn dialog_view(
 
 #[cfg(test)]
 mod tests {
-    use agent_env::mcp::registry::editor::ImportConflict;
-    use agent_env::mcp::registry::{Preset, Registry};
-    use agent_env::skills_manager::ImportedPreset;
+    use agent_env::registry::ImportedPreset;
+    use agent_env::registry::editor::ImportConflict;
+    use agent_env::registry::{Preset, Registry};
 
     use super::*;
 

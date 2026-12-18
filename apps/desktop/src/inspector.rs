@@ -1,8 +1,8 @@
 //! Project detail router and card-based Project MCP Server detail view.
 
-use agent_env::library::{Kind, Row, Rows};
 use agent_env::mcp::health::{Availability, HealthEntry, HealthMonitor};
-use agent_env::mcp::registry::{Connection, Server};
+use agent_env::project::items::{ItemKind, ProjectItem, ProjectItems};
+use agent_env::registry::{Connection, McpServer};
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
@@ -13,7 +13,7 @@ const META_LABEL_WIDTH: f32 = 136.0;
 
 #[derive(Clone)]
 pub(crate) enum Detail {
-    Item(Kind, String),
+    Item(ItemKind, String),
 }
 
 fn preset_pill(
@@ -59,23 +59,23 @@ fn preset_pill(
 fn project_mcp_status_card(
     ui: &Ui,
     p: &Project,
-    rows: &Rows,
+    rows: &ProjectItems,
     id: &str,
-    row: &Row,
+    row: &ProjectItem,
     status_text: String,
 ) -> impl IntoElement + use<> {
     let mut card =
         ui::section_card("Project").child(ui::kv_row("Status", META_LABEL_WIDTH, status_text));
 
     let enabled_presets: Vec<(Option<String>, String)> = rows
-        .get(&Kind::Preset)
+        .get(&ItemKind::Preset)
         .into_iter()
         .flatten()
         .filter(|(_, r)| {
-            r.draft.enabled
+            r.selection.enabled
                 && r.preset
                     .as_ref()
-                    .is_some_and(|preset| preset.contains_member(Kind::McpServer, id))
+                    .is_some_and(|preset| preset.contains_member(ItemKind::McpServer, id))
         })
         .map(|(_, r)| {
             (
@@ -85,15 +85,15 @@ fn project_mcp_status_card(
         })
         .collect();
 
-    let selection_label = if row.draft.disabled {
+    let selection_label = if row.selection.disabled {
         "Disabled by project override"
-    } else if row.draft.direct && !enabled_presets.is_empty() {
+    } else if row.selection.direct && !enabled_presets.is_empty() {
         "Selected directly and via presets"
-    } else if row.draft.direct {
+    } else if row.selection.direct {
         "Selected directly"
     } else if !enabled_presets.is_empty() {
         "Enabled via presets"
-    } else if !row.draft.enabled {
+    } else if !row.selection.enabled {
         "Unselected in this project"
     } else {
         "Enabled"
@@ -118,7 +118,7 @@ fn project_mcp_status_card(
     }
 
     if row.targets.is_empty() {
-        let target_note = if row.draft.enabled {
+        let target_note = if row.selection.enabled {
             "No eligible target"
         } else {
             "None"
@@ -130,10 +130,10 @@ fn project_mcp_status_card(
         ));
     } else {
         let mut targets_col = view().gap_2();
-        let entry_key = p.registry().map_or(id, |reg| reg.server_key(id));
+        let entry_key = p.definitions().map_or(id, |reg| reg.server_key(id));
         for (agent_key, status) in &row.targets {
             let file = p
-                .saved_mcp()
+                .mcp_plan()
                 .and_then(|plan| plan.files.iter().find(|f| f.agent == *agent_key));
             let display_name = agent_env::agent::display_name(agent_key);
             let reason = file
@@ -176,7 +176,7 @@ fn project_mcp_status_card(
 fn server_definition_card(
     ui: &Ui,
     id: &str,
-    server: &Server,
+    server: &McpServer,
     health: Option<&HealthEntry>,
 ) -> impl IntoElement + use<> {
     let mut card = ui::section_card("Server");
@@ -331,12 +331,14 @@ fn server_definition_card(
 fn project_mcp_page(
     ui: &Ui,
     p: &Project,
-    rows: &Rows,
+    rows: &ProjectItems,
     id: &str,
     health: &HealthMonitor,
 ) -> impl IntoElement + use<> {
-    let row = rows.get(&Kind::McpServer).and_then(|group| group.get(id));
-    let label = p.mcp_label(Kind::McpServer, id).to_owned();
+    let row = rows
+        .get(&ItemKind::McpServer)
+        .and_then(|group| group.get(id));
+    let label = p.mcp_label(ItemKind::McpServer, id).to_owned();
     let back = ui.clone();
     let mut body =
         view()
@@ -347,7 +349,7 @@ fn project_mcp_page(
             .child(ui::breadcrumb_subpage(
                 ui,
                 "Projects",
-                folder_name(&p.root),
+                folder_name(p.root()),
                 "Back to project",
                 move || back.edit(|w| w.set_detail(None)),
                 label.clone(),
@@ -368,15 +370,15 @@ fn project_mcp_page(
         return scroll().flex_1().child(body);
     };
 
-    let server = p.registry().and_then(|r| r.servers.get(id));
-    let status_text = row.status(Kind::McpServer, rows);
+    let server = p.definitions().and_then(|r| r.mcp_servers.get(id));
+    let status_text = row.status(ItemKind::McpServer, rows);
     let needs_warning = row.repair
         || row.registry_unavailable
         || !row.defined
-        || (row.draft.enabled && row.targets.is_empty());
+        || (row.selection.enabled && row.targets.is_empty());
     let (badge_bg, badge_fg) = if needs_warning {
         (ui::WARNING_BADGE_SURFACE, ui::WARNING_FOREGROUND)
-    } else if row.draft.enabled {
+    } else if row.selection.enabled {
         (ui::SUCCESS_SURFACE, ui::SUCCESS_FOREGROUND)
     } else {
         (ui::MUTED_TILE_SURFACE, ui::MUTED_TILE_FOREGROUND)
@@ -393,7 +395,7 @@ fn project_mcp_page(
     let mut trailing = view().flex_row().items_center().gap_2().flex_shrink_0();
     if can_repair {
         let detail = p
-            .repair_detail(Kind::McpServer, id, rows)
+            .repair_detail(ItemKind::McpServer, id, rows)
             .unwrap_or_else(|| status_text.clone());
         let repair_ui = ui.clone();
         let repair_id = id.to_owned();
@@ -403,7 +405,7 @@ fn project_mcp_page(
             format!("Repair {label}"),
             detail,
             false,
-            move || repair_ui.repair_item(Kind::McpServer, repair_id.clone()),
+            move || repair_ui.repair_item(ItemKind::McpServer, repair_id.clone()),
         ));
     } else {
         trailing = trailing.child(ui::pill_badge(status_text.clone(), badge_bg, badge_fg));
@@ -411,7 +413,7 @@ fn project_mcp_page(
 
     if let Some(srv) = server {
         let inspect_ui = ui.clone();
-        let inspect_root = p.root.clone();
+        let inspect_root = p.root().to_owned();
         let inspect_id = id.to_owned();
         let inspect_name = label.clone();
         let inspect_server = srv.clone();
@@ -464,16 +466,21 @@ fn project_mcp_page(
         trailing = trailing.child(ui::enable_switch(
             &format!("project-mcp-detail/{id}"),
             format!("Enable {label}"),
-            row.draft.enabled,
+            row.selection.enabled,
             move |value| {
-                toggle_ui.set_item_enabled(Kind::McpServer, toggle_id.clone(), *value);
+                toggle_ui.set_item_enabled(ItemKind::McpServer, toggle_id.clone(), *value);
             },
         ));
     }
 
     let tile = match server {
-        Some(srv) => ui::transport_tile(srv.connection.transport(), 40.0, 20.0, row.draft.enabled)
-            .into_element(),
+        Some(srv) => ui::transport_tile(
+            srv.connection.transport(),
+            40.0,
+            20.0,
+            row.selection.enabled,
+        )
+        .into_element(),
         None => view()
             .w_10()
             .h_10()
@@ -533,11 +540,11 @@ pub(crate) fn page(
     detail: &Detail,
     health: &HealthMonitor,
 ) -> impl IntoElement + use<> {
-    let rows = p.library();
+    let rows = p.items();
     let Detail::Item(kind, id) = detail;
     match kind {
-        Kind::Skill => crate::skills::project_skill_page(ui, p, &rows, id).into_element(),
-        Kind::Preset => crate::presets::project_preset_page(ui, p, &rows, id).into_element(),
-        Kind::McpServer => project_mcp_page(ui, p, &rows, id, health).into_element(),
+        ItemKind::Skill => crate::skills::project_skill_page(ui, p, &rows, id).into_element(),
+        ItemKind::Preset => crate::presets::project_preset_page(ui, p, &rows, id).into_element(),
+        ItemKind::McpServer => project_mcp_page(ui, p, &rows, id, health).into_element(),
     }
 }

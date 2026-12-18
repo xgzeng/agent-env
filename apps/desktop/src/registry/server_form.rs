@@ -1,6 +1,6 @@
 //! MCP server definition editor form and environment/header mapping table.
 
-use agent_env::mcp::registry::{Server, Transport};
+use agent_env::registry::{McpServer, McpTransportType};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -23,7 +23,7 @@ fn update_field(
     }
 }
 
-fn with_parsed_server_draft(ui: &Ui, on_ok: impl FnOnce(&Ui, Option<String>, String, Server)) {
+fn with_parsed_server_draft(ui: &Ui, on_ok: impl FnOnce(&Ui, Option<String>, String, McpServer)) {
     let parsed = {
         let workspace = ui.workspace.borrow();
         let server_id = match &workspace.registry.page {
@@ -227,14 +227,14 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
         )
         .child(ui::transport_badge(form.transport, true));
 
-    let section_title = if form.transport == Transport::Http {
+    let section_title = if form.transport == McpTransportType::Http {
         "Connection"
     } else {
         "Command"
     };
     let mut card = ui::section_card(section_title);
 
-    if form.transport == Transport::Http {
+    if form.transport == McpTransportType::Http {
         card = card
             .child(
                 view()
@@ -243,7 +243,7 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
                         "Endpoint",
                         form.endpoint.clone(),
                         "https://example.com/mcp",
-                        Some(Transport::Http),
+                        Some(McpTransportType::Http),
                         update_field(ui, |f, v| f.endpoint = v),
                     ))
                     .child(ui::inline_row_field(

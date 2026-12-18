@@ -1,4 +1,4 @@
-//! Pure project state evaluation against Catalog, Manifest, StateLedger, and disk.
+//! Pure project state evaluation against Registry, Manifest, StateLedger, and disk.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::agent::{self, SkillInstallDir};
-use crate::config::Manifest;
 use crate::fs_ops::is_managed_symlink;
-use crate::git::{GitAwareness, inspect_git_awareness};
 use crate::hash::{find_embedded_git, hash_skill_dir};
-use crate::ledger::StateLedger;
-use crate::mcp::registry::Registry;
-use crate::skills_manager::{Catalog, SkillInfo};
+use crate::project::git::{GitAwareness, inspect_git_awareness};
+use crate::project::ledger::StateLedger;
+use crate::project::manifest::Manifest;
+use crate::registry::Registry;
+use crate::registry::Skill;
 
 /// Specific repair reasons for [`SkillStatus::EnabledNeedRepair`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,7 +117,7 @@ pub struct EvaluatedSkill {
     pub name: String,
     pub status: SkillStatus,
     pub provenance: SkillProvenance,
-    pub catalog_entry: Option<SkillInfo>,
+    pub catalog_entry: Option<Skill>,
     pub central_hash: Option<String>,
     pub deployed_hash: Option<String>,
     pub live_hash: Option<String>,
@@ -194,7 +194,7 @@ impl EvaluatedSkill {
 /// Evaluates the complete project state purely against `catalog`, `registry`, `manifest`, `ledger`, and disk.
 pub fn evaluate_project(
     project_root: &Path,
-    catalog: &Catalog,
+    catalog: &Registry,
     registry: Option<&Registry>,
     manifest: &Manifest,
     ledger: &StateLedger,
@@ -305,7 +305,7 @@ fn compute_effective_skills(
     (covering_presets, effective_enabled)
 }
 
-fn evaluate_agents(catalog: &Catalog, manifest: &Manifest) -> (Vec<AgentState>, BTreeSet<String>) {
+fn evaluate_agents(catalog: &Registry, manifest: &Manifest) -> (Vec<AgentState>, BTreeSet<String>) {
     let disabled_agents: BTreeSet<&str> = manifest.agents.disabled_keys().collect();
     let mut eligible_agents: Vec<(&'static dyn agent::AgentAdapter, String)> = Vec::new();
     let mut active_by_dir: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -361,14 +361,14 @@ fn evaluate_agents(catalog: &Catalog, manifest: &Manifest) -> (Vec<AgentState>, 
 fn collect_skill_universe(
     project_root: &Path,
     local_skills_dir: &Path,
-    catalog: &Catalog,
+    catalog: &Registry,
     manifest: &Manifest,
     ledger: &StateLedger,
     effective_enabled: &BTreeSet<String>,
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut skill_names: BTreeSet<String> = catalog
         .skills
-        .iter()
+        .values()
         .map(|s| s.name.clone())
         .chain(effective_enabled.iter().cloned())
         .chain(manifest.skills.disabled_keys().map(str::to_owned))
@@ -403,7 +403,7 @@ fn collect_skill_universe(
 struct SkillEvalContext<'a> {
     project_root: &'a Path,
     local_skills_dir: &'a Path,
-    catalog: &'a Catalog,
+    catalog: &'a Registry,
     manifest: &'a Manifest,
     ledger: &'a StateLedger,
     effective_enabled: &'a BTreeSet<String>,
@@ -643,20 +643,20 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use crate::config::Manifest;
     use crate::fs_ops::{CleanupOp, PendingCleanup, relative_symlink_target};
     use crate::hash::hash_skill_dir;
-    use crate::ledger::{DeployedSkill, StateLedger};
-    use crate::mcp::registry::{Preset, Registry};
-    use crate::skills_manager::{Catalog, SkillInfo};
+    use crate::project::ledger::{DeployedSkill, StateLedger};
+    use crate::project::manifest::Manifest;
+    use crate::registry::Skill;
+    use crate::registry::{Preset, Registry};
 
     use super::{RepairReason, SkillProvenance, SkillStatus, evaluate_project};
 
-    fn make_skill(lib_root: &Path, name: &str, body: &str, deployed_to: &[&str]) -> SkillInfo {
+    fn make_skill(lib_root: &Path, name: &str, body: &str, deployed_to: &[&str]) -> Skill {
         let dir = lib_root.join(name);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("SKILL.md"), body).unwrap();
-        SkillInfo {
+        Skill {
             id: format!("id-{name}"),
             name: name.to_string(),
             description: Some(format!("Desc {name}")),
@@ -678,9 +678,9 @@ mod tests {
         fs::create_dir_all(proj.join(".codex/skills")).unwrap();
         fs::create_dir_all(proj.join(".claude/skills")).unwrap();
 
-        let catalog = Catalog {
+        let catalog = Registry {
             installed_agents: ["antigravity".into(), "codex".into(), "claude_code".into()].into(),
-            skills: vec![
+            skills: Registry::index_skills([
                 make_skill(&lib, "s-in-sync", "# Sync\n", &["codex"]),
                 make_skill(&lib, "s-missing-dir", "# MissingDir\n", &[]),
                 make_skill(&lib, "s-adopt", "# Adopt\n", &[]),
@@ -692,7 +692,8 @@ mod tests {
                 make_skill(&lib, "s-override", "# Override\n", &[]),
                 make_skill(&lib, "s-global", "# Global\n", &["codex"]),
                 make_skill(&lib, "s-library", "# Library\n", &[]),
-            ],
+            ]),
+            ..Registry::default()
         };
         let mut registry = Registry::default();
         registry.presets.insert(

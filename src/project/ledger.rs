@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::fs_ops::{PendingCleanup, ProjectLock};
-use crate::project_state::{self, Section};
+use crate::project::storage::{self, Section};
 
 pub const CURRENT_LEDGER_VERSION: u32 = 1;
 
@@ -62,7 +62,7 @@ impl StateLedger {
         root: &Path,
         protected: &[PathBuf],
     ) -> Result<(Self, Option<[u8; 32]>)> {
-        let Some(section) = project_state::read_section(root, protected, Section::Skills)? else {
+        let Some(section) = storage::read_section(root, protected, Section::Skills)? else {
             return Ok((Self::default(), None));
         };
         let path = Self::path_in(root);
@@ -97,7 +97,7 @@ impl StateLedger {
     pub fn save(&self, lock: &ProjectLock, protected: &[PathBuf]) -> Result<()> {
         let mut normalized = self.clone();
         normalized.normalize();
-        project_state::write_section(lock, protected, Section::Skills, &normalized)
+        storage::write_section(lock, protected, Section::Skills, &normalized)
     }
 }
 
@@ -113,7 +113,7 @@ mod tests {
     use tempfile::TempDir;
 
     use crate::fs_ops::{CleanupOp, LockOutcome, PendingCleanup, ProjectLock};
-    use crate::project_state::{self, Section};
+    use crate::project::storage::{self, Section};
 
     use super::{DeployedSkill, StateLedger, now_utc_rfc3339};
 
@@ -127,7 +127,7 @@ mod tests {
     fn write_section(root: &std::path::Path, source: &str) {
         let value: toml::Table = source.parse().unwrap();
         let lock = acquire_lock(root);
-        project_state::write_section(&lock, &[], Section::Skills, &value).unwrap();
+        storage::write_section(&lock, &[], Section::Skills, &value).unwrap();
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Semaphore, mpsc as tokio_mpsc};
 
 use super::probe::{self, ProbeOutcome};
-use super::registry::{Connection, Server};
+use crate::registry::{Connection, McpServer};
 
 /// Default maximum number of MCP servers probed concurrently in the background.
 pub const DEFAULT_CONCURRENCY: usize = 4;
@@ -23,7 +23,7 @@ pub const DEFAULT_CONCURRENCY: usize = 4;
 pub const DEFAULT_TTL: Duration = Duration::from_secs(60);
 
 /// Custom synchronous probe callback used in deterministic tests.
-pub type ProberFn = Arc<dyn Fn(Server, Duration) -> ProbeOutcome + Send + Sync>;
+pub type ProberFn = Arc<dyn Fn(McpServer, Duration) -> ProbeOutcome + Send + Sync>;
 
 /// Tuning parameters for [`HealthMonitor`].
 #[derive(Debug, Clone, Copy)]
@@ -112,7 +112,7 @@ impl HealthEntry {
 
 struct ProbeRequest {
     id: String,
-    server: Server,
+    server: McpServer,
     generation: u64,
 }
 
@@ -173,7 +173,7 @@ impl HealthMonitor {
     /// Returns `true` if at least one new probe was scheduled.
     pub fn ensure_checked<'a>(
         &mut self,
-        targets: impl IntoIterator<Item = (&'a str, &'a Server)>,
+        targets: impl IntoIterator<Item = (&'a str, &'a McpServer)>,
     ) -> bool {
         self.schedule(targets, false)
     }
@@ -184,14 +184,14 @@ impl HealthMonitor {
     /// Returns `true` if at least one new probe was scheduled.
     pub fn force_check<'a>(
         &mut self,
-        targets: impl IntoIterator<Item = (&'a str, &'a Server)>,
+        targets: impl IntoIterator<Item = (&'a str, &'a McpServer)>,
     ) -> bool {
         self.schedule(targets, true)
     }
 
     fn schedule<'a>(
         &mut self,
-        targets: impl IntoIterator<Item = (&'a str, &'a Server)>,
+        targets: impl IntoIterator<Item = (&'a str, &'a McpServer)>,
         force: bool,
     ) -> bool {
         let now = Instant::now();
@@ -416,8 +416,8 @@ mod tests {
 
     use super::*;
 
-    fn stdio_server(command: &str) -> Server {
-        Server {
+    fn stdio_server(command: &str) -> McpServer {
+        McpServer {
             name: command.to_owned(),
             description: None,
             connection: Connection::Stdio {
@@ -566,7 +566,7 @@ mod tests {
             .map(|i| (format!("slow-{i}"), stdio_server("slow")))
             .collect();
 
-        let mut targets: Vec<(&str, &Server)> = vec![("fast", &fast)];
+        let mut targets: Vec<(&str, &McpServer)> = vec![("fast", &fast)];
         targets.extend(slow.iter().map(|(id, srv)| (id.as_str(), srv)));
         assert!(monitor.ensure_checked(targets));
 

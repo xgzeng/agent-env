@@ -9,9 +9,9 @@ use sha2::{Digest, Sha256};
 
 use crate::agent::AgentAdapter;
 use crate::fs_ops::ProjectLock;
-use crate::project_state::{self, Section};
+use crate::project::storage::{self, Section};
 
-use super::registry::valid_id;
+use crate::registry::valid_id;
 
 /// Project-relative path to private MCP state.
 pub const STATE_PATH: &str = ProjectLock::REL_PATH;
@@ -200,7 +200,7 @@ impl State {
         root: &Path,
         protected: &[PathBuf],
     ) -> Result<(Self, Option<Fingerprint>)> {
-        match project_state::read_section(root, protected, Section::Mcp)? {
+        match storage::read_section(root, protected, Section::Mcp)? {
             Some(section) => {
                 let snapshot = Fingerprint::from_bytes(section.to_string().as_bytes());
                 Ok((
@@ -214,7 +214,7 @@ impl State {
 
     /// Writes MCP ownership and recovery state under the acquired project lock.
     pub fn save(&self, lock: &ProjectLock, protected: &[PathBuf]) -> Result<()> {
-        project_state::write_section(lock, protected, Section::Mcp, self)
+        storage::write_section(lock, protected, Section::Mcp, self)
     }
 
     /// Decodes a captured state snapshot without exposing diagnostic excerpts.

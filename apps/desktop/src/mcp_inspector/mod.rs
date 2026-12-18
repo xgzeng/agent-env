@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use agent_env::mcp::probe::{self, InspectionReport};
-use agent_env::mcp::registry::{Connection, Server};
+use agent_env::registry::{Connection, McpServer};
 use nsh_base::{button, tab, tabs, theme};
 use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
@@ -39,7 +39,7 @@ pub(crate) struct Session {
     pub origin: Origin,
     pub server_id: Option<String>,
     pub server_name: String,
-    pub server: Server,
+    pub server: McpServer,
     pub running: bool,
     pub report: Option<InspectionReport>,
 }
@@ -50,7 +50,7 @@ pub(crate) fn open(
     origin: Origin,
     server_id: Option<String>,
     server_name: String,
-    server: Server,
+    server: McpServer,
 ) {
     ui.inspector_tab.set(Tab::Overview);
     ui.inspector_query.set(String::new());
@@ -81,7 +81,7 @@ fn start_inspection(
     origin: Origin,
     server_id: Option<String>,
     server_name: String,
-    server: Server,
+    server: McpServer,
 ) {
     let mut run_id = 0;
     ui.edit(|w| {
@@ -121,7 +121,7 @@ fn start_inspection(
     );
 }
 
-fn connection_subtitle(server: &Server) -> String {
+fn connection_subtitle(server: &McpServer) -> String {
     match &server.connection {
         Connection::Stdio { .. } => format!(
             "$ {}",

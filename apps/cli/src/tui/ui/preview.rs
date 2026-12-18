@@ -6,9 +6,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
-use agent_env::library::Kind;
 use agent_env::mcp::health::Availability;
-use agent_env::mcp::registry::Connection;
+use agent_env::project::items::ItemKind;
+use agent_env::registry::Connection;
 
 use crate::tui::app::{AppState, ListItem};
 
@@ -44,7 +44,7 @@ pub(super) fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: R
 }
 
 fn append_preset_preview(app: &AppState, name: &str, lines: &mut Vec<Line<'_>>) {
-    let row = &app.library[&Kind::Preset][name];
+    let row = &app.items[&ItemKind::Preset][name];
     lines.push(Line::from(Span::styled(
         format!("Preset: {}", row.label),
         Style::default().add_modifier(Modifier::BOLD),
@@ -65,7 +65,7 @@ fn append_preset_preview(app: &AppState, name: &str, lines: &mut Vec<Line<'_>>) 
         }
         lines.push(Line::from(format!(
             "Enabled in project: {}",
-            row.draft.enabled
+            row.selection.enabled
         )));
         if let Some(preset) = &row.preset {
             lines.push(Line::from(""));
@@ -75,7 +75,8 @@ fn append_preset_preview(app: &AppState, name: &str, lines: &mut Vec<Line<'_>>) 
             }
             for member in &preset.skills {
                 let st = app
-                    .state
+                    .project
+                    .state()
                     .skills
                     .get(member)
                     .map_or("Missing from Library", |s| s.status.label());
@@ -98,8 +99,8 @@ fn append_mcp_preset_members(
         return;
     }
     for member in members {
-        let member_row = &app.library[&Kind::McpServer][member];
-        let defined = app.mcp_registry.servers.contains_key(member);
+        let member_row = &app.items[&ItemKind::McpServer][member];
+        let defined = app.project.registry().mcp_servers.contains_key(member);
         let st = McpServerStatus::classify(member_row, defined).preview_label();
         let health_suffix = match app.mcp_server_health(member).map(|h| h.availability()) {
             Some(Availability::Checking) => " [Checking…]",
@@ -115,8 +116,8 @@ fn append_mcp_preset_members(
 }
 
 fn append_mcp_server_preview(app: &AppState, id: &str, lines: &mut Vec<Line<'_>>) {
-    let row = &app.library[&Kind::McpServer][id];
-    let server = app.mcp_registry.servers.get(id);
+    let row = &app.items[&ItemKind::McpServer][id];
+    let server = app.project.registry().mcp_servers.get(id);
     lines.push(Line::from(Span::styled(
         format!("M {}", app.mcp_server_name(id)),
         Style::default().add_modifier(Modifier::BOLD),
@@ -196,8 +197,8 @@ fn append_mcp_server_preview(app: &AppState, id: &str, lines: &mut Vec<Line<'_>>
     }
     lines.push(Line::from(""));
     let mut any_target = false;
-    let entry_key = app.mcp_registry.server_key(id);
-    for file in app.mcp_plan.iter().flat_map(|plan| &plan.files) {
+    let entry_key = app.project.registry().server_key(id);
+    for file in app.project.mcp_plan().iter().flat_map(|plan| &plan.files) {
         if let Some(status) = file.statuses.get(entry_key) {
             any_target = true;
             lines.push(Line::from(format!(
@@ -215,7 +216,7 @@ fn append_mcp_server_preview(app: &AppState, id: &str, lines: &mut Vec<Line<'_>>
             lines.push(Line::from(format!("  - {}: {}", file.agent, action.kind)));
         }
     }
-    if !any_target && row.draft.enabled {
+    if !any_target && row.selection.enabled {
         lines.push(Line::from(
             "No eligible active MCP target agents in this project.",
         ));
@@ -223,7 +224,7 @@ fn append_mcp_server_preview(app: &AppState, id: &str, lines: &mut Vec<Line<'_>>
 }
 
 fn append_skill_preview(app: &AppState, name: &str, lines: &mut Vec<Line<'_>>) {
-    let skill = &app.state.skills[name];
+    let skill = &app.project.state().skills[name];
     lines.push(Line::from(Span::styled(
         format!("S {name}"),
         Style::default().add_modifier(Modifier::BOLD),
@@ -250,7 +251,11 @@ fn append_skill_preview(app: &AppState, name: &str, lines: &mut Vec<Line<'_>>) {
     }
     lines.push(Line::from(format!(
         "Project path: {}",
-        app.project_root.join(".agents/skills").join(name).display()
+        app.project
+            .root()
+            .join(".agents/skills")
+            .join(name)
+            .display()
     )));
     if !skill.desired_links.is_empty() {
         lines.push(Line::from(format!(

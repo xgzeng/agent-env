@@ -10,7 +10,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use agent_env::skills_manager::{Catalog, load_catalog_with_home};
+use agent_env::registry::{Registry, load_skills_with_home};
 
 fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut map = BTreeMap::new();
@@ -38,7 +38,7 @@ fn acceptance_1_preflight_uninitialized_home_and_sequential_refresh_safety() {
     let uninit_home = tmp.path().join("uninitialized-home");
     fs::create_dir_all(&uninit_home).unwrap();
 
-    let err = load_catalog_with_home(&uninit_home, None).unwrap_err();
+    let err = load_skills_with_home(&uninit_home, None).unwrap_err();
     let msg = format!("{err:#}");
     assert!(msg.contains("Skills Manager pre-flight failed"), "{msg}");
     assert!(msg.contains("https://skillsmanager.dev"), "{msg}");
@@ -63,9 +63,10 @@ fn acceptance_1_preflight_uninitialized_home_and_sequential_refresh_safety() {
     // binary if installed in user's $HOME/.skills-manager/bin/skills-manager-cli).
     let ws = common::TestWorkspace::new();
     let s1 = ws.add_central_skill("rust-best", "# Rust Best\n");
-    let catalog = Catalog {
+    let catalog = Registry {
         installed_agents: ws.default_installed_agents(),
-        skills: vec![s1],
+        skills: Registry::index_skills([s1]),
+        ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
 
@@ -76,8 +77,8 @@ fn acceptance_1_preflight_uninitialized_home_and_sequential_refresh_safety() {
         .map(|e| e.unwrap().file_name())
         .collect();
 
-    let loaded1 = load_catalog_with_home(&ws.home, Some(&ws.cli_script)).unwrap();
-    let loaded2 = load_catalog_with_home(&ws.home, Some(&ws.cli_script)).unwrap();
+    let loaded1 = load_skills_with_home(&ws.home, Some(&ws.cli_script)).unwrap();
+    let loaded2 = load_skills_with_home(&ws.home, Some(&ws.cli_script)).unwrap();
     assert_eq!(loaded1.skills, catalog.skills);
     assert_eq!(loaded1, loaded2);
 
@@ -112,8 +113,8 @@ fn acceptance_1_preflight_uninitialized_home_and_sequential_refresh_safety() {
                 .keys()
                 .cloned()
                 .collect::<Vec<_>>();
-            let cat_a = load_catalog_with_home(&iso_home, Some(&real_cli)).unwrap();
-            let cat_b = load_catalog_with_home(&iso_home, Some(&real_cli)).unwrap();
+            let cat_a = load_skills_with_home(&iso_home, Some(&real_cli)).unwrap();
+            let cat_b = load_skills_with_home(&iso_home, Some(&real_cli)).unwrap();
             let files_after = snapshot_tree(&iso_home.join(".skills-manager"))
                 .keys()
                 .cloned()

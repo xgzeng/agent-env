@@ -2,21 +2,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use agent_env::library::{Kind, Row, Rows, StatusFilter};
 use agent_env::mcp::health::{HealthEntry, HealthMonitor};
+use agent_env::project::items::{ItemKind, ProjectItem, ProjectItems, StatusFilter};
 use nsh_base::{SelectItem, button, theme};
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    CARD_DIVIDER, LIBRARY_SURFACE, PENDING_SURFACE, PRESET_DISABLED_SURFACE, PRESET_SURFACE,
-    PRESSABLE, ROW_ENABLED_SURFACE, WARNING_BORDER, WARNING_FOREGROUND, WARNING_SURFACE,
-    WORKSPACE_BORDER, WORKSPACE_SURFACE, availability_badge, enable_switch, filter_select,
-    library_disclosure, library_item_title, library_kind_badge, library_warning, repair_button,
-    repair_button_label, search_input,
+    CARD_DIVIDER, LIBRARY_SURFACE, PRESET_DISABLED_SURFACE, PRESET_SURFACE, PRESSABLE,
+    ROW_ENABLED_SURFACE, WARNING_BORDER, WARNING_FOREGROUND, WARNING_SURFACE, WORKSPACE_BORDER,
+    WORKSPACE_SURFACE, availability_badge, enable_switch, filter_select, library_disclosure,
+    library_item_title, library_kind_badge, library_warning, repair_button, repair_button_label,
+    search_input,
 };
 use crate::{Detail, Project, RegistryPrompt, Ui, action, missing_kind};
 
-const KINDS: [Kind; 3] = [Kind::Preset, Kind::Skill, Kind::McpServer];
+const KINDS: [ItemKind; 3] = [ItemKind::Preset, ItemKind::Skill, ItemKind::McpServer];
 const STATUSES: [StatusFilter; 5] = [
     StatusFilter::All,
     StatusFilter::Available,
@@ -34,7 +34,7 @@ enum Group {
 enum VisibleRow<'a> {
     Others,
     Item {
-        kind: Kind,
+        kind: ItemKind,
         id: &'a String,
         preset: Option<&'a String>,
     },
@@ -43,7 +43,7 @@ enum VisibleRow<'a> {
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Browse {
     query: String,
-    kind: Option<Kind>,
+    kind: Option<ItemKind>,
     status: Option<StatusFilter>,
     search_folded: BTreeSet<Group>,
     folded: BTreeSet<Group>,
@@ -70,7 +70,7 @@ impl Browse {
         }
     }
 
-    fn matches(&self, kind: Kind, row: &Row, query: &str) -> bool {
+    fn matches(&self, kind: ItemKind, row: &ProjectItem, query: &str) -> bool {
         self.kind.is_none_or(|selected| selected == kind)
             && row.matches(self.status.unwrap_or(StatusFilter::All))
             && row.label.to_lowercase().contains(query)
@@ -78,8 +78,8 @@ impl Browse {
 
     fn matching_members<'a>(
         &self,
-        rows: &'a Rows,
-        kind: Kind,
+        rows: &'a ProjectItems,
+        kind: ItemKind,
         members: &'a BTreeSet<String>,
         query: &str,
     ) -> Vec<&'a String> {
@@ -93,41 +93,41 @@ impl Browse {
             .collect()
     }
 
-    fn visible<'a>(&self, rows: &'a Rows) -> Vec<VisibleRow<'a>> {
+    fn visible<'a>(&self, rows: &'a ProjectItems) -> Vec<VisibleRow<'a>> {
         let query = self.query.trim().to_lowercase();
         let mut result = Vec::new();
         let mut grouped_skills = BTreeSet::new();
         let mut grouped_mcps = BTreeSet::new();
 
-        for (id, row) in rows.get(&Kind::Preset).into_iter().flatten() {
+        for (id, row) in rows.get(&ItemKind::Preset).into_iter().flatten() {
             let (skill_children, mcp_children) = if let Some(preset) = &row.preset {
                 grouped_skills.extend(&preset.skills);
                 grouped_mcps.extend(&preset.mcps);
                 (
-                    self.matching_members(rows, Kind::Skill, &preset.skills, &query),
-                    self.matching_members(rows, Kind::McpServer, &preset.mcps, &query),
+                    self.matching_members(rows, ItemKind::Skill, &preset.skills, &query),
+                    self.matching_members(rows, ItemKind::McpServer, &preset.mcps, &query),
                 )
             } else {
                 (Vec::new(), Vec::new())
             };
 
-            if self.matches(Kind::Preset, row, &query)
+            if self.matches(ItemKind::Preset, row, &query)
                 || !skill_children.is_empty()
                 || !mcp_children.is_empty()
             {
                 result.push(VisibleRow::Item {
-                    kind: Kind::Preset,
+                    kind: ItemKind::Preset,
                     id,
                     preset: None,
                 });
                 if !self.collapsed(&Group::Preset(id.clone())) {
                     result.extend(skill_children.into_iter().map(|member| VisibleRow::Item {
-                        kind: Kind::Skill,
+                        kind: ItemKind::Skill,
                         id: member,
                         preset: Some(id),
                     }));
                     result.extend(mcp_children.into_iter().map(|member| VisibleRow::Item {
-                        kind: Kind::McpServer,
+                        kind: ItemKind::McpServer,
                         id: member,
                         preset: Some(id),
                     }));
@@ -137,8 +137,8 @@ impl Browse {
 
         let mut standalone = Vec::new();
         for (child, grouped) in [
-            (Kind::Skill, &grouped_skills),
-            (Kind::McpServer, &grouped_mcps),
+            (ItemKind::Skill, &grouped_skills),
+            (ItemKind::McpServer, &grouped_mcps),
         ] {
             standalone.extend(
                 rows.get(&child)
@@ -184,7 +184,11 @@ fn filter(
     )
 }
 
-fn mcp_status_banner(ui: &Ui, project: &Project, rows: &mut Rows) -> impl IntoElement + use<> {
+fn mcp_status_banner(
+    ui: &Ui,
+    project: &Project,
+    rows: &mut ProjectItems,
+) -> impl IntoElement + use<> {
     let mut mcp_status = view().gap_2();
     if let Some(issue) = project.registry_issue() {
         let reload = ui.clone();
@@ -199,8 +203,8 @@ fn mcp_status_banner(ui: &Ui, project: &Project, rows: &mut Rows) -> impl IntoEl
             }));
     }
     for (kind, action_label) in [
-        (Kind::McpServer, "Disable missing servers"),
-        (Kind::Preset, "Disable missing presets"),
+        (ItemKind::McpServer, "Disable missing servers"),
+        (ItemKind::Preset, "Disable missing presets"),
     ] {
         let missing = project.missing_enabled(kind);
         let count = missing.len();
@@ -267,7 +271,7 @@ fn library_toolbar(browse: Signal<Browse>) -> impl IntoElement + use<> {
             std::iter::once("All")
                 .chain(KINDS.iter().map(|k| k.label()))
                 .collect(),
-            move || browse.get().kind.map_or("All", Kind::label),
+            move || browse.get().kind.map_or("All", ItemKind::label),
             move |name| browse.update(|b| b.kind = KINDS.into_iter().find(|k| k.label() == name)),
         ))
         .child(filter(
@@ -310,15 +314,14 @@ struct RepairAction {
 }
 
 struct RowViewModel<'a> {
-    kind: Kind,
+    kind: ItemKind,
     id: &'a String,
     parent: Option<&'a String>,
-    row: &'a Row,
+    row: &'a ProjectItem,
     prefix: String,
     label: String,
     preset: bool,
     enabled: bool,
-    pending: bool,
     description: Option<&'a String>,
     warning: Option<String>,
     repair: Option<RepairAction>,
@@ -326,9 +329,9 @@ struct RowViewModel<'a> {
 
 impl<'a> RowViewModel<'a> {
     fn build(
-        rows: &'a Rows,
-        repair_details: &BTreeMap<(Kind, String), String>,
-        kind: Kind,
+        rows: &'a ProjectItems,
+        repair_details: &BTreeMap<(ItemKind, String), String>,
+        kind: ItemKind,
         id: &'a String,
         parent: Option<&'a String>,
     ) -> Self {
@@ -336,10 +339,10 @@ impl<'a> RowViewModel<'a> {
         let prefix = format!("{kind:?}/{}/{id}", parent.map(String::as_str).unwrap_or(""));
         let label = format!("{} · {}", row.label, kind.label());
         let preset = kind.is_preset();
-        let enabled = row.draft.enabled;
+        let enabled = row.selection.enabled;
         let needs_attention = row.repair
             || row.registry_unavailable
-            || (kind == Kind::McpServer && row.draft.enabled && row.targets.is_empty());
+            || (kind == ItemKind::McpServer && row.selection.enabled && row.targets.is_empty());
         let can_repair = row.repair && row.can_sync();
         let (warning, repair) = if can_repair {
             let status = row.status(kind, rows);
@@ -366,7 +369,6 @@ impl<'a> RowViewModel<'a> {
             label,
             preset,
             enabled,
-            pending: row.pending,
             description: row.description.as_ref(),
             warning,
             repair,
@@ -380,8 +382,6 @@ impl<'a> RowViewModel<'a> {
     fn background(&self) -> AdaptiveColor {
         if self.needs_warning_surface() {
             WARNING_SURFACE
-        } else if self.pending {
-            PENDING_SURFACE
         } else if self.preset {
             if self.enabled {
                 PRESET_SURFACE
@@ -400,7 +400,7 @@ fn item_row(
     ui: &Ui,
     browse: Signal<Browse>,
     state: &Browse,
-    rows: &Rows,
+    rows: &ProjectItems,
     health: Option<&HealthEntry>,
     vm: RowViewModel<'_>,
 ) -> impl IntoElement + use<> {
@@ -465,7 +465,7 @@ fn item_row(
         let workspace = ui.clone();
         let id = vm.id.clone();
         let parent_label = vm.parent.and_then(|parent_id| {
-            rows.get(&Kind::Preset)?
+            rows.get(&ItemKind::Preset)?
                 .get(parent_id)
                 .map(|parent| parent.label.as_str())
         });
@@ -575,7 +575,7 @@ pub(crate) fn panel(
     health: &HealthMonitor,
 ) -> impl IntoElement + use<> {
     let browse = ui.browse;
-    let mut rows = project.library();
+    let mut rows = project.items();
     let mcp_status = mcp_status_banner(ui, project, &mut rows);
     let enabled_health: BTreeMap<String, HealthEntry> = project
         .enabled_mcp_servers()
@@ -620,7 +620,7 @@ pub(crate) fn panel(
                     }
                     VisibleRow::Item { kind, id, preset } => {
                         let vm = RowViewModel::build(&rows, &repair_details, kind, id, preset);
-                        let row_health = (kind == Kind::McpServer && vm.enabled)
+                        let row_health = (kind == ItemKind::McpServer && vm.enabled)
                             .then(|| enabled_health.get(id))
                             .flatten();
                         list = list.child(item_row(&ui, browse, &state, &rows, row_health, vm));
@@ -634,32 +634,29 @@ pub(crate) fn panel(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent_env::library::PresetData;
+    use agent_env::project::items::PresetData;
 
-    fn row(label: &str, preset: Option<PresetData>) -> Row {
-        Row {
+    fn row(label: &str, preset: Option<PresetData>) -> ProjectItem {
+        ProjectItem {
             label: label.into(),
             description: None,
-            saved: Default::default(),
-            draft: Default::default(),
+            selection: Default::default(),
             defined: true,
             registry_unavailable: false,
             editable: true,
             global: false,
             repair: false,
-            pending: false,
-            links_changed: false,
             targets: Default::default(),
-            saved_skill_status: None,
+            skill_status: None,
             preset,
         }
     }
 
     #[test]
     fn unified_preset_groups_both_member_types_and_obeys_filters() {
-        let rows: Rows = [
+        let rows: ProjectItems = [
             (
-                Kind::Preset,
+                ItemKind::Preset,
                 [(
                     "Research".into(),
                     row(
@@ -673,9 +670,12 @@ mod tests {
                 )]
                 .into(),
             ),
-            (Kind::Skill, [("notes".into(), row("notes", None))].into()),
             (
-                Kind::McpServer,
+                ItemKind::Skill,
+                [("notes".into(), row("notes", None))].into(),
+            ),
+            (
+                ItemKind::McpServer,
                 [("lookup".into(), row("lookup", None))].into(),
             ),
         ]
@@ -686,31 +686,31 @@ mod tests {
             visible.as_slice(),
             [
                 VisibleRow::Item {
-                    kind: Kind::Preset,
+                    kind: ItemKind::Preset,
                     ..
                 },
                 VisibleRow::Item {
-                    kind: Kind::Skill,
+                    kind: ItemKind::Skill,
                     preset: Some(_),
                     ..
                 },
                 VisibleRow::Item {
-                    kind: Kind::McpServer,
+                    kind: ItemKind::McpServer,
                     preset: Some(_),
                     ..
                 },
             ]
         ));
-        browse.kind = Some(Kind::McpServer);
+        browse.kind = Some(ItemKind::McpServer);
         assert!(matches!(
             browse.visible(&rows).as_slice(),
             [
                 VisibleRow::Item {
-                    kind: Kind::Preset,
+                    kind: ItemKind::Preset,
                     ..
                 },
                 VisibleRow::Item {
-                    kind: Kind::McpServer,
+                    kind: ItemKind::McpServer,
                     preset: Some(_),
                     ..
                 },

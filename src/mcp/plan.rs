@@ -8,15 +8,14 @@ use anyhow::{Result, anyhow};
 
 use crate::agent::{self, AgentAdapter, McpEntry, RenderOutcome};
 use crate::blocker::ConfirmableBlocker;
-use crate::config::Manifest;
-use crate::skills_manager::Catalog;
+use crate::project::manifest::Manifest;
 
 use super::capabilities::Capabilities;
-use super::eligible_agents;
 use super::journal::{
     EntryState, Fingerprint, Ownership, PendingFile, Recovery, State, Transition,
 };
-use super::registry::{self, Registry, Server};
+use crate::project::selection::eligible_agents;
+use crate::registry::{self, McpServer, Registry};
 
 /// Native MCP or ownership action shown to users during preview and review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -77,7 +76,7 @@ pub struct FilePlan {
     /// Current state of entries with no executable action.
     pub statuses: BTreeMap<String, DeploymentStatus>,
     /// Native MCP mutations to apply (`Some` = add/update, `None` = remove).
-    pub changes: BTreeMap<String, Option<Server>>,
+    pub changes: BTreeMap<String, Option<McpServer>>,
 }
 
 impl fmt::Debug for FilePlan {
@@ -191,7 +190,7 @@ pub fn plan(
     root: &Path,
     registry_path: &Path,
     manifest: &Manifest,
-    catalog: &Catalog,
+    catalog: &Registry,
     protected: &[PathBuf],
 ) -> Plan {
     let state = State::read_snapshot(root, protected);
@@ -212,7 +211,7 @@ pub fn plan(
 
 type InspectedAgent = (Option<Fingerprint>, BTreeMap<String, McpEntry>);
 
-/// Native inputs frozen for the lifetime of an interactive draft.
+/// Native inputs captured when the project opens or refreshes.
 pub(crate) struct Snapshot {
     pub registry: registry::RegistryLoad,
     state: (State, Option<Fingerprint>),
@@ -222,8 +221,8 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     pub fn load(
         root: &Path,
-        registry_path: &Path,
-        catalog: &Catalog,
+        registry: registry::RegistryLoad,
+        catalog: &Registry,
         protected: &[PathBuf],
     ) -> Result<Self> {
         let state = State::read_snapshot(root, protected)?;
@@ -244,13 +243,13 @@ impl Snapshot {
             })
             .collect();
         Ok(Self {
-            registry: registry::RegistryLoad::read(registry_path),
+            registry,
             state,
             agents,
         })
     }
 
-    pub fn plan(&self, path: &Path, manifest: &Manifest, catalog: &Catalog) -> Plan {
+    pub fn plan(&self, path: &Path, manifest: &Manifest, catalog: &Registry) -> Plan {
         self.plan_scoped(path, manifest, catalog, None)
     }
 
@@ -258,7 +257,7 @@ impl Snapshot {
         let Some(registry) = self.registry.registry() else {
             return BTreeSet::new();
         };
-        let selection = registry.selection(manifest);
+        let selection = manifest.mcp_selection(registry);
         let enabled_keys: BTreeSet<&str> = selection
             .enabled_servers
             .iter()
@@ -285,7 +284,7 @@ impl Snapshot {
         &self,
         path: &Path,
         manifest: &Manifest,
-        catalog: &Catalog,
+        catalog: &Registry,
         servers: Option<&BTreeSet<String>>,
     ) -> Plan {
         plan_scoped_from(
@@ -316,7 +315,7 @@ struct PlanContext<'a> {
     load: &'a registry::RegistryLoad,
     manifest: &'a Manifest,
     scope: Option<&'a BTreeSet<String>>,
-    catalog: &'a Catalog,
+    catalog: &'a Registry,
 }
 
 fn plan_scoped_from(
@@ -357,7 +356,7 @@ fn plan_scoped_from(
         || !state.pending.is_empty();
     let empty = Registry::default();
     let registry = match load {
-        registry::RegistryLoad::Loaded(registry) => registry,
+        registry::RegistryLoad::Loaded(registry) => registry.as_ref(),
         registry::RegistryLoad::Absent if !needs_registry => &empty,
         registry::RegistryLoad::Absent => {
             plan.blockers.push(format!(
@@ -375,8 +374,8 @@ fn plan_scoped_from(
             return plan;
         }
     };
-    let server_ids: BTreeSet<String> = registry.servers.keys().cloned().collect();
-    let selection = registry.selection(manifest);
+    let server_ids: BTreeSet<String> = registry.mcp_servers.keys().cloned().collect();
+    let selection = manifest.mcp_selection(registry);
     plan.warnings.extend(
         selection
             .missing_presets
@@ -395,11 +394,11 @@ fn plan_scoped_from(
             .map(|id| registry.server_key(id).to_owned())
             .collect()
     });
-    let desired: BTreeMap<String, &Server> = selection
+    let desired: BTreeMap<String, &McpServer> = selection
         .enabled_servers
         .intersection(&server_ids)
         .filter_map(|id| {
-            let server = registry.servers.get(id)?;
+            let server = registry.mcp_servers.get(id)?;
             let entry_key = server.name.trim().to_owned();
             scope_keys
                 .as_ref()
@@ -472,7 +471,7 @@ struct AgentPlanInputs<'a> {
     wants: bool,
     owned: BTreeMap<String, Fingerprint>,
     pending: Option<&'a PendingFile>,
-    desired: &'a BTreeMap<String, &'a Server>,
+    desired: &'a BTreeMap<String, &'a McpServer>,
     selected: &'a BTreeSet<String>,
     unresolved_preset: bool,
     has_missing_server: bool,
@@ -756,9 +755,9 @@ bearer_token_env_var = "FIXTURE_TOKEN"
         )
         .unwrap();
         let registry = registry::RegistryLoad::read(&dir);
-        let catalog = Catalog {
+        let catalog = Registry {
             installed_agents: ["codex".into()].into(),
-            ..Catalog::default()
+            ..Registry::default()
         };
 
         for (selected, creates, blocks) in [
@@ -825,9 +824,9 @@ bearer_token_env_var = "FIXTURE_TOKEN"
         };
         write_reg("agent-mail");
 
-        let catalog = Catalog {
+        let catalog = Registry {
             installed_agents: ["codex".into(), "claude_code".into()].into(),
-            ..Catalog::default()
+            ..Registry::default()
         };
         let mut manifest = Manifest::default();
         manifest.presets.enable("Core");
