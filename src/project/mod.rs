@@ -18,9 +18,7 @@ pub use session::{ApplyOutcome, Confirmation, Project, ProjectStatus};
 
 pub use edit::{Edit, Refresh, Request, resolve_cli_items};
 pub use exec::{CommitOutcome, ExecutionSummary, commit_mutation};
-pub use items::{
-    ItemKind, ItemSelection, PresetData, ProjectItem, ProjectItems, StatusFilter, TargetStatus,
-};
+pub use items::{ItemSelection, PresetData, ProjectItem, ProjectItems, StatusFilter, TargetStatus};
 pub use ledger::StateLedger;
 pub use manifest::Manifest;
 pub use plan::ProjectSnapshot;

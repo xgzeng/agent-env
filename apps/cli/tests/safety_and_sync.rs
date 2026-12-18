@@ -30,7 +30,7 @@ fn sync_dry_run_previews_changes_without_writing() {
     assert!(String::from_utf8_lossy(&empty.stdout).contains("No changes planned."));
     assert_eq!(fs::read_dir(&ws.project).unwrap().count(), 0);
 
-    let manifest = b"[skills]\nreview = true\n";
+    let manifest = b"[agents]\ncodex = true\nclaude_code = true\n[skills]\nreview = true\n";
     let manifest_path = Manifest::path_in(&ws.project);
     fs::write(&manifest_path, manifest).unwrap();
     let preview = ws.run_cli(&["sync", "--dry-run"]);
@@ -97,7 +97,11 @@ fn sync_dry_run_reports_hard_blockers_even_with_force() {
     ws.write_catalog_cli(&catalog);
     let external = TempDir::new().unwrap();
     symlink(external.path(), ws.project.join(".codex")).unwrap();
-    fs::write(Manifest::path_in(&ws.project), "[skills]\nreview = true\n").unwrap();
+    fs::write(
+        Manifest::path_in(&ws.project),
+        "[agents]\ncodex = true\nclaude_code = true\n[skills]\nreview = true\n",
+    )
+    .unwrap();
 
     let preview = ws.run_cli(&["sync", "--dry-run", "--force"]);
     assert!(!preview.status.success());
@@ -134,10 +138,7 @@ skills = ["jeff-skill"]
     );
 
     // Enable gitignore = true, Rust, Jeffrey, and disable rust-review; plus an Unmanaged local skill.
-    let m = Manifest {
-        gitignore: true,
-        ..Manifest::default()
-    };
+    let m = Manifest::new(catalog.installed_agents);
     m.save(&ws.project, &[]).unwrap();
 
     assert!(
@@ -355,7 +356,7 @@ fn acceptance_7_unmanaged_collision_vs_fresh_clone_adoption() {
     ws.write_catalog_cli(&catalog);
 
     // Pre-populate manifest with `review` enabled
-    let mut m = Manifest::default();
+    let mut m = Manifest::new(catalog.installed_agents);
     m.skills.enable("review");
     m.save(&ws.project, &[]).unwrap();
 
@@ -538,10 +539,7 @@ fn acceptance_12_obsolete_links_unmanaged_preservation_and_final_skill_gitignore
     };
     ws.write_catalog_cli(&catalog);
 
-    let m = Manifest {
-        gitignore: true,
-        ..Manifest::default()
-    };
+    let m = Manifest::new(catalog.installed_agents);
     m.save(&ws.project, &[]).unwrap();
 
     assert!(ws.run_cli(&["enable", "alpha"]).status.success());
@@ -657,7 +655,11 @@ fn focused_enable_repairs_clean_drift_but_defers_unrelated_edit_loss_even_with_f
     assert!(ws.run_cli(&["enable", "edited", "clean"]).status.success());
     let local = ws.project.join(".agents/skills/edited/SKILL.md");
     fs::write(&local, "local changes").unwrap();
-    fs::write(Manifest::path_in(&ws.project), "[skills]\nclean = true\n").unwrap();
+    fs::write(
+        Manifest::path_in(&ws.project),
+        "[agents]\ncodex = true\nclaude_code = true\n[skills]\nclean = true\n",
+    )
+    .unwrap();
     let link = ws.project.join(".codex/skills/clean");
     fs::remove_file(&link).unwrap();
     let applied = ws.run_cli(&["--force", "enable", "first"]);
@@ -667,4 +669,73 @@ fn focused_enable_repairs_clean_drift_but_defers_unrelated_edit_loss_even_with_f
     assert!(ws.project.join(".agents/skills/first/SKILL.md").exists());
     assert_eq!(fs::read_to_string(local).unwrap(), "local changes");
     assert!(!ws.run_cli(&["sync"]).status.success());
+}
+
+#[test]
+fn new_installations_wait_for_project_opt_in_for_skills_and_mcp() {
+    let ws = common::TestWorkspace::new();
+    let catalog = Registry {
+        installed_agents: ["codex".into()].into(),
+        skills: Registry::index_skills([ws.add_central_skill("review", "# Review")]),
+        ..Registry::default()
+    };
+    ws.write_catalog_cli(&catalog);
+    ws.write_server(
+        "tool",
+        "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
+    );
+    let run = |args: &[&str]| {
+        let output = ws.run_cli(args);
+        assert!(
+            output.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let agents = || Manifest::load(&ws.project).unwrap().agents;
+    run(&["init"]);
+    assert_eq!(agents(), catalog.installed_agents);
+    ws.install_agent_stubs(&ws.default_installed_agents());
+    run(&["init"]);
+    run(&["enable", "review", "tool"]);
+    run(&["sync"]);
+    assert_eq!(agents(), catalog.installed_agents);
+    assert!(ws.project.join(".codex/skills/review").is_symlink());
+    assert!(ws.project.join(".codex/config.toml").is_file());
+    let link = ws.project.join(".claude/skills/review");
+    let native = ws.project.join(".mcp.json");
+    assert!(!link.is_symlink() && !native.exists());
+
+    run(&["agents", "enable", "claude_code"]);
+    assert_eq!(agents(), ws.default_installed_agents());
+    assert!(link.is_symlink());
+    assert!(fs::read_to_string(&native).unwrap().contains("fixture"));
+    run(&["agents", "disable", "codex", "claude_code"]);
+    run(&["sync"]);
+    assert!(agents().is_empty());
+    assert!(!link.is_symlink());
+    assert!(
+        !fs::read_to_string(Manifest::path_in(&ws.project))
+            .unwrap()
+            .contains("[agents]")
+    );
+    run(&["agents", "reset"]);
+    assert_eq!(agents(), ws.default_installed_agents());
+    assert!(link.is_symlink());
+}
+
+#[test]
+fn first_selection_with_no_installed_agents_keeps_future_agents_disabled() {
+    let ws = common::TestWorkspace::new();
+    ws.write_catalog_cli(&Registry {
+        skills: Registry::index_skills([ws.add_central_skill("review", "# Review")]),
+        ..Registry::default()
+    });
+    assert!(ws.run_cli(&["enable", "review"]).status.success());
+    assert!(Manifest::path_in(&ws.project).is_file());
+    ws.install_agent_stubs(&ws.default_installed_agents());
+    assert!(ws.run_cli(&["sync"]).status.success());
+    assert!(Manifest::load(&ws.project).unwrap().agents.is_empty());
+    assert!(ws.project.join(".agents/skills/review").is_dir());
+    assert!(!ws.project.join(".codex/skills/review").is_symlink());
 }

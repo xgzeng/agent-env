@@ -1,7 +1,8 @@
 //! Shared Skill Detail page used from Skill Library, Presets, and Project Library.
 
+use agent_env::ResourceKind;
 use agent_env::hash::{SkillDoc, parse_skill_md};
-use agent_env::project::items::{ItemKind, ProjectItem, ProjectItems};
+use agent_env::project::items::{ProjectItem, ProjectItems};
 use agent_env::registry::Registry;
 use agent_env::skill::Skill;
 use nsh_base::{button, theme};
@@ -237,14 +238,14 @@ fn project_status_card(
         ui::section_card("Project").child(ui::kv_row("Status", META_LABEL_WIDTH, status_text));
 
     let enabled_presets: Vec<(Option<String>, String)> = rows
-        .get(&ItemKind::Preset)
+        .get(&ResourceKind::Preset)
         .into_iter()
         .flatten()
         .filter(|(_, r)| {
             r.selection.enabled
                 && r.preset
                     .as_ref()
-                    .is_some_and(|preset| preset.contains_member(ItemKind::Skill, id))
+                    .is_some_and(|preset| preset.contains_member(ResourceKind::Skill, id))
         })
         .map(|(_, r)| {
             (
@@ -322,7 +323,9 @@ pub(crate) fn project_skill_page(
     rows: &ProjectItems,
     id: &str,
 ) -> impl IntoElement + use<> {
-    let row = rows.get(&ItemKind::Skill).and_then(|group| group.get(id));
+    let row = rows
+        .get(&ResourceKind::Skill)
+        .and_then(|group| group.get(id));
     let label = row.map_or(id, |r| r.label.as_str()).to_owned();
     let back = ui.clone();
     let mut body =
@@ -355,7 +358,7 @@ pub(crate) fn project_skill_page(
         return scroll().flex_1().child(body);
     };
 
-    let status_text = row.status(ItemKind::Skill, rows);
+    let status_text = row.status(ResourceKind::Skill, rows);
     let (badge_bg, badge_fg) = if row.repair || row.registry_unavailable {
         (ui::WARNING_BADGE_SURFACE, ui::WARNING_FOREGROUND)
     } else if row.selection.enabled {
@@ -368,7 +371,7 @@ pub(crate) fn project_skill_page(
     let mut trailing = view().flex_row().items_center().gap_3().flex_shrink_0();
     if can_repair {
         let detail = p
-            .repair_detail(ItemKind::Skill, id, rows)
+            .repair_detail(ResourceKind::Skill, id, rows)
             .unwrap_or_else(|| status_text.clone());
         let repair_ui = ui.clone();
         let repair_id = id.to_owned();
@@ -378,7 +381,7 @@ pub(crate) fn project_skill_page(
             format!("Repair {label}"),
             detail,
             false,
-            move || repair_ui.repair_item(ItemKind::Skill, repair_id.clone()),
+            move || repair_ui.repair_item(ResourceKind::Skill, repair_id.clone()),
         ));
     } else {
         trailing = trailing.child(ui::pill_badge(status_text.clone(), badge_bg, badge_fg));
@@ -391,7 +394,7 @@ pub(crate) fn project_skill_page(
             format!("Enable {label}"),
             row.selection.enabled,
             move |value| {
-                toggle_ui.set_item_enabled(ItemKind::Skill, toggle_id.clone(), *value);
+                toggle_ui.set_item_enabled(ResourceKind::Skill, toggle_id.clone(), *value);
             },
         ));
     }

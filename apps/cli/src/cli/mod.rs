@@ -109,7 +109,7 @@ pub enum Command {
         action: PresetCommand,
     },
 
-    /// Inspect or toggle non-canonical agent symlink targets for this project.
+    /// Manage project agents for skill links and MCP deployment.
     Agents {
         #[command(subcommand)]
         action: AgentsCommand,
@@ -122,7 +122,7 @@ pub enum Command {
         remove: bool,
     },
 
-    /// Create a minimal `.agent-env.toml` in the resolved project root.
+    /// Create a missing project manifest with all installed agents enabled.
     Init,
 }
 
@@ -144,19 +144,19 @@ pub enum PresetCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum AgentsCommand {
-    /// List eligible non-canonical agents, target directories, and shared-dir notes.
+    /// List installed agents, project selections and target directories.
     List,
-    /// Exclude non-canonical agent(s) in `[agents] disabled`.
+    /// Remove agents from the project’s enabled list.
     Disable {
         #[arg(required = true)]
         agents: Vec<String>,
     },
-    /// Re-enable symlinking for previously excluded non-canonical agent(s).
+    /// Enable installed agents for this project.
     Enable {
         #[arg(required = true)]
         agents: Vec<String>,
     },
-    /// Clear `[agents]` exclusions and restore symlinks for all eligible agents.
+    /// Replace the project agent list with all currently installed agents.
     Reset,
 }
 

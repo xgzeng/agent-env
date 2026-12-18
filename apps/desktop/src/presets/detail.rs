@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use agent_env::project::items::{ItemKind, PresetData, ProjectItem, ProjectItems};
+use agent_env::ResourceKind;
+use agent_env::project::items::{PresetData, ProjectItem, ProjectItems};
 use agent_env::registry::Registry;
 use agent_env::registry::editor::PresetMember;
 use agent_env::skill::Skill;
@@ -582,7 +583,7 @@ pub(crate) fn page(
 const PROJECT_META_LABEL_WIDTH: f32 = 136.0;
 
 fn member_status_pill(
-    kind: ItemKind,
+    kind: ResourceKind,
     row: &ProjectItem,
     rows: &ProjectItems,
 ) -> Option<impl IntoElement + use<>> {
@@ -590,7 +591,7 @@ fn member_status_pill(
     let needs_warning = row.repair
         || row.registry_unavailable
         || !row.defined
-        || (kind == ItemKind::McpServer && row.selection.enabled && row.targets.is_empty());
+        || (kind == ResourceKind::McpServer && row.selection.enabled && row.targets.is_empty());
     if needs_warning {
         return Some(ui::pill_badge(
             status,
@@ -629,7 +630,7 @@ fn project_preset_status_card(
                     .skills
                     .iter()
                     .filter(|s| {
-                        rows.get(&ItemKind::Skill)
+                        rows.get(&ResourceKind::Skill)
                             .and_then(|g| g.get(*s))
                             .is_some_and(|r| r.selection.enabled)
                     })
@@ -644,7 +645,7 @@ fn project_preset_status_card(
                     .mcps
                     .iter()
                     .filter(|m| {
-                        rows.get(&ItemKind::McpServer)
+                        rows.get(&ResourceKind::McpServer)
                             .and_then(|g| g.get(*m))
                             .is_some_and(|r| r.selection.enabled)
                     })
@@ -682,7 +683,7 @@ fn project_preset_skills_card(
     let active = skills
         .iter()
         .filter(|name| {
-            rows.get(&ItemKind::Skill)
+            rows.get(&ResourceKind::Skill)
                 .and_then(|g| g.get(*name))
                 .is_some_and(|r| r.selection.enabled)
         })
@@ -731,7 +732,9 @@ fn project_preset_skills_card(
     }
 
     for (idx, skill_name) in skills.iter().enumerate() {
-        let member = rows.get(&ItemKind::Skill).and_then(|g| g.get(skill_name));
+        let member = rows
+            .get(&ResourceKind::Skill)
+            .and_then(|g| g.get(skill_name));
         let enabled = member.is_some_and(|r| r.selection.enabled);
         let editable = member.is_some_and(|r| r.editable);
         let defined = member.is_some_and(|r| r.defined);
@@ -759,8 +762,9 @@ fn project_preset_skills_card(
             .rounded_sm()
             .accessibility_label(format!("Details for {skill_name}"))
             .on_press(move || {
-                open_ui
-                    .edit(|w| w.set_detail(Some(Detail::Item(ItemKind::Skill, open_name.clone()))));
+                open_ui.edit(|w| {
+                    w.set_detail(Some(Detail::Item(ResourceKind::Skill, open_name.clone())))
+                });
             })
             .child(ui::skill_tile(32.0, 16.0, enabled && defined))
             .child(
@@ -810,7 +814,7 @@ fn project_preset_skills_card(
             .child(info_button);
 
         if let Some(m) = member
-            && let Some(pill) = member_status_pill(ItemKind::Skill, m, rows)
+            && let Some(pill) = member_status_pill(ResourceKind::Skill, m, rows)
         {
             row = row.child(pill);
         }
@@ -823,7 +827,7 @@ fn project_preset_skills_card(
                 format!("Enable skill {skill_name}"),
                 enabled,
                 move |value| {
-                    toggle_ui.set_item_enabled(ItemKind::Skill, target_skill.clone(), *value);
+                    toggle_ui.set_item_enabled(ResourceKind::Skill, target_skill.clone(), *value);
                 },
             ));
         } else {
@@ -852,7 +856,7 @@ fn project_preset_mcps_card(
     let active = mcps
         .iter()
         .filter(|id| {
-            rows.get(&ItemKind::McpServer)
+            rows.get(&ResourceKind::McpServer)
                 .and_then(|g| g.get(*id))
                 .is_some_and(|r| r.selection.enabled)
         })
@@ -902,13 +906,13 @@ fn project_preset_mcps_card(
 
     let mut sorted_ids: Vec<(&String, String)> = mcps
         .iter()
-        .map(|id| (id, p.mcp_label(ItemKind::McpServer, id).to_owned()))
+        .map(|id| (id, p.mcp_label(ResourceKind::McpServer, id).to_owned()))
         .collect();
     sorted_ids.sort_by(|(_, a), (_, b)| a.cmp(b));
 
     for (idx, (server_id, name)) in sorted_ids.into_iter().enumerate() {
         let member = rows
-            .get(&ItemKind::McpServer)
+            .get(&ResourceKind::McpServer)
             .and_then(|g| g.get(server_id));
         let enabled = member.is_some_and(|r| r.selection.enabled);
         let editable = member.is_some_and(|r| r.editable);
@@ -924,7 +928,7 @@ fn project_preset_mcps_card(
             Some(srv) => {
                 ui::transport_tile(srv.connection.transport(), 32.0, 16.0, enabled).into_element()
             }
-            None => ui::library_kind_badge(ItemKind::McpServer, false).into_element(),
+            None => ui::library_kind_badge(ResourceKind::McpServer, false).into_element(),
         };
         let info_button = button()
             .app_class(ui::PRESSABLE)
@@ -937,7 +941,7 @@ fn project_preset_mcps_card(
             .accessibility_label(format!("Details for {name}"))
             .on_press(move || {
                 open_ui.edit(|w| {
-                    w.set_detail(Some(Detail::Item(ItemKind::McpServer, open_id.clone())))
+                    w.set_detail(Some(Detail::Item(ResourceKind::McpServer, open_id.clone())))
                 });
             })
             .child(tile)
@@ -991,7 +995,7 @@ fn project_preset_mcps_card(
             row = row.child(ui::transport_badge(srv.connection.transport(), enabled));
         }
         if let Some(m) = member
-            && let Some(pill) = member_status_pill(ItemKind::McpServer, m, rows)
+            && let Some(pill) = member_status_pill(ResourceKind::McpServer, m, rows)
         {
             row = row.child(pill);
         }
@@ -1004,7 +1008,7 @@ fn project_preset_mcps_card(
                 format!("Enable {name}"),
                 enabled,
                 move |value| {
-                    toggle_ui.set_item_enabled(ItemKind::McpServer, target_id.clone(), *value);
+                    toggle_ui.set_item_enabled(ResourceKind::McpServer, target_id.clone(), *value);
                 },
             ));
         } else {
@@ -1029,7 +1033,9 @@ pub(crate) fn project_preset_page(
     rows: &ProjectItems,
     id: &str,
 ) -> impl IntoElement + use<> {
-    let row = rows.get(&ItemKind::Preset).and_then(|group| group.get(id));
+    let row = rows
+        .get(&ResourceKind::Preset)
+        .and_then(|group| group.get(id));
     let label = row.map_or(id, |r| r.label.as_str()).to_owned();
     let back = ui.clone();
     let mut body =
@@ -1062,7 +1068,7 @@ pub(crate) fn project_preset_page(
         return scroll().flex_1().child(body);
     };
 
-    let status_text = row.status(ItemKind::Preset, rows);
+    let status_text = row.status(ResourceKind::Preset, rows);
     let (badge_bg, badge_fg) = if row.repair || row.registry_unavailable || !row.defined {
         (ui::WARNING_BADGE_SURFACE, ui::WARNING_FOREGROUND)
     } else if row.selection.enabled {
@@ -1100,7 +1106,7 @@ pub(crate) fn project_preset_page(
             format!("Enable {label}"),
             row.selection.enabled,
             move |value| {
-                toggle_ui.set_item_enabled(ItemKind::Preset, toggle_id.clone(), *value);
+                toggle_ui.set_item_enabled(ResourceKind::Preset, toggle_id.clone(), *value);
             },
         ));
     }

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::ResourceKind;
 use crate::blocker::ConfirmableBlocker;
 use crate::project::exec::{FaultHook, commit_mutation_with_hook};
 use crate::project::items::{self, ProjectItems, Snapshot};
@@ -210,11 +211,11 @@ impl Project {
         Ok(())
     }
 
-    pub fn item_request(&self, kind: items::ItemKind, id: String, enabled: bool) -> Request {
+    pub fn item_request(&self, kind: ResourceKind, id: String, enabled: bool) -> Request {
         Request::set(kind, id, enabled)
     }
 
-    pub fn repair_item_request(&self, kind: items::ItemKind, id: String) -> Request {
+    pub fn repair_item_request(&self, kind: ResourceKind, id: String) -> Request {
         Request::repair(kind, id)
     }
 
@@ -259,14 +260,14 @@ impl Project {
             .collect()
     }
 
-    pub fn missing_enabled(&self, kind: items::ItemKind) -> BTreeSet<String> {
+    pub fn missing_enabled(&self, kind: ResourceKind) -> BTreeSet<String> {
         self.definitions()
             .map_or_else(Default::default, |registry| {
                 self.manifest().missing_enabled(registry, kind)
             })
     }
 
-    pub fn disable_missing(&self, kind: items::ItemKind, ids: BTreeSet<String>) -> Option<Request> {
+    pub fn disable_missing(&self, kind: ResourceKind, ids: BTreeSet<String>) -> Option<Request> {
         self.registry_path.as_ref()?;
         (!ids.is_empty()).then(|| {
             Request::from_edits(
@@ -289,10 +290,10 @@ impl Project {
         }
     }
 
-    pub fn mcp_label<'a>(&'a self, kind: items::ItemKind, id: &'a str) -> &'a str {
+    pub fn mcp_label<'a>(&'a self, kind: ResourceKind, id: &'a str) -> &'a str {
         let registry = self.definitions();
         match kind {
-            items::ItemKind::Preset => registry.and_then(|r| r.find_preset(id)).map_or(
+            ResourceKind::Preset => registry.and_then(|r| r.find_preset(id)).map_or(
                 if registry::Registry::is_uuid_like(id) {
                     "Missing preset"
                 } else {
@@ -300,10 +301,10 @@ impl Project {
                 },
                 |(_, p)| p.name.trim(),
             ),
-            items::ItemKind::McpServer => registry
+            ResourceKind::McpServer => registry
                 .and_then(|r| r.mcp_servers.get(id))
                 .map_or("Missing server", |s| s.name.as_str()),
-            items::ItemKind::Skill => "",
+            ResourceKind::Skill => "",
         }
     }
 
@@ -321,7 +322,7 @@ impl Project {
     /// Returns a human-readable explanation of why an item needs repair or attention.
     pub fn repair_detail(
         &self,
-        kind: items::ItemKind,
+        kind: ResourceKind,
         id: &str,
         rows: &ProjectItems,
     ) -> Option<String> {
@@ -337,7 +338,7 @@ impl Project {
         }
 
         match kind {
-            items::ItemKind::Skill => {
+            ResourceKind::Skill => {
                 let skill = self.snapshot.state.skills.get(id)?;
                 let mut detail = match &skill.status {
                     SkillStatus::EnabledNeedRepair(reasons) => {
@@ -417,7 +418,7 @@ impl Project {
                 }
                 Some(detail)
             }
-            items::ItemKind::McpServer => {
+            ResourceKind::McpServer => {
                 let entry_key = self.definitions().map_or(id, |r| r.server_key(id));
                 let mut parts = Vec::new();
                 if let Some(plan) = self.mcp_plan() {
@@ -458,12 +459,12 @@ impl Project {
                 }
                 (!parts.is_empty()).then(|| parts.join("; "))
             }
-            items::ItemKind::Preset => {
+            ResourceKind::Preset => {
                 let preset = row.preset.as_ref()?;
                 let mut members = Vec::new();
                 for skill_id in &preset.skills {
                     if let Some(member) = rows
-                        .get(&items::ItemKind::Skill)
+                        .get(&ResourceKind::Skill)
                         .and_then(|map| map.get(skill_id))
                         && member.repair
                     {
@@ -472,7 +473,7 @@ impl Project {
                 }
                 for mcp_id in &preset.mcps {
                     if let Some(member) = rows
-                        .get(&items::ItemKind::McpServer)
+                        .get(&ResourceKind::McpServer)
                         .and_then(|map| map.get(mcp_id))
                         && member.repair
                     {
@@ -585,7 +586,8 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::{ItemKind, Manifest};
+    use crate::ResourceKind;
+    use crate::project::Manifest;
 
     #[test]
     fn projects_share_definitions_but_resolve_selections_independently() {
@@ -611,12 +613,12 @@ mod tests {
         let available = open(second.path());
         assert!(std::ptr::eq(enabled.registry(), available.registry()));
         assert!(
-            enabled.items()[&ItemKind::McpServer]["search"]
+            enabled.items()[&ResourceKind::McpServer]["search"]
                 .selection
                 .enabled
         );
         assert!(
-            !available.items()[&ItemKind::McpServer]["search"]
+            !available.items()[&ResourceKind::McpServer]["search"]
                 .selection
                 .enabled
         );

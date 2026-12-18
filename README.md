@@ -41,6 +41,11 @@ and desktop app. Each change also repairs safe drift across the project.
 Unrelated conflicts and changes needing approval are deferred with a warning.
 Use `agent-env sync --dry-run` to review all outstanding work.
 
+When you create a project manifest with `agent-env init` or your first selection,
+`[agents]` records all currently installed agents. Agents installed later stay
+disabled until you enable them in the UI or run `agent-env agents enable <AGENT>`.
+Use `agent-env agents list` to see the available keys.
+
 Keep `.agent-env.lock` (the advisory lock) and `.agent-env.state.toml`
 (deployment records) local. After an interruption, run `agent-env sync`
 and review any remaining requests for confirmation.

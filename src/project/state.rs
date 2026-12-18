@@ -305,7 +305,6 @@ fn compute_effective_skills(
 }
 
 fn evaluate_agents(catalog: &Registry, manifest: &Manifest) -> (Vec<AgentState>, BTreeSet<String>) {
-    let disabled_agents: BTreeSet<&str> = manifest.agents.disabled_keys().collect();
     let mut eligible_agents: Vec<(&'static dyn agent::AgentAdapter, String)> = Vec::new();
     let mut active_by_dir: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut active_target_dirs = BTreeSet::new();
@@ -318,7 +317,7 @@ fn evaluate_agents(catalog: &Registry, manifest: &Manifest) -> (Vec<AgentState>,
         match skill_dir {
             SkillInstallDir::SymlinkDir(dir) => {
                 let norm_dir = dir.trim_matches('/').to_owned();
-                if !disabled_agents.contains(adapter.key()) {
+                if manifest.agents.contains(adapter.key()) {
                     active_target_dirs.insert(norm_dir.clone());
                     active_by_dir
                         .entry(norm_dir.clone())
@@ -349,7 +348,7 @@ fn evaluate_agents(catalog: &Registry, manifest: &Manifest) -> (Vec<AgentState>,
                 has_mcp: adapter.supports_mcp(),
                 dir_actively_linked: active_target_dirs.contains(&target_dir),
                 target_dir,
-                project_disabled: disabled_agents.contains(key),
+                project_disabled: !manifest.agents.contains(key),
                 shared_active_peers: peers,
             }
         })
@@ -717,7 +716,7 @@ mod tests {
             manifest.skills.enable(skill);
         }
         manifest.skills.disable("s-override");
-        manifest.agents.disable("antigravity");
+        manifest.agents = ["codex".into(), "claude_code".into()].into();
 
         let mut ledger = StateLedger::default();
         let active_links = |name: &str| {

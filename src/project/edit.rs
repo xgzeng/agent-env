@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use crate::ResourceKind;
 use crate::blocker::HardBlocker;
 use crate::fs_ops::validate_skill_name;
-use crate::project::items::ItemKind;
 use crate::project::manifest::{Manifest, ToggleMap};
 use crate::project::plan::GitignorePlan;
 use crate::project::state::ProjectState;
@@ -16,13 +16,13 @@ use crate::registry::{Registry, RegistryLoad};
 pub enum Edit {
     /// Enable or disable a preset, skill, or MCP server.
     Set {
-        kind: ItemKind,
+        kind: ResourceKind,
         name: String,
         enabled: bool,
     },
     /// Enable (`true`) or exclude (`false`) a coding agent for this project.
     Agent { key: String, enabled: bool },
-    /// Clear all project-level agent exclusions in `[agents]`.
+    /// Select all currently installed agents.
     ResetAgents,
     /// Enable or disable managed `.gitignore` updates.
     Gitignore {
@@ -41,7 +41,7 @@ pub enum Refresh {
     #[default]
     None,
     /// Refresh/repair the specified items (for presets, expands to their member skills and MCP servers).
-    Items(BTreeSet<(ItemKind, String)>),
+    Items(BTreeSet<(ResourceKind, String)>),
     /// Refresh all outdated skill copies from the central library.
     All,
 }
@@ -117,7 +117,7 @@ impl Request {
 
     /// Enables or disables a single project item (`Preset`, `Skill`, or `McpServer`).
     #[must_use]
-    pub fn set(kind: ItemKind, name: impl Into<String>, enabled: bool) -> Self {
+    pub fn set(kind: ResourceKind, name: impl Into<String>, enabled: bool) -> Self {
         Self::from_edit(Edit::Set {
             kind,
             name: name.into(),
@@ -127,7 +127,7 @@ impl Request {
 
     /// Repairs/refreshes a single project item (`Preset`, `Skill`, or `McpServer`) without changing selection.
     #[must_use]
-    pub fn repair(kind: ItemKind, name: impl Into<String>) -> Self {
+    pub fn repair(kind: ResourceKind, name: impl Into<String>) -> Self {
         Self {
             edits: Vec::new(),
             refresh: Refresh::Items(BTreeSet::from([(kind, name.into())])),
@@ -137,13 +137,13 @@ impl Request {
     /// Enables one or more skills by name.
     #[must_use]
     pub fn enable_skills(names: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self::set_many(ItemKind::Skill, names, true)
+        Self::set_many(ResourceKind::Skill, names, true)
     }
 
     /// Disables one or more skills by name.
     #[must_use]
     pub fn disable_skills(names: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self::set_many(ItemKind::Skill, names, false)
+        Self::set_many(ResourceKind::Skill, names, false)
     }
 
     /// Refreshes one or more deployed skills from the central library.
@@ -151,7 +151,7 @@ impl Request {
     pub fn update_skills(names: impl IntoIterator<Item = impl Into<String>>) -> Self {
         let items = names
             .into_iter()
-            .map(|name| (ItemKind::Skill, name.into()))
+            .map(|name| (ResourceKind::Skill, name.into()))
             .collect();
         Self {
             edits: Vec::new(),
@@ -162,25 +162,25 @@ impl Request {
     /// Enables one or more presets by name.
     #[must_use]
     pub fn enable_presets(names: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self::set_many(ItemKind::Preset, names, true)
+        Self::set_many(ResourceKind::Preset, names, true)
     }
 
     /// Disables one or more presets by name.
     #[must_use]
     pub fn disable_presets(names: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self::set_many(ItemKind::Preset, names, false)
+        Self::set_many(ResourceKind::Preset, names, false)
     }
 
     /// Enables one or more MCP servers by name.
     #[must_use]
     pub fn enable_mcps(names: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self::set_many(ItemKind::McpServer, names, true)
+        Self::set_many(ResourceKind::McpServer, names, true)
     }
 
     /// Disables one or more MCP servers by name.
     #[must_use]
     pub fn disable_mcps(names: impl IntoIterator<Item = impl Into<String>>) -> Self {
-        Self::set_many(ItemKind::McpServer, names, false)
+        Self::set_many(ResourceKind::McpServer, names, false)
     }
 
     /// Enables one or more project agents by key.
@@ -209,7 +209,7 @@ impl Request {
         )
     }
 
-    /// Clears all `[agents]` exclusions.
+    /// Selects all currently installed agents.
     #[must_use]
     pub fn reset_agents() -> Self {
         Self::from_edit(Edit::ResetAgents)
@@ -235,7 +235,7 @@ impl Request {
     }
 
     fn set_many(
-        kind: ItemKind,
+        kind: ResourceKind,
         names: impl IntoIterator<Item = impl Into<String>>,
         enabled: bool,
     ) -> Self {
@@ -291,14 +291,14 @@ pub fn resolve_cli_items(
 
         if in_skills || (!enabled && !in_mcp) {
             edits.push(Edit::Set {
-                kind: ItemKind::Skill,
+                kind: ResourceKind::Skill,
                 name: name.clone(),
                 enabled,
             });
         }
         if in_mcp {
             edits.push(Edit::Set {
-                kind: ItemKind::McpServer,
+                kind: ResourceKind::McpServer,
                 name: name.clone(),
                 enabled,
             });
@@ -367,7 +367,10 @@ pub(crate) fn apply_request(
                     manifest.gitignore = *enabled;
                 }
             }
-            Edit::ResetAgents => manifest.agents.clear(),
+            Edit::ResetAgents => {
+                manifest.agents.clone_from(&ctx.catalog.installed_agents);
+                out.ensure_manifest_saved = true;
+            }
             Edit::Agent { key, enabled } => {
                 if let Err(error) =
                     crate::agent::check_toggle_eligible(key, &ctx.catalog.installed_agents)
@@ -376,10 +379,11 @@ pub(crate) fn apply_request(
                         .push(HardBlocker::new(format!("{error:#}")));
                     continue;
                 }
+                out.ensure_manifest_saved = true;
                 if *enabled {
-                    manifest.agents.remove(key);
+                    manifest.agents.insert(key.clone());
                 } else {
-                    manifest.agents.disable(key.clone());
+                    manifest.agents.remove(key);
                 }
             }
             Edit::Set {
@@ -396,18 +400,18 @@ pub(crate) fn apply_request(
         Refresh::Items(items) => {
             for (kind, id) in items {
                 match kind {
-                    ItemKind::Skill => match validate_skill_name(id) {
+                    ResourceKind::Skill => match validate_skill_name(id) {
                         Ok(()) => {
                             out.update_skills.insert(id.clone());
                         }
                         Err(hb) => out.hard_blockers.push(hb),
                     },
-                    ItemKind::Preset => {
+                    ResourceKind::Preset => {
                         if let Some((_, preset)) = loaded_reg.and_then(|reg| reg.find_preset(id)) {
                             out.update_skills.extend(preset.skills.iter().cloned());
                         }
                     }
-                    ItemKind::McpServer => {}
+                    ResourceKind::McpServer => {}
                 }
             }
         }
@@ -417,7 +421,7 @@ pub(crate) fn apply_request(
 }
 
 fn apply_set(
-    kind: ItemKind,
+    kind: ResourceKind,
     name: &str,
     desired: bool,
     manifest: &mut Manifest,
@@ -426,7 +430,7 @@ fn apply_set(
     out: &mut EditOutcome,
 ) {
     match kind {
-        ItemKind::Preset => {
+        ResourceKind::Preset => {
             if desired {
                 if let Some(RegistryLoad::Failed(reason)) = ctx.registry_load {
                     out.hard_blockers.push(HardBlocker::new(reason.clone()));
@@ -455,7 +459,7 @@ fn apply_set(
                 }
             }
         }
-        ItemKind::Skill => {
+        ResourceKind::Skill => {
             if let Err(hb) = validate_skill_name(name) {
                 out.hard_blockers.push(hb);
                 return;
@@ -468,18 +472,18 @@ fn apply_set(
                     return;
                 }
                 out.explicit_disable_skills.remove(name);
-                let covered = covered_by_preset(manifest, loaded_reg, ItemKind::Skill, name);
+                let covered = covered_by_preset(manifest, loaded_reg, ResourceKind::Skill, name);
                 set_override(&mut manifest.skills, name, true, covered, false);
             } else {
                 out.explicit_disable_skills.insert(name.to_owned());
-                let covered = covered_by_preset(manifest, loaded_reg, ItemKind::Skill, name);
+                let covered = covered_by_preset(manifest, loaded_reg, ResourceKind::Skill, name);
                 let any_missing = has_missing_preset(manifest, loaded_reg);
                 let retained = any_missing
                     && (ctx.deployed_skills.contains(name) || manifest.skills.is_disabled(name));
                 set_override(&mut manifest.skills, name, false, covered, retained);
             }
         }
-        ItemKind::McpServer => {
+        ResourceKind::McpServer => {
             if name.trim().is_empty() || name.chars().any(char::is_control) {
                 out.hard_blockers.push(HardBlocker::new(
                     "MCP apply stopped: invalid MCP selection name",
@@ -513,8 +517,12 @@ fn apply_set(
                             manifest.mcps.remove(name);
                         }
                         out.explicit_disable_mcps.remove(&canonical);
-                        let covered =
-                            covered_by_preset(manifest, Some(reg), ItemKind::McpServer, &canonical);
+                        let covered = covered_by_preset(
+                            manifest,
+                            Some(reg),
+                            ResourceKind::McpServer,
+                            &canonical,
+                        );
                         set_override(&mut manifest.mcps, &canonical, true, covered, false);
                     }
                 }
@@ -530,7 +538,7 @@ fn apply_set(
                 }
                 out.explicit_disable_mcps.insert(canonical.clone());
                 let covered =
-                    covered_by_preset(manifest, loaded_reg, ItemKind::McpServer, &canonical);
+                    covered_by_preset(manifest, loaded_reg, ResourceKind::McpServer, &canonical);
                 let any_missing = has_missing_preset(manifest, loaded_reg);
                 let retained = any_missing
                     && (ctx.owned_mcps.contains(&canonical)
@@ -568,7 +576,7 @@ pub(crate) fn set_override(
 fn covered_by_preset(
     manifest: &Manifest,
     registry: Option<&Registry>,
-    kind: ItemKind,
+    kind: ResourceKind,
     name: &str,
 ) -> bool {
     let Some(registry) = registry else {
@@ -578,12 +586,12 @@ fn covered_by_preset(
         registry
             .find_preset(preset_key)
             .is_some_and(|(_, preset)| match kind {
-                ItemKind::Skill => preset.skills.contains(name),
-                ItemKind::McpServer => preset
+                ResourceKind::Skill => preset.skills.contains(name),
+                ResourceKind::McpServer => preset
                     .mcps
                     .iter()
                     .any(|id| id == name || registry.server_key(id) == name),
-                ItemKind::Preset => false,
+                ResourceKind::Preset => false,
             })
     })
 }

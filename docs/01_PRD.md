@@ -35,7 +35,7 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
 ## 2. Scope & Non-Goals
 
 ### In Scope
-- **Unified declarative project manifest (`.agent-env.toml`)**: stores unified preset selections (`[presets]`), per-skill selections/overrides (`[skills]`), per-MCP-server selections/overrides (`[mcps]`), shared project-level agent exclusions (`[agents]`), and `.gitignore` auto-sync (`gitignore = true` by default). Each section is a TOML key-value table keyed by item name or ID, accepting both boolean shorthand (`item = true/false`) and table form (`item = { enabled = true/false }` / `[section.item]`).
+- **Unified declarative project manifest (`.agent-env.toml`)**: stores unified preset selections (`[presets]`), per-skill selections/overrides (`[skills]`), per-MCP-server selections/overrides (`[mcps]`), enabled project agents (`[agents]`), and `.gitignore` auto-sync (`gitignore = true` by default). Each section is a TOML key-value table keyed by item name or ID, accepting both boolean shorthand (`item = true/false`) and table form (`item = { enabled = true/false }` / `[section.item]`).
 - **Catalog sources**:
   - Live read-only visibility into Skills Manager's central skill library, tags, and global deployments (Skills Manager presets are ignored).
   - A per-user registry directory (`~/.config/agent-env/`) owned by `agent-env` storing one TOML file per MCP server (`mcps/<name>.toml`, stdio and Streamable HTTP) and unified presets (`presets.toml`, each combining `skills` and `mcps`). The desktop app edits the registry; project views, CLI, and TUI consume saved definitions.
@@ -50,7 +50,7 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
 - **External global state**: Skills Manager owns the central skill library and global skill deployments. `agent-env` writes its own per-user registry (`~/.config/agent-env/mcps/<name>.toml` and `presets.toml`) for MCP servers and unified presets, and manages configuration scoped to individual projects.
 - **Never persisting or logging secret values**: `agent-env` never writes secret values into generated files, logs, previews, or state journals, nor does it perform OAuth flows or bypass client workspace trust/approval prompts. Live connection checks (`agent-env check`, view-triggered background MCP availability checks in the desktop app and TUI, and manual `Check` / `Check all` / `Inspect` actions) resolve mapped environment variables strictly in memory for the `rmcp` client handshake and never persist or print their values.
 - **No scripting/CI JSON contract**: human-readable CLI output only (no `--json` output contract).
-- **No per-item × per-agent matrix**: enabled project skills and enabled MCP servers apply uniformly across all eligible active project agents (`[agents]` exclusions operate at the agent level).
+- **No per-item × per-agent matrix**: enabled project skills and enabled MCP servers apply uniformly across all eligible active project agents.
 - **Platform boundaries**: Windows support is deferred; Antigravity IDE workspace MCP support and Antigravity CLI verification on macOS are planned for follow-up releases.
 
 ---
@@ -79,7 +79,7 @@ While Skills Manager provides a rich desktop app and central library (`~/.skills
 ### 4.1 Project File Layout
 Within `<project-root>`:
 1. **Declarative project manifest (`.agent-env.toml`)**:
-   - Single human-editable manifest recording enabled unified presets, skill overrides, MCP server overrides, and project-disabled agents.
+   - Single human-editable manifest recording enabled unified presets, skill overrides, MCP server overrides, and enabled agents.
 2. **Canonical skill copies & relative symlinks**:
    - **`.agents/skills/<skill-name>/`**: always populated for every effectively enabled project skill. Agents scanning `.agents/skills/` natively discover skills here with zero symlinks.
    - **`<agent-skills-dir>/<skill-name>`**: relative symlinks (e.g., `.claude/skills/<name>` → `../../.agents/skills/<name>`, `.codex/skills/<name>` → `../../.agents/skills/<name>`) for active non-canonical agents, keeping repositories portable across machines, worktrees, and containers.
@@ -92,7 +92,7 @@ Within `<project-root>`:
    - The empty `.agent-env.lock` file coordinates project writers through a persistent advisory lock.
    - `.agent-env.state.toml` stores skill hashes, recorded links and per-agent MCP ownership. Atomic replacement keeps partial state documents out of use. Both files and reserved temporary paths stay local.
 5. **Unified project-level agent toggles**:
-   - Project agent exclusions (`[agents]`) control **both** non-canonical skill symlinks and MCP target deployment.
+   - Project agent selections (`[agents]`) control **both** non-canonical skill symlinks and MCP target deployment.
    - Canonical `.agents/skills/` copies remain available whenever skills are enabled; for MCP targets that use `.agents/skills` (such as Antigravity CLI), disabling the agent removes its managed MCP entries from `.agents/mcp_config.json` while keeping canonical skills in `.agents/skills/`. Shared skill directories (e.g., `trae` and `trae_cn` sharing `.trae/skills`) stay linked while at least one peer agent remains active.
 
 ### 4.2 Supported Team Git Workflows
@@ -114,7 +114,7 @@ The current working directory is the project root by default. Use `--project <PA
 - On load, each entry accepts either boolean shorthand (`item = true` / `item = false`) or table form (`item = { enabled = true }` or `[skills.item]\nenabled = true`). `agent-env` writes the canonical boolean form with keys sorted lexicographically.
 
 ```toml
-# Project-level presets, skill & MCP overrides, and agent exclusions for agent-env.
+# Project-level presets, skill & MCP overrides, and enabled agents for agent-env.
 # Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.
 version = 1
 # Automatically keep the managed .gitignore block synced on changes (default: true).
@@ -136,8 +136,8 @@ local-search = true
 remote-search = false
 
 [agents]
-# Eligible agents excluded (`false`) from skill symlinking and MCP deployment in this project.
-codex = false
+# Enable Codex for project skill links and MCP deployment.
+codex = true
 ```
 
 ### 5.3 User-Facing Selection & Override Rules
@@ -146,7 +146,7 @@ codex = false
   - Explicit per-item `false` overrides always win over direct or preset enablement.
   - Skills and MCP servers share one rule. Enabling clears an exclusion and writes `true` only if no enabled preset supplies the item. Disabling removes a direct selection and records `false` when needed to exclude a preset member or a deployment retained for an unresolved preset.
   - Disabling a preset leaves explicit overrides intact. Missing selected definitions retain their own deployments. An unresolved enabled preset freezes passive removals across the project until its membership is known or the preset is disabled.
-- **Disable-only agent subset**: `[agents]` exclusions (`<agent> = false`) apply to locally installed built-in agents. `agent-env agents reset` clears `[agents]`.
+- **Enabled agents**. The first manifest records all installed agents by default. Only enabled keys are saved as `<agent> = true`. In an existing manifest, an omitted or empty `[agents]` table enables no agents. Installing another agent leaves it disabled until the user enables it. The explicit `agent-env agents reset` command replaces the selection with all currently installed agents.
 - **Graceful handling of missing catalog/registry items**: Missing presets, skills, or MCP servers referenced in `.agent-env.toml` are surfaced clearly in TUI/CLI status and warnings without crashing or silently erasing them from `.agent-env.toml`.
 
 ---
@@ -197,7 +197,7 @@ codex = false
    - **Embedded Git guard**: Deleting or overwriting `.agents/skills/<name>` when an embedded `.git` directory or worktree gitfile exists inside it.
    - **MCP manual-edit & extra-field guard**: Updating or removing a managed native MCP entry whose connection fields were manually edited, or removing a managed entry that also carries unrelated agent-specific keys (listing the extra field names that would be discarded).
    - If disk state or native MCP plans change while a confirmation dialog is open, the locked recheck verifies the fingerprints shown. Changed edit-loss risks require renewed confirmation. A revised plan with no edit-loss blockers returns to the refreshed project so the user can retry the action.
-4. **Missing-definition & missing-preset safeguards**: If an enabled preset or skill/MCP server definition is temporarily missing locally, passive sync preserves existing verified deployments and explicit disable overrides rather than mistaking them for stale removals — while explicit user disables and agent exclusions still take effect.
+4. **Missing-definition & missing-preset safeguards**: If an enabled preset or skill/MCP server definition is temporarily missing locally, passive sync preserves existing verified deployments and explicit disable overrides rather than mistaking them for stale removals — while explicit user disables and agent changes still take effect.
 5. **Strict secret hygiene**: Registry definitions and rendered native configs store only environment variable names. Error messages, previews, confirmation prompts, and recovery journals store cryptographic fingerprints rather than raw config values or parser excerpts.
 
 *(See [02_DESIGN.md §4–§5 & §9](02_DESIGN.md) for the transaction, locking, native adapter, and crash-recovery specifications.)*

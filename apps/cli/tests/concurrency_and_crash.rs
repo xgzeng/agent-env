@@ -501,7 +501,7 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
             installed_agents: ["codex".into()].into_iter().collect(),
             ..Default::default()
         };
-        let mut manifest = Manifest::default();
+        let mut manifest = Manifest::new(catalog.installed_agents.clone());
         manifest.mcps.enable("example");
         manifest.save(&ws.project, &[]).unwrap();
         ws.write_catalog_cli(&catalog);
@@ -622,7 +622,7 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
         installed_agents: ["codex".into()].into_iter().collect(),
         ..Default::default()
     };
-    let mut manifest = Manifest::default();
+    let mut manifest = Manifest::new(catalog.installed_agents.clone());
     manifest.mcps.enable("first");
     manifest.mcps.enable("second");
     manifest.save(&ws.project, &[]).unwrap();
@@ -748,7 +748,7 @@ fn mcp_late_second_file_conflict_keeps_first_file_and_its_ownership() {
         installed_agents: ws.default_installed_agents(),
         ..Default::default()
     };
-    let mut manifest = Manifest::default();
+    let mut manifest = Manifest::new(catalog.installed_agents.clone());
     manifest.mcps.enable("example");
     let first_plan = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     assert_eq!(first_plan.files.len(), 2);
@@ -809,7 +809,7 @@ fn mcp_retry_requires_fresh_approval_without_persisting_native_credentials() {
         ..Default::default()
     };
     let lock = acquire_lock(&ws.project);
-    let mut manifest = Manifest::default();
+    let mut manifest = Manifest::new(catalog.installed_agents.clone());
     manifest.mcps.enable("remote");
     let first = plan(&ws.project, &registry, &manifest, &catalog, &[]);
     assert!(
@@ -901,7 +901,7 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
         installed_agents: ["codex".into()].into_iter().collect(),
         ..Registry::default()
     };
-    let mut manifest = Manifest::default();
+    let mut manifest = Manifest::new(catalog.installed_agents.clone());
     manifest.mcps.enable("example");
     let native = ws.project.join(".codex/config.toml");
     set_definition("first");
@@ -1037,7 +1037,7 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
         ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
-    let mut manifest = Manifest::default();
+    let mut manifest = Manifest::new(catalog.installed_agents.clone());
     manifest.mcps.enable("example");
     manifest.save(&ws.project, &[]).unwrap();
     let request = Request::enable_skills(["skill-a"]);
@@ -1111,7 +1111,7 @@ fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() 
         skills: Registry::index_skills([ws.add_central_skill("skill-a", "# Skill")]),
         ..Registry::default()
     };
-    let mut manifest = Manifest::default();
+    let mut manifest = Manifest::new(catalog.installed_agents.clone());
     manifest.mcps.enable("example");
     manifest.save(&ws.project, &[]).unwrap();
     let request = Request::enable_skills(["skill-a"]);
@@ -1191,7 +1191,7 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
         installed_agents: ["codex".into()].into_iter().collect(),
         ..Registry::default()
     };
-    let mut manifest = Manifest::default();
+    let mut manifest = Manifest::new(catalog.installed_agents.clone());
     manifest.mcps.enable("example");
     let native = ws.project.join(".codex/config.toml");
     fs::create_dir(native.parent().unwrap()).unwrap();
@@ -1339,7 +1339,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     let skill_repair = plan_mutation_with_protected(
         &ws.project,
         &catalog,
-        &Request::repair(agent_env::project::items::ItemKind::Skill, "skill-a"),
+        &Request::repair(agent_env::ResourceKind::Skill, "skill-a"),
         &[],
     )
     .unwrap();
@@ -1450,9 +1450,9 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn focused_mcp_repair_defers_unrelated_conflicts() {
+    use agent_env::ResourceKind;
     use agent_env::agent;
     use agent_env::project::exec::commit_mutation;
-    use agent_env::project::items::ItemKind;
 
     let ws = common::TestWorkspace::new();
     let catalog = Registry {
@@ -1470,7 +1470,7 @@ fn focused_mcp_repair_defers_unrelated_conflicts() {
         "second",
         "version = 1\ntransport = \"stdio\"\ncommand = \"fixture-second\"\n",
     );
-    let mut manifest = Manifest::default();
+    let mut manifest = Manifest::new(catalog.installed_agents.clone());
     manifest.mcps.enable("first");
     manifest.mcps.enable("second");
     manifest.save(&ws.project, &[]).unwrap();
@@ -1491,8 +1491,8 @@ fn focused_mcp_repair_defers_unrelated_conflicts() {
 
     let make_plan = |enabled: Option<bool>| {
         let req = match enabled {
-            Some(enabled) => Request::set(ItemKind::McpServer, "first", enabled),
-            None => Request::repair(ItemKind::McpServer, "first"),
+            Some(enabled) => Request::set(ResourceKind::McpServer, "first", enabled),
+            None => Request::repair(ResourceKind::McpServer, "first"),
         };
         plan_mutation_with_registry_and_protected(&ws.project, &catalog, &req, Some(&registry), &[])
             .unwrap()

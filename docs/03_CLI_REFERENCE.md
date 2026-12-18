@@ -167,10 +167,11 @@ agent-env agents reset
 ```
 
 `agents list` shows project targeting, directory mappings, and shared-directory
-notes. Use the listed agent keys with `enable` and `disable`. The commands
-remove or add those keys in `[agents]` (`<agent> = false`) for this project. `reset` clears
-all project exclusions. Eligible agents are installed locally, enabled
-globally in Skills Manager, and have a non-canonical skills directory or a
+notes. Use the listed keys with `agents enable` to add `<agent> = true` under
+`[agents]` or `agents disable` to remove the key. An existing manifest with
+no enabled agent entries targets no agents. `agents reset` replaces the list
+with all currently installed agents, including newly installed ones.
+Eligible agents are installed locally and have a non-canonical skills directory or a
 known MCP target. For Antigravity CLI, an executable `agy` in an absolute
 directory listed in `PATH` also counts as an installation.
 
@@ -241,8 +242,11 @@ agent-env init
 ```
 
 Create a minimal `.agent-env.toml` if the project does not already have
-one. The initial manifest has no selections or agent exclusions and enables
-managed `.gitignore` updates.
+one. The initial manifest enables all currently installed agents and managed
+`.gitignore` updates, with no skills, presets or MCP servers selected.
+The same agent defaults apply when the first selection creates the manifest.
+Agents installed later stay disabled until explicitly enabled, for example
+with `agent-env agents enable claude_code`. Repeating `init` preserves the saved list.
 
 ## Exit status
 

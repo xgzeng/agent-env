@@ -55,7 +55,7 @@ pub(crate) enum Destination {
 pub(crate) enum RegistryPrompt {
     Discard(Destination),
     Delete(registry::Delete, String),
-    Missing(agent_env::project::items::ItemKind, BTreeSet<String>),
+    Missing(agent_env::ResourceKind, BTreeSet<String>),
 }
 
 #[derive(Default)]
@@ -471,7 +471,7 @@ impl Ui {
 
     pub(crate) fn set_item_enabled(
         &self,
-        kind: agent_env::project::items::ItemKind,
+        kind: agent_env::ResourceKind,
         id: String,
         enabled: bool,
     ) {
@@ -485,7 +485,7 @@ impl Ui {
         });
     }
 
-    pub(crate) fn repair_item(&self, kind: agent_env::project::items::ItemKind, id: String) {
+    pub(crate) fn repair_item(&self, kind: agent_env::ResourceKind, id: String) {
         self.edit(|workspace| {
             if let Some(request) = workspace.project().map(|p| p.repair_item_request(kind, id)) {
                 workspace.apply(request);
@@ -494,8 +494,8 @@ impl Ui {
     }
 }
 
-pub(crate) fn missing_kind(kind: agent_env::project::items::ItemKind) -> &'static str {
-    if kind == agent_env::project::items::ItemKind::Preset {
+pub(crate) fn missing_kind(kind: agent_env::ResourceKind) -> &'static str {
+    if kind == agent_env::ResourceKind::Preset {
         "presets"
     } else {
         "MCP servers"

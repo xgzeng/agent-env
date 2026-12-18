@@ -1,6 +1,6 @@
 //! Project root resolution and `.agent-env.toml` manifest codec.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +16,7 @@ pub const MANIFEST_FILE_NAME: &str = ".agent-env.toml";
 /// Highest manifest schema version this binary can read.
 pub const CURRENT_MANIFEST_VERSION: u32 = 1;
 
-const MANIFEST_HEADER: &str = "# Project-level presets, skill & MCP overrides, and agent exclusions for agent-env.\n# Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.\n";
+const MANIFEST_HEADER: &str = "# Project-level presets, skill & MCP overrides, and enabled agents for agent-env.\n# Canonical copies (.agents/skills/) are always deployed for effectively enabled skills.\n";
 
 /// A single item toggle in `.agent-env.toml`.
 ///
@@ -181,9 +181,31 @@ pub struct Manifest {
     /// Explicit MCP server selections (`true`) and overrides (`false`).
     #[serde(default, skip_serializing_if = "ToggleMap::is_empty")]
     pub mcps: ToggleMap,
-    /// Project-level agent exclusions (`false`).
-    #[serde(default, skip_serializing_if = "ToggleMap::is_empty")]
-    pub agents: ToggleMap,
+    /// Agent keys explicitly enabled for this project.
+    #[serde(
+        default,
+        with = "enabled_agents",
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
+    pub agents: BTreeSet<String>,
+}
+
+mod enabled_agents {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(
+        keys: &BTreeSet<String>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(keys.iter().map(|key| (key, true)))
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeSet<String>, D::Error> {
+        let entries = ToggleMap::deserialize(deserializer)?;
+        Ok(entries.enabled_keys().map(str::to_owned).collect())
+    }
 }
 
 impl Default for Manifest {
@@ -194,7 +216,7 @@ impl Default for Manifest {
             presets: ToggleMap::default(),
             skills: ToggleMap::default(),
             mcps: ToggleMap::default(),
-            agents: ToggleMap::default(),
+            agents: BTreeSet::new(),
         }
     }
 }
@@ -213,17 +235,30 @@ impl Manifest {
         project_root.join(MANIFEST_FILE_NAME)
     }
 
-    /// Loads `.agent-env.toml`, returning `Manifest::default()` when absent.
+    /// Start a new project with the installed agents selected.
+    pub fn new(agents: BTreeSet<String>) -> Self {
+        Self {
+            agents,
+            ..Self::default()
+        }
+    }
+
+    /// Loads `.agent-env.toml`, selecting installed agents only when the file is absent.
     ///
     /// # Errors
     ///
     /// Rejects unreadable or malformed manifests, unknown top-level fields, and
     /// unsupported schema versions. Unknown selection keys inside tables are preserved.
     pub fn load(project_root: &Path) -> Result<Self> {
+        Ok(Self::load_existing(project_root)?
+            .unwrap_or_else(|| Self::new(crate::agent::detect_installed())))
+    }
+
+    pub(super) fn load_existing(project_root: &Path) -> Result<Option<Self>> {
         let path = Self::path_in(project_root);
         let raw = match fs::read_to_string(&path) {
             Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => {
                 return Err(e).with_context(|| format!("reading manifest '{}'", path.display()));
             }
@@ -241,7 +276,7 @@ impl Manifest {
             );
         }
 
-        Ok(manifest)
+        Ok(Some(manifest))
     }
 
     /// Serializes this manifest to deterministic TOML text.
@@ -336,10 +371,7 @@ mod tests {
         let proj = tmp.path().join("proj");
         fs::create_dir_all(&proj).unwrap();
 
-        // Missing file -> empty default
-        let empty = Manifest::load(&proj).unwrap();
-        assert_eq!(empty, Manifest::default());
-        assert_eq!(empty.version, 1);
+        assert!(Manifest::load_existing(&proj).unwrap().is_none());
         assert!(!Manifest::path_in(&proj).exists());
 
         // Deterministic sorted keys and preservation of unknown items
@@ -353,8 +385,8 @@ mod tests {
         m.skills.disable("a");
         m.mcps.enable("local-search");
         m.mcps.disable("remote-search");
-        m.agents.disable("cursor");
-        m.agents.disable("codex");
+        m.agents.insert("cursor".into());
+        m.agents.insert("codex".into());
 
         m.save(&proj, &[]).unwrap();
         let raw = fs::read_to_string(Manifest::path_in(&proj)).unwrap();
@@ -363,7 +395,7 @@ mod tests {
             "[skills]\na = false\nalpha = true\nb = false\nunknown-skill = true\nzeta = true"
         ));
         assert!(raw.contains("[mcps]\nlocal-search = true\nremote-search = false"));
-        assert!(raw.contains("[agents]\ncodex = false\ncursor = false"));
+        assert!(raw.contains("[agents]\ncodex = true\ncursor = true"));
 
         let reloaded = Manifest::load(&proj).unwrap();
         assert_eq!(reloaded, m);
@@ -388,7 +420,7 @@ mod tests {
             vec!["remote-search"]
         );
         assert_eq!(
-            reloaded.agents.disabled_keys().collect::<Vec<_>>(),
+            reloaded.agents.iter().collect::<Vec<_>>(),
             vec!["codex", "cursor"]
         );
         assert!(reloaded.gitignore);
@@ -444,8 +476,8 @@ cursor = true
         assert!(manifest.skills.is_enabled("gamma"));
         assert!(manifest.mcps.is_enabled("local"));
         assert!(manifest.mcps.is_disabled("remote"));
-        assert!(manifest.agents.is_disabled("codex"));
-        assert!(!manifest.agents.is_disabled("cursor"));
+        assert!(!manifest.agents.contains("codex"));
+        assert!(manifest.agents.contains("cursor"));
 
         // Re-saving writes canonical boolean form
         manifest.save(tmp.path(), &[]).unwrap();
@@ -454,7 +486,7 @@ cursor = true
         assert!(saved.contains("beta = false"));
         assert!(saved.contains("gamma = true"));
         assert!(saved.contains("local = true"));
-        assert!(saved.contains("codex = false"));
+        assert!(!saved.contains("codex"));
         assert_eq!(Manifest::load(tmp.path()).unwrap(), manifest);
     }
 

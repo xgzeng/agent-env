@@ -1,8 +1,9 @@
 //! Project detail router and card-based Project MCP Server detail view.
 
+use agent_env::ResourceKind;
 use agent_env::mcp::health::{Availability, HealthEntry, HealthMonitor};
 use agent_env::mcp::{Connection, McpServer};
-use agent_env::project::items::{ItemKind, ProjectItem, ProjectItems};
+use agent_env::project::items::{ProjectItem, ProjectItems};
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
 
@@ -13,7 +14,7 @@ const META_LABEL_WIDTH: f32 = 136.0;
 
 #[derive(Clone)]
 pub(crate) enum Detail {
-    Item(ItemKind, String),
+    Item(ResourceKind, String),
 }
 
 fn preset_pill(
@@ -68,14 +69,14 @@ fn project_mcp_status_card(
         ui::section_card("Project").child(ui::kv_row("Status", META_LABEL_WIDTH, status_text));
 
     let enabled_presets: Vec<(Option<String>, String)> = rows
-        .get(&ItemKind::Preset)
+        .get(&ResourceKind::Preset)
         .into_iter()
         .flatten()
         .filter(|(_, r)| {
             r.selection.enabled
                 && r.preset
                     .as_ref()
-                    .is_some_and(|preset| preset.contains_member(ItemKind::McpServer, id))
+                    .is_some_and(|preset| preset.contains_member(ResourceKind::McpServer, id))
         })
         .map(|(_, r)| {
             (
@@ -336,9 +337,9 @@ fn project_mcp_page(
     health: &HealthMonitor,
 ) -> impl IntoElement + use<> {
     let row = rows
-        .get(&ItemKind::McpServer)
+        .get(&ResourceKind::McpServer)
         .and_then(|group| group.get(id));
-    let label = p.mcp_label(ItemKind::McpServer, id).to_owned();
+    let label = p.mcp_label(ResourceKind::McpServer, id).to_owned();
     let back = ui.clone();
     let mut body =
         view()
@@ -371,7 +372,7 @@ fn project_mcp_page(
     };
 
     let server = p.definitions().and_then(|r| r.mcp_servers.get(id));
-    let status_text = row.status(ItemKind::McpServer, rows);
+    let status_text = row.status(ResourceKind::McpServer, rows);
     let needs_warning = row.repair
         || row.registry_unavailable
         || !row.defined
@@ -395,7 +396,7 @@ fn project_mcp_page(
     let mut trailing = view().flex_row().items_center().gap_2().flex_shrink_0();
     if can_repair {
         let detail = p
-            .repair_detail(ItemKind::McpServer, id, rows)
+            .repair_detail(ResourceKind::McpServer, id, rows)
             .unwrap_or_else(|| status_text.clone());
         let repair_ui = ui.clone();
         let repair_id = id.to_owned();
@@ -405,7 +406,7 @@ fn project_mcp_page(
             format!("Repair {label}"),
             detail,
             false,
-            move || repair_ui.repair_item(ItemKind::McpServer, repair_id.clone()),
+            move || repair_ui.repair_item(ResourceKind::McpServer, repair_id.clone()),
         ));
     } else {
         trailing = trailing.child(ui::pill_badge(status_text.clone(), badge_bg, badge_fg));
@@ -468,7 +469,7 @@ fn project_mcp_page(
             format!("Enable {label}"),
             row.selection.enabled,
             move |value| {
-                toggle_ui.set_item_enabled(ItemKind::McpServer, toggle_id.clone(), *value);
+                toggle_ui.set_item_enabled(ResourceKind::McpServer, toggle_id.clone(), *value);
             },
         ));
     }
@@ -543,8 +544,10 @@ pub(crate) fn page(
     let rows = p.items();
     let Detail::Item(kind, id) = detail;
     match kind {
-        ItemKind::Skill => crate::skills::project_skill_page(ui, p, &rows, id).into_element(),
-        ItemKind::Preset => crate::presets::project_preset_page(ui, p, &rows, id).into_element(),
-        ItemKind::McpServer => project_mcp_page(ui, p, &rows, id, health).into_element(),
+        ResourceKind::Skill => crate::skills::project_skill_page(ui, p, &rows, id).into_element(),
+        ResourceKind::Preset => {
+            crate::presets::project_preset_page(ui, p, &rows, id).into_element()
+        }
+        ResourceKind::McpServer => project_mcp_page(ui, p, &rows, id, health).into_element(),
     }
 }

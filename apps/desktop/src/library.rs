@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use agent_env::ResourceKind;
 use agent_env::mcp::health::{HealthEntry, HealthMonitor};
-use agent_env::project::items::{ItemKind, ProjectItem, ProjectItems, StatusFilter};
+use agent_env::project::items::{ProjectItem, ProjectItems, StatusFilter};
 use nsh_base::{SelectItem, button, theme};
 use nsh_core::prelude::*;
 
@@ -16,7 +17,11 @@ use crate::ui::{
 };
 use crate::{Detail, Project, RegistryPrompt, Ui, action, missing_kind};
 
-const KINDS: [ItemKind; 3] = [ItemKind::Preset, ItemKind::Skill, ItemKind::McpServer];
+const KINDS: [ResourceKind; 3] = [
+    ResourceKind::Preset,
+    ResourceKind::Skill,
+    ResourceKind::McpServer,
+];
 const STATUSES: [StatusFilter; 5] = [
     StatusFilter::All,
     StatusFilter::Available,
@@ -34,7 +39,7 @@ enum Group {
 enum VisibleRow<'a> {
     Others,
     Item {
-        kind: ItemKind,
+        kind: ResourceKind,
         id: &'a String,
         preset: Option<&'a String>,
     },
@@ -43,7 +48,7 @@ enum VisibleRow<'a> {
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Browse {
     query: String,
-    kind: Option<ItemKind>,
+    kind: Option<ResourceKind>,
     status: Option<StatusFilter>,
     search_folded: BTreeSet<Group>,
     folded: BTreeSet<Group>,
@@ -70,7 +75,7 @@ impl Browse {
         }
     }
 
-    fn matches(&self, kind: ItemKind, row: &ProjectItem, query: &str) -> bool {
+    fn matches(&self, kind: ResourceKind, row: &ProjectItem, query: &str) -> bool {
         self.kind.is_none_or(|selected| selected == kind)
             && row.matches(self.status.unwrap_or(StatusFilter::All))
             && row.label.to_lowercase().contains(query)
@@ -79,7 +84,7 @@ impl Browse {
     fn matching_members<'a>(
         &self,
         rows: &'a ProjectItems,
-        kind: ItemKind,
+        kind: ResourceKind,
         members: &'a BTreeSet<String>,
         query: &str,
     ) -> Vec<&'a String> {
@@ -99,35 +104,35 @@ impl Browse {
         let mut grouped_skills = BTreeSet::new();
         let mut grouped_mcps = BTreeSet::new();
 
-        for (id, row) in rows.get(&ItemKind::Preset).into_iter().flatten() {
+        for (id, row) in rows.get(&ResourceKind::Preset).into_iter().flatten() {
             let (skill_children, mcp_children) = if let Some(preset) = &row.preset {
                 grouped_skills.extend(&preset.skills);
                 grouped_mcps.extend(&preset.mcps);
                 (
-                    self.matching_members(rows, ItemKind::Skill, &preset.skills, &query),
-                    self.matching_members(rows, ItemKind::McpServer, &preset.mcps, &query),
+                    self.matching_members(rows, ResourceKind::Skill, &preset.skills, &query),
+                    self.matching_members(rows, ResourceKind::McpServer, &preset.mcps, &query),
                 )
             } else {
                 (Vec::new(), Vec::new())
             };
 
-            if self.matches(ItemKind::Preset, row, &query)
+            if self.matches(ResourceKind::Preset, row, &query)
                 || !skill_children.is_empty()
                 || !mcp_children.is_empty()
             {
                 result.push(VisibleRow::Item {
-                    kind: ItemKind::Preset,
+                    kind: ResourceKind::Preset,
                     id,
                     preset: None,
                 });
                 if !self.collapsed(&Group::Preset(id.clone())) {
                     result.extend(skill_children.into_iter().map(|member| VisibleRow::Item {
-                        kind: ItemKind::Skill,
+                        kind: ResourceKind::Skill,
                         id: member,
                         preset: Some(id),
                     }));
                     result.extend(mcp_children.into_iter().map(|member| VisibleRow::Item {
-                        kind: ItemKind::McpServer,
+                        kind: ResourceKind::McpServer,
                         id: member,
                         preset: Some(id),
                     }));
@@ -137,8 +142,8 @@ impl Browse {
 
         let mut standalone = Vec::new();
         for (child, grouped) in [
-            (ItemKind::Skill, &grouped_skills),
-            (ItemKind::McpServer, &grouped_mcps),
+            (ResourceKind::Skill, &grouped_skills),
+            (ResourceKind::McpServer, &grouped_mcps),
         ] {
             standalone.extend(
                 rows.get(&child)
@@ -203,8 +208,8 @@ fn mcp_status_banner(
             }));
     }
     for (kind, action_label) in [
-        (ItemKind::McpServer, "Disable missing servers"),
-        (ItemKind::Preset, "Disable missing presets"),
+        (ResourceKind::McpServer, "Disable missing servers"),
+        (ResourceKind::Preset, "Disable missing presets"),
     ] {
         let missing = project.missing_enabled(kind);
         let count = missing.len();
@@ -271,7 +276,7 @@ fn library_toolbar(browse: Signal<Browse>) -> impl IntoElement + use<> {
             std::iter::once("All")
                 .chain(KINDS.iter().map(|k| k.label()))
                 .collect(),
-            move || browse.get().kind.map_or("All", ItemKind::label),
+            move || browse.get().kind.map_or("All", ResourceKind::label),
             move |name| browse.update(|b| b.kind = KINDS.into_iter().find(|k| k.label() == name)),
         ))
         .child(filter(
@@ -314,7 +319,7 @@ struct RepairAction {
 }
 
 struct RowViewModel<'a> {
-    kind: ItemKind,
+    kind: ResourceKind,
     id: &'a String,
     parent: Option<&'a String>,
     row: &'a ProjectItem,
@@ -330,8 +335,8 @@ struct RowViewModel<'a> {
 impl<'a> RowViewModel<'a> {
     fn build(
         rows: &'a ProjectItems,
-        repair_details: &BTreeMap<(ItemKind, String), String>,
-        kind: ItemKind,
+        repair_details: &BTreeMap<(ResourceKind, String), String>,
+        kind: ResourceKind,
         id: &'a String,
         parent: Option<&'a String>,
     ) -> Self {
@@ -342,7 +347,7 @@ impl<'a> RowViewModel<'a> {
         let enabled = row.selection.enabled;
         let needs_attention = row.repair
             || row.registry_unavailable
-            || (kind == ItemKind::McpServer && row.selection.enabled && row.targets.is_empty());
+            || (kind == ResourceKind::McpServer && row.selection.enabled && row.targets.is_empty());
         let can_repair = row.repair && row.can_sync();
         let (warning, repair) = if can_repair {
             let status = row.status(kind, rows);
@@ -465,7 +470,7 @@ fn item_row(
         let workspace = ui.clone();
         let id = vm.id.clone();
         let parent_label = vm.parent.and_then(|parent_id| {
-            rows.get(&ItemKind::Preset)?
+            rows.get(&ResourceKind::Preset)?
                 .get(parent_id)
                 .map(|parent| parent.label.as_str())
         });
@@ -620,7 +625,7 @@ pub(crate) fn panel(
                     }
                     VisibleRow::Item { kind, id, preset } => {
                         let vm = RowViewModel::build(&rows, &repair_details, kind, id, preset);
-                        let row_health = (kind == ItemKind::McpServer && vm.enabled)
+                        let row_health = (kind == ResourceKind::McpServer && vm.enabled)
                             .then(|| enabled_health.get(id))
                             .flatten();
                         list = list.child(item_row(&ui, browse, &state, &rows, row_health, vm));
@@ -656,7 +661,7 @@ mod tests {
     fn unified_preset_groups_both_member_types_and_obeys_filters() {
         let rows: ProjectItems = [
             (
-                ItemKind::Preset,
+                ResourceKind::Preset,
                 [(
                     "Research".into(),
                     row(
@@ -671,11 +676,11 @@ mod tests {
                 .into(),
             ),
             (
-                ItemKind::Skill,
+                ResourceKind::Skill,
                 [("notes".into(), row("notes", None))].into(),
             ),
             (
-                ItemKind::McpServer,
+                ResourceKind::McpServer,
                 [("lookup".into(), row("lookup", None))].into(),
             ),
         ]
@@ -686,31 +691,31 @@ mod tests {
             visible.as_slice(),
             [
                 VisibleRow::Item {
-                    kind: ItemKind::Preset,
+                    kind: ResourceKind::Preset,
                     ..
                 },
                 VisibleRow::Item {
-                    kind: ItemKind::Skill,
+                    kind: ResourceKind::Skill,
                     preset: Some(_),
                     ..
                 },
                 VisibleRow::Item {
-                    kind: ItemKind::McpServer,
+                    kind: ResourceKind::McpServer,
                     preset: Some(_),
                     ..
                 },
             ]
         ));
-        browse.kind = Some(ItemKind::McpServer);
+        browse.kind = Some(ResourceKind::McpServer);
         assert!(matches!(
             browse.visible(&rows).as_slice(),
             [
                 VisibleRow::Item {
-                    kind: ItemKind::Preset,
+                    kind: ResourceKind::Preset,
                     ..
                 },
                 VisibleRow::Item {
-                    kind: ItemKind::McpServer,
+                    kind: ResourceKind::McpServer,
                     preset: Some(_),
                     ..
                 },

@@ -9,10 +9,10 @@ use ratatui::widgets::{
     TableState,
 };
 
+use agent_env::ResourceKind;
 use agent_env::mcp::health::Availability;
 use agent_env::project::McpSelection;
 use agent_env::project::SkillStatus;
-use agent_env::project::items::ItemKind;
 
 use crate::tui::app::{AppState, ListItem, ModalState, StatusFilter};
 
@@ -122,7 +122,7 @@ fn preset_row(
     item: &ListItem,
     name: &str,
 ) -> (usize, Row<'static>) {
-    let row = &app.items[&ItemKind::Preset][name];
+    let row = &app.items[&ResourceKind::Preset][name];
     let (plain, line) = preset_name_cell(app, item, &row.label, !row.defined);
     let (enabled_char, enabled_color) = if row.selection.enabled {
         ("●", Color::Green)
@@ -157,7 +157,7 @@ fn preset_row(
 }
 
 fn mcp_server_row(app: &AppState, mcp_selection: &McpSelection, id: &str) -> (usize, Row<'static>) {
-    let row = &app.items[&ItemKind::McpServer][id];
+    let row = &app.items[&ResourceKind::McpServer][id];
     let server = app.project.registry().mcp_servers.get(id);
     let (plain, line) = member_name_cell('M', Color::LightBlue, app.mcp_server_name(id));
     let (enabled_char, enabled_color) = if !row.editable {
@@ -197,7 +197,7 @@ fn mcp_server_row(app: &AppState, mcp_selection: &McpSelection, id: &str) -> (us
 
 fn skill_row(app: &AppState, name: &str) -> (usize, Row<'static>) {
     let skill = &app.project.state().skills[name];
-    let row = &app.items[&ItemKind::Skill][name];
+    let row = &app.items[&ResourceKind::Skill][name];
     let (enabled_char, enabled_color) = if !row.editable {
         ("—", Color::DarkGray)
     } else if row.selection.enabled {

@@ -1,8 +1,8 @@
 //! Shared reusable desktop UI primitives and form controls.
 
+use agent_env::ResourceKind;
 use agent_env::mcp::McpTransportType;
 use agent_env::mcp::health::{Availability, HealthEntry};
-use agent_env::project::items::ItemKind;
 use nsh_base::{SelectEntry, SelectItem, button, input, select, switch, theme, tooltip};
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
@@ -443,14 +443,16 @@ pub(crate) fn library_item_title(name: String, is_preset: bool, enabled: bool) -
         .when(!enabled, |t| t.text_color(|| theme().muted_foreground))
 }
 
-pub(crate) fn library_kind_badge(kind: ItemKind, enabled: bool) -> impl IntoElement {
+pub(crate) fn library_kind_badge(kind: ResourceKind, enabled: bool) -> impl IntoElement {
     let (short, full, bg, fg) = match (kind, enabled) {
-        (ItemKind::Preset, true) => ("P", "Preset", PRESET_BADGE_SURFACE, PRESET_BADGE_FOREGROUND),
-        (ItemKind::Skill, true) => ("S", "Skill", SUCCESS_SURFACE, SUCCESS_FOREGROUND),
-        (ItemKind::McpServer, true) => ("M", "MCP server", STDIO_SURFACE, MCP_SERVER_ENABLED),
-        (ItemKind::Preset, false) => ("P", "Preset", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
-        (ItemKind::Skill, false) => ("S", "Skill", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
-        (ItemKind::McpServer, false) => {
+        (ResourceKind::Preset, true) => {
+            ("P", "Preset", PRESET_BADGE_SURFACE, PRESET_BADGE_FOREGROUND)
+        }
+        (ResourceKind::Skill, true) => ("S", "Skill", SUCCESS_SURFACE, SUCCESS_FOREGROUND),
+        (ResourceKind::McpServer, true) => ("M", "MCP server", STDIO_SURFACE, MCP_SERVER_ENABLED),
+        (ResourceKind::Preset, false) => ("P", "Preset", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+        (ResourceKind::Skill, false) => ("S", "Skill", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+        (ResourceKind::McpServer, false) => {
             ("M", "MCP server", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND)
         }
     };

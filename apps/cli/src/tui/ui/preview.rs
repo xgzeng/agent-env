@@ -6,9 +6,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
+use agent_env::ResourceKind;
 use agent_env::mcp::Connection;
 use agent_env::mcp::health::Availability;
-use agent_env::project::items::ItemKind;
 
 use crate::tui::app::{AppState, ListItem};
 
@@ -44,7 +44,7 @@ pub(super) fn render_preview_view(frame: &mut Frame<'_>, app: &AppState, area: R
 }
 
 fn append_preset_preview(app: &AppState, name: &str, lines: &mut Vec<Line<'_>>) {
-    let row = &app.items[&ItemKind::Preset][name];
+    let row = &app.items[&ResourceKind::Preset][name];
     lines.push(Line::from(Span::styled(
         format!("Preset: {}", row.label),
         Style::default().add_modifier(Modifier::BOLD),
@@ -99,7 +99,7 @@ fn append_mcp_preset_members(
         return;
     }
     for member in members {
-        let member_row = &app.items[&ItemKind::McpServer][member];
+        let member_row = &app.items[&ResourceKind::McpServer][member];
         let defined = app.project.registry().mcp_servers.contains_key(member);
         let st = McpServerStatus::classify(member_row, defined).preview_label();
         let health_suffix = match app.mcp_server_health(member).map(|h| h.availability()) {
@@ -116,7 +116,7 @@ fn append_mcp_preset_members(
 }
 
 fn append_mcp_server_preview(app: &AppState, id: &str, lines: &mut Vec<Line<'_>>) {
-    let row = &app.items[&ItemKind::McpServer][id];
+    let row = &app.items[&ResourceKind::McpServer][id];
     let server = app.project.registry().mcp_servers.get(id);
     lines.push(Line::from(Span::styled(
         format!("M {}", app.mcp_server_name(id)),

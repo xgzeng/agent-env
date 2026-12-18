@@ -766,6 +766,7 @@ fn mcp_blocks_mixed_capabilities_and_shares_the_skill_project_lock() {
             .unwrap()
     };
     let mut manifest = Manifest::default();
+    manifest.agents.insert("codex".into());
     manifest.presets.enable("pair");
     manifest.save(&project, &[]).unwrap();
     let files_before = fs::read_dir(&project).unwrap().count();
@@ -1053,6 +1054,7 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
         )
         .unwrap();
     let mut manifest = Manifest::default();
+    manifest.agents = ["codex".into(), "claude_code".into(), "antigravity".into()].into();
     manifest.mcps.enable("example");
     manifest.save(&project, &[]).unwrap();
 

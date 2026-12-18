@@ -1,5 +1,6 @@
 //! Resolve direct selections, preset membership, exclusions and eligible targets.
-use super::{ItemKind, Manifest};
+use super::Manifest;
+use crate::ResourceKind;
 use crate::registry::Registry;
 
 /// Preserve an existing deployment when its definition or preset cannot be resolved.
@@ -36,16 +37,16 @@ impl Manifest {
 
     /// Enabled selections of the requested kind with no registry definition.
     #[must_use]
-    pub fn missing_enabled(&self, registry: &Registry, kind: ItemKind) -> BTreeSet<String> {
+    pub fn missing_enabled(&self, registry: &Registry, kind: ResourceKind) -> BTreeSet<String> {
         let selection = self.mcp_selection(registry);
         match kind {
-            ItemKind::McpServer => selection
+            ResourceKind::McpServer => selection
                 .missing_servers
                 .intersection(&selection.enabled_servers)
                 .cloned()
                 .collect(),
-            ItemKind::Preset => selection.missing_presets,
-            ItemKind::Skill => BTreeSet::new(),
+            ResourceKind::Preset => selection.missing_presets,
+            ResourceKind::Skill => BTreeSet::new(),
         }
     }
 }
@@ -118,16 +119,16 @@ fn resolve_selection(
     }
 }
 
-/// Returns installed MCP agent keys with no project exclusion.
+/// Returns installed MCP agent keys enabled for this project.
 #[must_use]
 pub fn eligible_agents<'a>(
-    config: &ToggleMap,
+    enabled: &BTreeSet<String>,
     installed_agents: &'a BTreeSet<String>,
     supported_keys: &BTreeSet<String>,
 ) -> BTreeSet<&'a str> {
     installed_agents
         .iter()
-        .filter(|key| supported_keys.contains(key.as_str()) && !config.is_disabled(key))
+        .filter(|key| supported_keys.contains(key.as_str()) && enabled.contains(*key))
         .map(String::as_str)
         .collect()
 }
@@ -207,16 +208,19 @@ mod tests {
     }
 
     #[test]
-    fn agent_eligibility_respects_installed_supported_and_project_exclusions() {
+    fn agent_eligibility_respects_installed_supported_and_project_selection() {
         let installed: BTreeSet<String> = ["codex".into(), "unsupported".into()].into();
         let supported: BTreeSet<String> = ["codex".into(), "claude_code".into()].into();
-        let mut project = ToggleMap::default();
+        let mut project = BTreeSet::new();
+        assert!(eligible_agents(&project, &installed, &supported).is_empty());
+        project.extend(installed.iter().cloned());
+        project.insert("claude_code".into());
         assert_eq!(
             eligible_agents(&project, &installed, &supported),
             ["codex"].into()
         );
 
-        project.disable("codex");
+        project.remove("codex");
         assert!(eligible_agents(&project, &installed, &supported).is_empty());
     }
 }

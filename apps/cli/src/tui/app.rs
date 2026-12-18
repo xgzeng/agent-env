@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
+use agent_env::ResourceKind;
 use agent_env::blocker::{ConfirmableBlocker, HardBlocker};
 use agent_env::hash::{SkillDoc, parse_skill_md};
 use agent_env::mcp::health::{HealthEntry, HealthMonitor};
@@ -14,7 +15,7 @@ use agent_env::project::Project;
 use agent_env::project::Request;
 use agent_env::project::exec::{CommitOutcome, FaultHook};
 pub use agent_env::project::items::StatusFilter;
-use agent_env::project::items::{ItemKind, ProjectItem, ProjectItems};
+use agent_env::project::items::{ProjectItem, ProjectItems};
 use agent_env::project::plan::PlannedMutation;
 use agent_env::registry::Registry;
 use agent_env::registry::load_skills;
@@ -51,11 +52,11 @@ impl ListItem {
         !matches!(self, Self::VirtualGroup { .. })
     }
 
-    pub(super) fn target(&self) -> Option<(ItemKind, String)> {
+    pub(super) fn target(&self) -> Option<(ResourceKind, String)> {
         match self {
-            Self::Preset { name, .. } => Some((ItemKind::Preset, name.clone())),
-            Self::Skill { name, .. } => Some((ItemKind::Skill, name.clone())),
-            Self::McpServer { id, .. } => Some((ItemKind::McpServer, id.clone())),
+            Self::Preset { name, .. } => Some((ResourceKind::Preset, name.clone())),
+            Self::Skill { name, .. } => Some((ResourceKind::Skill, name.clone())),
+            Self::McpServer { id, .. } => Some((ResourceKind::McpServer, id.clone())),
             Self::VirtualGroup { .. } => None,
         }
     }
@@ -321,7 +322,7 @@ impl AppState {
             }
             Some(ListItem::Preset { name, .. }) => {
                 let members: Vec<(String, agent_env::mcp::McpServer)> = self
-                    .item(ItemKind::Preset, &name)
+                    .item(ResourceKind::Preset, &name)
                     .and_then(|row| row.preset.as_ref())
                     .into_iter()
                     .flat_map(|preset| preset.mcps.iter())
@@ -395,7 +396,7 @@ impl AppState {
         Ok(())
     }
 
-    pub(super) fn item(&self, kind: ItemKind, id: &str) -> Option<&ProjectItem> {
+    pub(super) fn item(&self, kind: ResourceKind, id: &str) -> Option<&ProjectItem> {
         self.items.get(&kind)?.get(id)
     }
 
@@ -463,7 +464,7 @@ impl AppState {
         filter: &mut FuzzyFilter<'_>,
     ) -> BTreeSet<String> {
         let mut matching = BTreeSet::new();
-        for (name, row) in library.get(&ItemKind::Skill).into_iter().flatten() {
+        for (name, row) in library.get(&ResourceKind::Skill).into_iter().flatten() {
             if !row.matches(status_filter) {
                 continue;
             }
@@ -501,7 +502,7 @@ impl AppState {
         filter: &mut FuzzyFilter<'_>,
     ) -> BTreeSet<String> {
         library
-            .get(&ItemKind::McpServer)
+            .get(&ResourceKind::McpServer)
             .into_iter()
             .flatten()
             .filter(|(id, row)| {
@@ -530,7 +531,7 @@ impl AppState {
         filter: &mut FuzzyFilter<'_>,
         items: &mut Vec<ListItem>,
     ) {
-        for (name, row) in library.get(&ItemKind::Preset).into_iter().flatten() {
+        for (name, row) in library.get(&ResourceKind::Preset).into_iter().flatten() {
             let missing = !row.defined;
             let member_skills: Vec<String> = row
                 .preset
@@ -689,7 +690,7 @@ impl AppState {
                 name,
                 missing: false,
             } if self
-                .item(ItemKind::Preset, name)
+                .item(ResourceKind::Preset, name)
                 .and_then(|row| row.preset.as_ref())
                 .is_some_and(|preset| !preset.is_empty()) =>
             {
@@ -829,7 +830,8 @@ impl AppState {
     }
 
     pub(super) fn skill_is_drifted(&self, name: &str) -> bool {
-        self.item(ItemKind::Skill, name).is_some_and(|r| r.repair)
+        self.item(ResourceKind::Skill, name)
+            .is_some_and(|r| r.repair)
     }
 
     /// Applies one UI operation immediately or opens a confirmation modal if required.
@@ -845,7 +847,7 @@ impl AppState {
         }
     }
 
-    pub(super) fn apply_item(&mut self, kind: ItemKind, id: String, enabled: Option<bool>) {
+    pub(super) fn apply_item(&mut self, kind: ResourceKind, id: String, enabled: Option<bool>) {
         let request = match enabled {
             Some(enabled) => Request::set(kind, id, enabled),
             None => Request::repair(kind, id),
@@ -864,7 +866,7 @@ impl AppState {
             .get(id)
             .map(|s| s.name.as_str())
             .unwrap_or_else(|| {
-                self.item(ItemKind::McpServer, id).map_or_else(
+                self.item(ResourceKind::McpServer, id).map_or_else(
                     || {
                         if Registry::is_uuid_like(id) {
                             "Unavailable MCP server"

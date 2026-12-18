@@ -308,13 +308,20 @@ fn same_manifest_edit(a: &PlannedMutation, b: &PlannedMutation) -> bool {
     let (old, new) = (&a.initial_manifest, &a.target_manifest);
     let (fresh, replay) = (&b.initial_manifest, &b.target_manifest);
     a.manifest_changed == b.manifest_changed
+        && old
+            .agents
+            .difference(&new.agents)
+            .eq(fresh.agents.difference(&replay.agents))
+        && new
+            .agents
+            .difference(&old.agents)
+            .eq(replay.agents.difference(&fresh.agents))
         && (old.gitignore != new.gitignore).then_some(new.gitignore)
             == (fresh.gitignore != replay.gitignore).then_some(replay.gitignore)
         && [
             (&old.skills, &new.skills, &fresh.skills, &replay.skills),
             (&old.mcps, &new.mcps, &fresh.mcps, &replay.mcps),
             (&old.presets, &new.presets, &fresh.presets, &replay.presets),
-            (&old.agents, &new.agents, &fresh.agents, &replay.agents),
         ]
         .into_iter()
         .all(|(a, b, c, d)| delta(a, b).eq(delta(c, d)))

@@ -179,13 +179,13 @@ fn filter_text_box_supports_click_focus_and_edits_at_the_caret() {
     assert_eq!(app.search_query, "skill-0012");
     handle_key_event(&mut app, key(KeyCode::Backspace));
     handle_key_event(&mut app, ctrl_key('1'));
-    assert!(app.project.manifest().agents.is_disabled("codex"));
+    assert!(!app.project.manifest().agents.contains("codex"));
     assert_eq!(app.search_query, "skill-001");
     handle_key_event(&mut app, key(KeyCode::Enter));
     assert_eq!(app.search_cursor, None);
     assert_eq!(app.search_query, "skill-001");
     handle_key_event(&mut app, ctrl_key('1'));
-    assert!(!app.project.manifest().agents.is_disabled("codex"));
+    assert!(app.project.manifest().agents.contains("codex"));
 }
 
 #[test]
@@ -286,10 +286,10 @@ fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
         click(targets.gitignore_toggle.x, targets.gitignore_toggle.y),
     );
     assert!(
-        !app.project
+        app.project
             .manifest()
             .agents
-            .is_disabled(&app.project.state().agents[0].key)
+            .contains(&app.project.state().agents[0].key)
     );
     assert!(app.project.manifest().gitignore);
     app.modal = ModalState::None;
@@ -307,10 +307,10 @@ fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
         click(first_agent_rect.x, first_agent_rect.y),
     );
     assert!(
-        app.project
+        !app.project
             .manifest()
             .agents
-            .is_disabled(&app.project.state().agents[0].key)
+            .contains(&app.project.state().agents[0].key)
     );
 
     // Narrow terminal wraps agents onto multiple rows and preserves exact click targets.
@@ -331,10 +331,10 @@ fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
         click(third_agent_rect.x, third_agent_rect.y),
     );
     assert!(
-        app.project
+        !app.project
             .manifest()
             .agents
-            .is_disabled(&app.project.state().agents[2].key)
+            .contains(&app.project.state().agents[2].key)
     );
 
     handle_key_event(&mut app, key(KeyCode::Char('G')));
@@ -450,7 +450,7 @@ mcps = ["skill-000"]
     };
     write_registry("first-command");
     let catalog = build_large_catalog(&tmp.path().join("lib"), &["codex"], 1);
-    let mut manifest = Manifest::default();
+    let mut manifest = Manifest::new(catalog.installed_agents.clone());
     manifest.presets.enable("Core");
     manifest.presets.enable("overlap");
     manifest.skills.disable("skill-000");
@@ -584,13 +584,8 @@ mcps = ["skill-000"]
             .unwrap() as u8,
     );
     handle_key_event(&mut app, ctrl_key(codex_digit));
-    assert!(app.project.manifest().agents.is_disabled("codex"));
-    assert!(
-        Manifest::load(&project)
-            .unwrap()
-            .agents
-            .is_disabled("codex")
-    );
+    assert!(!app.project.manifest().agents.contains("codex"));
+    assert!(!Manifest::load(&project).unwrap().agents.contains("codex"));
     assert!(project.join(".agents/skills/skill-000/SKILL.md").is_file());
 }
 
@@ -660,7 +655,7 @@ fn tui_partial_result_loads_saved_selection_and_keeps_pending_deployment() {
     )
     .unwrap();
     let catalog = build_large_catalog(&tmp.path().join("library"), &["codex"], 1);
-    let mut manifest = Manifest::default();
+    let mut manifest = Manifest::new(catalog.installed_agents.clone());
     manifest.mcps.enable("tool");
     manifest.save(&project, &[]).unwrap();
     let mut app = AppState::new_with_protected(&project, catalog, None, Vec::new()).unwrap();
@@ -700,7 +695,7 @@ fn empty_sync_reads_registry_again_and_detects_manifest_edit() {
     )
     .unwrap();
     let catalog = build_large_catalog(&tmp.path().join("library"), &["codex"], 1);
-    let mut manifest = Manifest::default();
+    let mut manifest = Manifest::new(catalog.installed_agents.clone());
     manifest.mcps.enable("new");
     manifest.save(&root, &[]).unwrap();
     let mut app = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
@@ -890,7 +885,7 @@ fn app_state_key_handling_search_filters_and_revised_confirmation() {
     assert_eq!(app.preview_scroll, 0);
 
     app.apply_item(
-        agent_env::project::items::ItemKind::Skill,
+        agent_env::ResourceKind::Skill,
         "skill-000".into(),
         Some(true),
     );
@@ -898,11 +893,7 @@ fn app_state_key_handling_search_filters_and_revised_confirmation() {
     let local_md = proj.join(".agents/skills/skill-000/SKILL.md");
     fs::write(&local_md, "# Modified v1\n").unwrap();
     app.refresh_local().unwrap();
-    app.apply_item(
-        agent_env::project::items::ItemKind::Skill,
-        "skill-000".into(),
-        None,
-    );
+    app.apply_item(agent_env::ResourceKind::Skill, "skill-000".into(), None);
     assert!(matches!(
         app.modal,
         ModalState::Confirm { revised: false, .. }
@@ -928,11 +919,7 @@ fn app_state_key_handling_search_filters_and_revised_confirmation() {
         "# Modified v2 during dialog\n"
     );
 
-    app.apply_item(
-        agent_env::project::items::ItemKind::Skill,
-        "skill-000".into(),
-        None,
-    );
+    app.apply_item(agent_env::ResourceKind::Skill, "skill-000".into(), None);
     handle_key_event(&mut app, key(KeyCode::Char('y')));
     assert_eq!(
         fs::read(&local_md).unwrap(),
@@ -971,12 +958,8 @@ fn tui_applies_item_and_agent_toggles_before_quitting() {
     handle_key_event(&mut app, ctrl_key('1')); // disable codex
     handle_key_event(&mut app, ctrl_key('9')); // out-of-range agent index is a no-op
     assert_eq!(
-        Manifest::load(&proj)
-            .unwrap()
-            .agents
-            .disabled_keys()
-            .collect::<Vec<_>>(),
-        ["codex"]
+        Manifest::load(&proj).unwrap().agents,
+        ["claude_code".into()].into()
     );
     assert!(proj.join(".claude/skills/skill-001").is_symlink());
     assert!(!proj.join(".codex/skills/skill-001").is_symlink());
@@ -986,7 +969,10 @@ fn tui_applies_item_and_agent_toggles_before_quitting() {
     handle_key_event(&mut app, key(KeyCode::Enter));
     assert_eq!(app.view_mode, ViewMode::Preview);
     handle_key_event(&mut app, ctrl_key('1'));
-    assert!(Manifest::load(&proj).unwrap().agents.is_empty());
+    assert_eq!(
+        Manifest::load(&proj).unwrap().agents,
+        ["claude_code".into(), "codex".into()].into()
+    );
     assert!(proj.join(".codex/skills/skill-001").is_symlink());
 
     handle_key_event(&mut app, key(KeyCode::Char('q')));
@@ -1431,7 +1417,7 @@ env = { CLI_KEY = "HOST_CLI_KEY" }
 
     let catalog = build_large_catalog(&lib, &["codex"], 2);
 
-    let mut manifest = Manifest::default();
+    let mut manifest = Manifest::new(catalog.installed_agents.clone());
     manifest.presets.enable("Search Kit");
     manifest.save(&proj, &[]).unwrap();
 

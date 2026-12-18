@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use crate::ResourceKind;
 use crate::blocker::{ConfirmableBlocker, HardBlocker};
 use crate::fs_ops::{
     canonicalize_project_root, check_containment, is_managed_symlink, validate_relative_path,
@@ -14,7 +15,6 @@ use crate::fs_ops::{
 use crate::hash::hash_skill_dir;
 use crate::project::edit::{Edit, EditContext, EditOutcome, Refresh, Request, apply_request};
 use crate::project::git::has_managed_gitignore_block;
-use crate::project::items::ItemKind;
 use crate::project::ledger::StateLedger;
 use crate::project::manifest::Manifest;
 use crate::project::state::{
@@ -164,8 +164,9 @@ impl ProjectSnapshot {
         registry: Option<(&Path, registry::RegistryLoad)>,
         protected: &[PathBuf],
     ) -> Result<Self> {
-        let manifest_exists = Manifest::path_in(root).try_exists()?;
-        let manifest = Manifest::load(root)?;
+        let existing = Manifest::load_existing(root)?;
+        let manifest_exists = existing.is_some();
+        let manifest = existing.unwrap_or_else(|| Manifest::new(catalog.installed_agents.clone()));
         let super::ledger::DeploymentState {
             skills: ledger,
             mcp,
@@ -324,13 +325,13 @@ impl Focus {
             .and_then(registry::RegistryLoad::registry);
         let mut focus = Self::default();
         let mut include = |kind, name: &str, disabling| match kind {
-            ItemKind::Skill => {
+            ResourceKind::Skill => {
                 focus.skills.insert(name.to_owned());
             }
-            ItemKind::McpServer => {
+            ResourceKind::McpServer => {
                 focus.mcps.insert(name.to_owned());
             }
-            ItemKind::Preset => {
+            ResourceKind::Preset => {
                 if let Some((_, preset)) = registry.and_then(|reg| reg.find_preset(name)) {
                     focus.skills.extend(preset.skills.iter().cloned());
                     focus.mcps.extend(preset.mcps.iter().cloned());
@@ -1055,7 +1056,7 @@ mod tests {
         );
 
         // UpdateSkills targets only requested outdated skill
-        let mut m_out = Manifest::default();
+        let mut m_out = Manifest::new(catalog.installed_agents.clone());
         m_out.skills.enable("rust-best");
         m_out.skills.enable("standalone");
         m_out.save(&proj, &[]).unwrap();

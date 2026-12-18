@@ -4,9 +4,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
+use agent_env::ResourceKind;
 use agent_env::mcp::health::Availability;
 use agent_env::project::McpSelection;
-use agent_env::project::items::{ItemKind, ProjectItem, TargetStatus};
+use agent_env::project::items::{ProjectItem, TargetStatus};
 use agent_env::project::{EvaluatedSkill, RepairReason, SkillProvenance, SkillStatus};
 
 use crate::tui::app::{AppState, ListItem};
@@ -25,7 +26,7 @@ pub(super) struct PresetCounts {
 
 pub(super) fn preset_counts(app: &AppState, name: &str, selection: &McpSelection) -> PresetCounts {
     let Some(preset) = app
-        .item(ItemKind::Preset, name)
+        .item(ResourceKind::Preset, name)
         .and_then(|row| row.preset.as_ref())
     else {
         return PresetCounts::default();
@@ -64,7 +65,7 @@ pub(super) fn preset_counts(app: &AppState, name: &str, selection: &McpSelection
         .mcps
         .iter()
         .filter(|member| {
-            app.item(ItemKind::McpServer, member)
+            app.item(ResourceKind::McpServer, member)
                 .is_some_and(|server| server.repair)
         })
         .count();
@@ -293,7 +294,7 @@ fn no_selection_status() -> SelectedStatusLine {
 }
 
 fn describe_preset_status(app: &AppState, name: &str) -> SelectedStatusLine {
-    let row = &app.items[&ItemKind::Preset][name];
+    let row = &app.items[&ResourceKind::Preset][name];
     let subject = format!("Preset {}", row.label);
     if row.registry_unavailable {
         return SelectedStatusLine {
@@ -316,7 +317,7 @@ fn describe_preset_status(app: &AppState, name: &str) -> SelectedStatusLine {
 
     let counts = preset_counts(app, name, &app.mcp_selection());
     let unavailable_mcps = app
-        .item(ItemKind::Preset, name)
+        .item(ResourceKind::Preset, name)
         .and_then(|r| r.preset.as_ref())
         .map(|preset| {
             let selection = app.mcp_selection();
@@ -423,7 +424,7 @@ fn describe_preset_status(app: &AppState, name: &str) -> SelectedStatusLine {
 }
 
 fn describe_mcp_server_status(app: &AppState, id: &str) -> SelectedStatusLine {
-    let row = &app.items[&ItemKind::McpServer][id];
+    let row = &app.items[&ResourceKind::McpServer][id];
     let subject = format!("M {}", app.mcp_server_name(id));
     let defined = app.project.registry().mcp_servers.contains_key(id);
     let deployed = row

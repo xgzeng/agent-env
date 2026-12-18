@@ -701,7 +701,7 @@ bearer_token_env_var = "FIXTURE_TOKEN"
             (&["remote"][..], false, true),
             (&["local", "remote"][..], true, true),
         ] {
-            let mut manifest = Manifest::default();
+            let mut manifest = Manifest::new(catalog.installed_agents.clone());
             for id in selected {
                 manifest.mcps.enable(*id);
             }
@@ -764,7 +764,7 @@ bearer_token_env_var = "FIXTURE_TOKEN"
             installed_agents: ["codex".into(), "claude_code".into()].into(),
             ..Registry::default()
         };
-        let mut manifest = Manifest::default();
+        let mut manifest = Manifest::new(catalog.installed_agents.clone());
         manifest.presets.enable("Core");
 
         let lock = match ProjectLock::try_acquire(&project, &[]).unwrap() {
