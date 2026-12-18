@@ -625,7 +625,10 @@ mod capability_tests {
     fn only_selected_builtin_adapters_are_targets() {
         let root = tempfile::tempdir().unwrap();
         let registry = root.path().join("registry");
-        let mut manifest = Manifest::new(["codex".into(), "unknown".into()].into());
+        let mut manifest = Manifest {
+            agents: ["codex".into(), "unknown".into()].into(),
+            ..Manifest::default()
+        };
         let targets =
             |manifest: &Manifest| plan(root.path(), &registry, manifest, &[]).eligible_targets;
         assert_eq!(targets(&manifest), ["codex"].into());
@@ -664,7 +667,10 @@ bearer_token_env_var = "FIXTURE_TOKEN"
             (&["remote"][..], false, true),
             (&["local", "remote"][..], true, true),
         ] {
-            let mut manifest = Manifest::new(["codex".into()].into());
+            let mut manifest = Manifest {
+                agents: ["codex".into()].into(),
+                ..Manifest::default()
+            };
             for id in selected {
                 manifest.mcps.enable(*id);
             }
@@ -722,7 +728,10 @@ bearer_token_env_var = "FIXTURE_TOKEN"
         };
         write_reg("agent-mail");
 
-        let mut manifest = Manifest::new(["codex".into(), "claude_code".into()].into());
+        let mut manifest = Manifest {
+            agents: ["codex".into(), "claude_code".into()].into(),
+            ..Manifest::default()
+        };
         manifest.presets.insert(
             "Core".into(),
             crate::project::PresetMembership {

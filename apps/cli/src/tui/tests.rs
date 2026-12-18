@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
@@ -86,7 +85,7 @@ mcps = ["tool"]
         "version = 1\ntransport = \"stdio\"\ncommand = \"fixture\"\n",
     )
     .unwrap();
-    let catalog = build_large_catalog(&root.join("lib"), &["codex"], 4);
+    let catalog = build_large_catalog(&root.join("lib"), 4);
     let mut app = AppState::new_with_protected(root, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(registry);
 
@@ -153,7 +152,7 @@ mcps = ["tool"]
 #[test]
 fn filter_text_box_supports_click_focus_and_edits_at_the_caret() {
     let project = TempDir::new().unwrap();
-    let catalog = build_large_catalog(&project.path().join("lib"), &["codex"], 4);
+    let catalog = build_large_catalog(&project.path().join("lib"), 4);
     let mut app = AppState::new_with_protected(project.path(), catalog, None, vec![]).unwrap();
     let mut terminal = Terminal::new(TestBackend::new(80, 22)).unwrap();
     let mut targets = MouseTargets::default();
@@ -187,21 +186,28 @@ fn filter_text_box_supports_click_focus_and_edits_at_the_caret() {
     handle_key_event(&mut app, key(KeyCode::Char('2')));
     assert_eq!(app.search_query, "skill-0012");
     handle_key_event(&mut app, key(KeyCode::Backspace));
+    let initially_enabled = app.project.manifest().agents.contains("codex");
     handle_key_event(&mut app, ctrl_key('1'));
     confirm_initialization(&mut app);
-    assert!(!app.project.manifest().agents.contains("codex"));
+    assert_ne!(
+        app.project.manifest().agents.contains("codex"),
+        initially_enabled
+    );
     assert_eq!(app.search_query, "skill-001");
     handle_key_event(&mut app, key(KeyCode::Enter));
     assert_eq!(app.search_cursor, None);
     assert_eq!(app.search_query, "skill-001");
     handle_key_event(&mut app, ctrl_key('1'));
-    assert!(app.project.manifest().agents.contains("codex"));
+    assert_eq!(
+        app.project.manifest().agents.contains("codex"),
+        initially_enabled
+    );
 }
 
 #[test]
 fn status_dropdown_supports_keyboard_cancel_and_mouse_selection() {
     let project = TempDir::new().unwrap();
-    let catalog = build_large_catalog(&project.path().join("lib"), &["codex"], 4);
+    let catalog = build_large_catalog(&project.path().join("lib"), 4);
     let mut app = AppState::new_with_protected(project.path(), catalog, None, vec![]).unwrap();
     handle_key_event(&mut app, key(KeyCode::Char('t')));
     handle_key_event(&mut app, key(KeyCode::End));
@@ -252,11 +258,7 @@ fn status_dropdown_supports_keyboard_cancel_and_mouse_selection() {
 #[test]
 fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
     let project = TempDir::new().unwrap();
-    let catalog = build_large_catalog(
-        &project.path().join("lib"),
-        &["codex", "claude_code", "antigravity"],
-        24,
-    );
+    let catalog = build_large_catalog(&project.path().join("lib"), 24);
     let mut app = AppState::new_with_protected(project.path(), catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(write_core_registry(project.path(), 10));
     let mut terminal = Terminal::new(TestBackend::new(80, 22)).unwrap();
@@ -282,6 +284,7 @@ fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
     assert_eq!(targets.gitignore_toggle.y, targets.agent_toggles[0].1.y);
     assert!(targets.gitignore_toggle.x > targets.agent_toggles[2].1.right());
 
+    let initial = app.project.manifest().agents.clone();
     // Modals block background clicks.
     app.modal = ModalState::Help;
     let (_, first_agent_rect) = targets.agent_toggles[0];
@@ -295,12 +298,7 @@ fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
         &targets,
         click(targets.gitignore_toggle.x, targets.gitignore_toggle.y),
     );
-    assert!(
-        app.project
-            .manifest()
-            .agents
-            .contains(&app.project.state().agents[0].key)
-    );
+    assert_eq!(app.project.manifest().agents, initial);
     assert!(app.project.manifest().gitignore);
     app.modal = ModalState::None;
 
@@ -317,11 +315,10 @@ fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
         &targets,
         click(first_agent_rect.x, first_agent_rect.y),
     );
-    assert!(
-        !app.project
-            .manifest()
-            .agents
-            .contains(&app.project.state().agents[0].key)
+    let agent_key = &app.project.state().agents[0].key;
+    assert_ne!(
+        app.project.manifest().agents.contains(agent_key),
+        initial.contains(agent_key)
     );
 
     // Narrow terminal wraps agents onto multiple rows and preserves exact click targets.
@@ -341,11 +338,10 @@ fn mouse_toggles_agents_gitignore_selects_visible_rows_and_scrolls() {
         &narrow_targets,
         click(third_agent_rect.x, third_agent_rect.y),
     );
-    assert!(
-        !app.project
-            .manifest()
-            .agents
-            .contains(&app.project.state().agents[2].key)
+    let agent_key = &app.project.state().agents[2].key;
+    assert_ne!(
+        app.project.manifest().agents.contains(agent_key),
+        initial.contains(agent_key)
     );
 
     handle_key_event(&mut app, key(KeyCode::Char('G')));
@@ -392,9 +388,7 @@ fn write_core_registry(dir: &Path, count: usize) -> std::path::PathBuf {
     reg_dir
 }
 
-fn build_large_catalog(lib: &Path, agents: &[&str], num_skills: usize) -> Registry {
-    let installed_agents: BTreeSet<String> = agents.iter().map(|s| (*s).to_string()).collect();
-
+fn build_large_catalog(lib: &Path, num_skills: usize) -> Registry {
     let skills: Vec<_> = (0..num_skills)
         .map(|i| {
             let name = format!("skill-{i:03}");
@@ -421,7 +415,6 @@ fn build_large_catalog(lib: &Path, agents: &[&str], num_skills: usize) -> Regist
         .collect();
 
     Registry {
-        installed_agents,
         skills: Registry::index_skills(skills),
         ..Registry::default()
     }
@@ -455,8 +448,11 @@ mcps = ["skill-000"]
         .unwrap();
     };
     write_registry("first-command");
-    let catalog = build_large_catalog(&tmp.path().join("lib"), &["codex"], 1);
-    let mut manifest = Manifest::new(catalog.installed_agents.clone());
+    let catalog = build_large_catalog(&tmp.path().join("lib"), 1);
+    let mut manifest = Manifest {
+        agents: ["codex".into()].into(),
+        ..Manifest::default()
+    };
     manifest.presets.insert(
         "Core".into(),
         agent_env::project::PresetMembership {
@@ -589,6 +585,7 @@ mcps = ["skill-000"]
     assert!(
         Manifest::load(&project)
             .unwrap()
+            .unwrap()
             .mcps
             .is_disabled("skill-000")
     );
@@ -603,7 +600,13 @@ mcps = ["skill-000"]
     );
     handle_key_event(&mut app, ctrl_key(codex_digit));
     assert!(!app.project.manifest().agents.contains("codex"));
-    assert!(!Manifest::load(&project).unwrap().agents.contains("codex"));
+    assert!(
+        !Manifest::load(&project)
+            .unwrap()
+            .unwrap()
+            .agents
+            .contains("codex")
+    );
     assert!(project.join(".agents/skills/skill-000/SKILL.md").is_file());
 }
 
@@ -621,14 +624,15 @@ fn gitignore_shortcut_applies_management_and_preserves_user_rules() {
     let mut app = AppState::new_with_protected(root, Registry::default(), None, vec![]).unwrap();
 
     handle_key_event(&mut app, key(KeyCode::Char('i')));
-    assert!(Manifest::load(root).unwrap().gitignore);
+    assert!(Manifest::load(root).unwrap().is_none());
+    assert!(app.project.manifest().gitignore);
     handle_key_event(&mut app, ctrl_key('g'));
     confirm_initialization(&mut app);
-    assert!(!Manifest::load(root).unwrap().gitignore);
+    assert!(!Manifest::load(root).unwrap().unwrap().gitignore);
     assert_eq!(fs::read_to_string(&gitignore).unwrap(), "target/\n");
 
     handle_key_event(&mut app, ctrl_key('g'));
-    assert!(Manifest::load(root).unwrap().gitignore);
+    assert!(Manifest::load(root).unwrap().unwrap().gitignore);
     let saved = fs::read_to_string(&gitignore).unwrap();
     assert!(saved.starts_with("target/\n"));
     assert!(saved.contains(agent_env::project::git::GITIGNORE_START_MARKER));
@@ -646,7 +650,7 @@ fn tui_with_bad_registry_still_saves_skills_in_legacy_projects() {
         "invalid private registry",
     )
     .unwrap();
-    let catalog = build_large_catalog(&tmp.path().join("lib"), &["codex"], 1);
+    let catalog = build_large_catalog(&tmp.path().join("lib"), 1);
     let mut app = AppState::new_with_protected(&project, catalog, None, Vec::new()).unwrap();
     app.set_mcp_registry_path(registry);
     assert!(
@@ -658,7 +662,7 @@ fn tui_with_bad_registry_still_saves_skills_in_legacy_projects() {
     app.apply_change(Request::enable_skills(["skill-000"]));
     confirm_initialization(&mut app);
     assert!(project.join(".agents/skills/skill-000/SKILL.md").exists());
-    assert_eq!(Manifest::load(&project).unwrap().version, 1);
+    assert_eq!(Manifest::load(&project).unwrap().unwrap().version, 1);
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -674,8 +678,11 @@ fn tui_partial_result_loads_saved_selection_and_keeps_pending_deployment() {
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture-tool'\n",
     )
     .unwrap();
-    let catalog = build_large_catalog(&tmp.path().join("library"), &["codex"], 1);
-    let mut manifest = Manifest::new(catalog.installed_agents.clone());
+    let catalog = build_large_catalog(&tmp.path().join("library"), 1);
+    let mut manifest = Manifest {
+        agents: ["codex".into()].into(),
+        ..Manifest::default()
+    };
     manifest.mcps.enable("tool");
     manifest.save(&project, &[]).unwrap();
     let mut app = AppState::new_with_protected(&project, catalog, None, Vec::new()).unwrap();
@@ -690,6 +697,7 @@ fn tui_partial_result_loads_saved_selection_and_keeps_pending_deployment() {
     );
     assert_eq!(
         Manifest::load(&project)
+            .unwrap()
             .unwrap()
             .skills
             .enabled_keys()
@@ -714,8 +722,11 @@ fn empty_sync_reads_registry_again_and_detects_manifest_edit() {
         "version = 1\n",
     )
     .unwrap();
-    let catalog = build_large_catalog(&tmp.path().join("library"), &["codex"], 1);
-    let mut manifest = Manifest::new(catalog.installed_agents.clone());
+    let catalog = build_large_catalog(&tmp.path().join("library"), 1);
+    let mut manifest = Manifest {
+        agents: ["codex".into()].into(),
+        ..Manifest::default()
+    };
     manifest.mcps.enable("new");
     manifest.save(&root, &[]).unwrap();
     let mut app = AppState::new_with_protected(&root, catalog, None, vec![]).unwrap();
@@ -753,7 +764,10 @@ fn empty_sync_reads_registry_again_and_detects_manifest_edit() {
     app.cancel_modal();
     app.apply_change(Request::enable_skills(["skill-000"]));
     assert!(root.join(".agents/skills/skill-000").exists());
-    assert_eq!(Manifest::load(&root).unwrap().gitignore, manifest.gitignore);
+    assert_eq!(
+        Manifest::load(&root).unwrap().unwrap().gitignore,
+        manifest.gitignore
+    );
 }
 
 #[test]
@@ -761,7 +775,7 @@ fn partial_apply_replays_targeted_updates_after_selections_reach_disk() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("project");
     fs::create_dir(&root).unwrap();
-    let catalog = build_large_catalog(&tmp.path().join("library"), &["codex"], 2);
+    let catalog = build_large_catalog(&tmp.path().join("library"), 2);
     let central = catalog
         .find_skill("skill-001")
         .unwrap()
@@ -799,7 +813,13 @@ fn app_state_key_handling_search_filters_and_revised_confirmation() {
     let lib = tmp.path().join("lib");
     fs::create_dir_all(&proj).unwrap();
 
-    let catalog = build_large_catalog(&lib, &["codex", "claude_code", "antigravity"], 12);
+    let catalog = build_large_catalog(&lib, 12);
+    Manifest {
+        agents: ["codex".into(), "claude_code".into(), "antigravity".into()].into(),
+        ..Manifest::default()
+    }
+    .save(&proj, &[])
+    .unwrap();
     let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(write_core_registry(tmp.path(), 10));
 
@@ -910,7 +930,6 @@ fn app_state_key_handling_search_filters_and_revised_confirmation() {
         "skill-000".into(),
         Some(true),
     );
-    confirm_initialization(&mut app);
     assert!(app.project.state().effective_enabled.contains("skill-000"));
     let local_md = proj.join(".agents/skills/skill-000/SKILL.md");
     fs::write(&local_md, "# Modified v1\n").unwrap();
@@ -954,7 +973,7 @@ fn tui_applies_item_and_agent_toggles_before_quitting() {
     let tmp = TempDir::new().unwrap();
     let proj = tmp.path().join("proj");
     fs::create_dir(&proj).unwrap();
-    let catalog = build_large_catalog(&tmp.path().join("lib"), &["codex", "claude_code"], 12);
+    let catalog = build_large_catalog(&tmp.path().join("lib"), 12);
     let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(write_core_registry(tmp.path(), 10));
 
@@ -967,8 +986,13 @@ fn tui_applies_item_and_agent_toggles_before_quitting() {
     assert_eq!(fs::read_dir(&proj).unwrap().count(), 0);
     handle_key_event(&mut app, key(KeyCode::Char(' '))); // enable Core
     confirm_initialization(&mut app);
+    app.apply_change(Request::batch([
+        Request::enable_agents(["codex", "claude_code"]),
+        Request::disable_agents(["antigravity"]),
+    ]));
     assert_eq!(
         Manifest::load(&proj)
+            .unwrap()
             .unwrap()
             .presets
             .keys()
@@ -981,6 +1005,7 @@ fn tui_applies_item_and_agent_toggles_before_quitting() {
     assert_eq!(
         Manifest::load(&proj)
             .unwrap()
+            .unwrap()
             .skills
             .disabled_keys()
             .collect::<Vec<_>>(),
@@ -989,7 +1014,7 @@ fn tui_applies_item_and_agent_toggles_before_quitting() {
     handle_key_event(&mut app, ctrl_key('1')); // disable codex
     handle_key_event(&mut app, ctrl_key('9')); // out-of-range agent index is a no-op
     assert_eq!(
-        Manifest::load(&proj).unwrap().agents,
+        Manifest::load(&proj).unwrap().unwrap().agents,
         ["claude_code".into()].into()
     );
     assert!(proj.join(".claude/skills/skill-001").is_symlink());
@@ -1001,7 +1026,7 @@ fn tui_applies_item_and_agent_toggles_before_quitting() {
     assert_eq!(app.view_mode, ViewMode::Preview);
     handle_key_event(&mut app, ctrl_key('1'));
     assert_eq!(
-        Manifest::load(&proj).unwrap().agents,
+        Manifest::load(&proj).unwrap().unwrap().agents,
         ["claude_code".into(), "codex".into()].into()
     );
     assert!(proj.join(".codex/skills/skill-001").is_symlink());
@@ -1015,12 +1040,17 @@ fn repair_key_also_repairs_unrelated_missing_links() {
     let tmp = TempDir::new().unwrap();
     let proj = tmp.path().join("proj");
     fs::create_dir(&proj).unwrap();
-    let catalog = build_large_catalog(&tmp.path().join("lib"), &["codex", "claude_code"], 12);
+    let catalog = build_large_catalog(&tmp.path().join("lib"), 12);
+    Manifest {
+        agents: ["codex".into(), "claude_code".into()].into(),
+        ..Manifest::default()
+    }
+    .save(&proj, &[])
+    .unwrap();
     let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(write_core_registry(tmp.path(), 10));
 
     handle_key_event(&mut app, key(KeyCode::Char(' '))); // enable Core
-    confirm_initialization(&mut app);
     let first = proj.join(".claude/skills/skill-000");
     let second = proj.join(".claude/skills/skill-001");
     fs::remove_file(&first).unwrap();
@@ -1047,7 +1077,7 @@ fn terminal_restore_resets_active_flag_and_cold_start_under_150ms() {
     let proj = tmp.path().join("proj");
     let lib = tmp.path().join("lib");
     fs::create_dir_all(&proj).unwrap();
-    let catalog = build_large_catalog(&lib, &["codex", "claude_code", "antigravity"], 120);
+    let catalog = build_large_catalog(&lib, 120);
 
     let start = Instant::now();
     let app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
@@ -1072,7 +1102,7 @@ fn virtual_other_group_is_non_selectable_and_distinctly_colored() {
     fs::create_dir_all(&proj).unwrap();
 
     // 12 skills: skill-000..skill-009 in "Core", skill-010..skill-011 uncovered ("Other").
-    let catalog = build_large_catalog(&lib, &["codex"], 12);
+    let catalog = build_large_catalog(&lib, 12);
     let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(write_core_registry(tmp.path(), 10));
 
@@ -1182,8 +1212,14 @@ fn status_line_explains_selected_preset_skill_agent_and_empty_state() {
     let lib = tmp.path().join("lib");
     fs::create_dir_all(&proj).unwrap();
 
-    let catalog = build_large_catalog(&lib, &["codex", "claude_code"], 12);
+    let catalog = build_large_catalog(&lib, 12);
 
+    Manifest {
+        agents: ["codex".into(), "claude_code".into()].into(),
+        ..Manifest::default()
+    }
+    .save(&proj, &[])
+    .unwrap();
     let mut app = AppState::new_with_protected(&proj, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(write_core_registry(tmp.path(), 10));
 
@@ -1227,7 +1263,6 @@ fn status_line_explains_selected_preset_skill_agent_and_empty_state() {
 
     // 4. Enable Core preset -> Preset status shows Enabled, skill-000 shows Enabled (In Sync) + preset
     app.apply_change(Request::enable_presets(["Core"]));
-    confirm_initialization(&mut app);
     app.selected_idx = 0;
     let row = status_row(&app);
     assert!(row.contains("Preset Core"), "got: {row}");
@@ -1374,7 +1409,7 @@ fn status_line_explains_selected_preset_skill_agent_and_empty_state() {
         "got: {toggled_agents}"
     );
 
-    // Without host executables the controls still show every supported agent.
+    // An empty catalog still shows every supported agent.
     let empty_app = AppState::new_with_protected(&proj, Registry::default(), None, vec![]).unwrap();
     let empty_buf = render_to_test_buffer(&empty_app, 100, 24);
     let empty_agents = row_text(&empty_buf, empty_buf.area.height - 4);
@@ -1439,9 +1474,12 @@ env = { CLI_KEY = "HOST_CLI_KEY" }
     )
     .unwrap();
 
-    let catalog = build_large_catalog(&lib, &["codex"], 2);
+    let catalog = build_large_catalog(&lib, 2);
 
-    let mut manifest = Manifest::new(catalog.installed_agents.clone());
+    let mut manifest = Manifest {
+        agents: ["codex".into()].into(),
+        ..Manifest::default()
+    };
     manifest.presets.insert(
         "Search Kit".into(),
         agent_env::project::PresetMembership {
@@ -1532,7 +1570,7 @@ env = { CLI_KEY = "HOST_CLI_KEY" }
 
     // Toggling Core preset enables both its skills and MCP servers under one name!
     handle_key_event(&mut app, key(KeyCode::Char(' ')));
-    let saved_manifest = Manifest::load(&proj).unwrap();
+    let saved_manifest = Manifest::load(&proj).unwrap().unwrap();
     assert_eq!(
         saved_manifest
             .presets
@@ -1610,15 +1648,11 @@ command = "broken-bin"
     .unwrap();
     fs::write(
         project.join(".agent-env.toml"),
-        "version = 1\n[mcps]\nlive_srv = true\n",
+        "version = 1\n[mcps]\nlive_srv = true\n[agents]\ncodex = true\n",
     )
     .unwrap();
 
-    // Provide codex so enabled server is in sync rather than NoTarget.
-    let catalog = Registry {
-        installed_agents: ["codex".into()].into(),
-        ..Registry::default()
-    };
+    let catalog = Registry::default();
     let mut app = AppState::new_with_protected(&project, catalog, None, vec![]).unwrap();
     app.set_mcp_registry_path(registry_path);
 

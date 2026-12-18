@@ -34,8 +34,6 @@ pub const MCPS_DIR: &str = "mcps";
 /// Shared skills, server definitions and preset membership.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Registry {
-    /// Defaults for projects without a manifest. Existing selections are independent of installation.
-    pub installed_agents: crate::agent::InstalledAgents,
     pub skills: BTreeMap<String, Skill>,
     /// MCP server definitions keyed by their unique name (matching `mcps/<name>.toml`).
     pub mcp_servers: BTreeMap<String, McpServer>,
@@ -61,7 +59,6 @@ impl Registry {
             RegistryLoad::Loaded(shared) => {
                 let definitions = Arc::make_mut(shared);
                 definitions.skills = self.skills;
-                definitions.installed_agents = self.installed_agents;
                 Arc::clone(shared)
             }
             RegistryLoad::Absent | RegistryLoad::Failed(_) => {

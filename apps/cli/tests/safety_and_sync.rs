@@ -19,7 +19,6 @@ use agent_env_cli::tui::app::{AppState, ModalState};
 fn sync_dry_run_previews_changes_without_writing() {
     let ws = common::TestWorkspace::new();
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([ws.add_central_skill("review", "# Central\n")]),
         ..Registry::default()
     };
@@ -90,7 +89,6 @@ fn sync_dry_run_previews_changes_without_writing() {
 fn sync_dry_run_reports_hard_blockers_even_with_force() {
     let ws = common::TestWorkspace::new();
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([ws.add_central_skill("review", "# Central\n")]),
         ..Registry::default()
     };
@@ -123,7 +121,6 @@ fn acceptance_2_missing_preset_safeguards() {
     let s_jeffrey = ws.add_central_skill("jeff-skill", "# Jeff\n");
 
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([s_best.clone(), s_review.clone(), s_jeffrey.clone()]),
         ..Registry::default()
     };
@@ -138,7 +135,10 @@ skills = ["jeff-skill"]
     );
 
     // Enable gitignore = true, Rust, Jeffrey, and disable rust-review; plus an Unmanaged local skill.
-    let m = Manifest::new(catalog.installed_agents);
+    let m = Manifest {
+        agents: ws.default_installed_agents(),
+        ..Manifest::default()
+    };
     m.save(&ws.project, &[]).unwrap();
 
     assert!(
@@ -154,7 +154,6 @@ skills = ["jeff-skill"]
 
     // Remove Rust from local registry
     let catalog_missing_rust = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([s_jeffrey]),
         ..Registry::default()
     };
@@ -191,7 +190,7 @@ skills = ["jeff-skill"]
     assert!(!ws.project.join(".agents/skills/jeff-skill").exists());
 
     // (b) rust-review remains preserved in [skills] disabled
-    let manifest = Manifest::load(&ws.project).unwrap();
+    let manifest = Manifest::load(&ws.project).unwrap().unwrap();
     assert!(manifest.skills.is_disabled("rust-review"));
 
     // (c) .gitignore retains entries for preserved copies, symlinks, state ledger, and lock file;
@@ -232,6 +231,7 @@ skills = ["jeff-skill"]
     assert!(
         Manifest::load(&ws.project)
             .unwrap()
+            .unwrap()
             .skills
             .is_disabled("rust-best-practices")
     );
@@ -239,7 +239,6 @@ skills = ["jeff-skill"]
     // Restore Rust with rust-extra added
     let s_extra = ws.add_central_skill("rust-extra", "# Extra\n");
     let restored = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([s_best, s_review, s_extra]),
         ..Registry::default()
     };
@@ -261,7 +260,7 @@ skills = ["rust-best-practices", "rust-review", "rust-extra"]
         &ws.project,
         &restored,
         loaded_reg.as_ref(),
-        &Manifest::load(&ws.project).unwrap(),
+        &Manifest::load(&ws.project).unwrap().unwrap(),
         &StateLedger::load(&ws.project).unwrap(),
     )
     .unwrap();
@@ -285,7 +284,6 @@ skills = ["rust-best-practices", "rust-review", "rust-extra"]
 
     // Preset drops rust-extra. Sync preserves it until membership is refreshed.
     let dropped = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([ws.add_central_skill("rust-best-practices", "# Best\n")]),
         ..Registry::default()
     };
@@ -309,7 +307,6 @@ fn acceptance_3_embedded_git_protection() {
     let ws = common::TestWorkspace::new();
     let s = ws.add_central_skill("git-skill", "# V1\n");
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([s]),
         ..Registry::default()
     };
@@ -361,14 +358,16 @@ fn acceptance_7_unmanaged_collision_vs_fresh_clone_adoption() {
     let ws = common::TestWorkspace::new();
     let review = ws.add_central_skill("review", "# Central\n");
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([review]),
         ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
 
     // Pre-populate manifest with `review` enabled
-    let mut m = Manifest::new(catalog.installed_agents);
+    let mut m = Manifest {
+        agents: ws.default_installed_agents(),
+        ..Manifest::default()
+    };
     m.skills.enable("review");
     m.save(&ws.project, &[]).unwrap();
 
@@ -403,7 +402,6 @@ fn acceptance_8_resolved_path_containment_even_with_force() {
     let ws = common::TestWorkspace::new();
     let foo = ws.add_central_skill("foo", "# Foo\n");
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([foo]),
         ..Registry::default()
     };
@@ -433,7 +431,6 @@ fn acceptance_9_unconditional_missing_source_blocker() {
     let ws = common::TestWorkspace::new();
     let a = ws.add_central_skill("skill-a", "# A\n");
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([a]),
         ..Registry::default()
     };
@@ -461,7 +458,6 @@ fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() 
     let ws = common::TestWorkspace::new();
     let s = ws.add_central_skill("s", "# S\n");
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([s]),
         ..Registry::default()
     };
@@ -475,7 +471,7 @@ fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() 
             .success()
     );
     assert!(ws.run_cli(&["enable", "s"]).status.success());
-    let m1 = Manifest::load(&ws.project).unwrap();
+    let m1 = Manifest::load(&ws.project).unwrap().unwrap();
     assert!(m1.skills.is_empty());
 
     assert!(ws.run_cli(&["preset", "disable", "P"]).status.success());
@@ -484,15 +480,27 @@ fn acceptance_10_effective_set_enable_idempotency_and_stale_override_recovery() 
     // (b) User disabled s under P, then preset removes s from P -> stale override
     assert!(ws.run_cli(&["preset", "enable", "P"]).status.success());
     assert!(ws.run_cli(&["disable", "s"]).status.success());
-    assert!(Manifest::load(&ws.project).unwrap().skills.is_disabled("s"));
+    assert!(
+        Manifest::load(&ws.project)
+            .unwrap()
+            .unwrap()
+            .skills
+            .is_disabled("s")
+    );
 
     ws.write_presets("version = 1\n[presets.P]\n");
 
     assert!(ws.run_cli(&["enable", "s"]).status.success());
-    assert!(Manifest::load(&ws.project).unwrap().skills.is_empty());
+    assert!(
+        Manifest::load(&ws.project)
+            .unwrap()
+            .unwrap()
+            .skills
+            .is_empty()
+    );
     assert!(ws.run_cli(&["preset", "enable", "P"]).status.success());
     assert!(ws.run_cli(&["enable", "s"]).status.success());
-    let m2 = Manifest::load(&ws.project).unwrap();
+    let m2 = Manifest::load(&ws.project).unwrap().unwrap();
     assert!(!m2.skills.is_disabled("s"));
     assert!(m2.skills.is_enabled("s"));
     assert!(ws.project.join(".agents/skills/s").is_dir());
@@ -504,7 +512,6 @@ fn acceptance_11_all_or_nothing_preflight_and_tui_cancel() {
     let s1 = ws.add_central_skill("s1", "# S1\n");
     let s2 = ws.add_central_skill("s2", "# S2\n");
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([s1, s2]),
         ..Registry::default()
     };
@@ -552,13 +559,15 @@ fn acceptance_12_obsolete_links_unmanaged_preservation_and_final_skill_gitignore
 
     let s = ws.add_central_skill("alpha", "# Alpha\n");
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([s]),
         ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
 
-    let m = Manifest::new(catalog.installed_agents);
+    let m = Manifest {
+        agents: ws.default_installed_agents(),
+        ..Manifest::default()
+    };
     m.save(&ws.project, &[]).unwrap();
 
     assert!(ws.run_cli(&["enable", "alpha"]).status.success());
@@ -609,7 +618,6 @@ fn gitignore_stays_synced_with_subsequent_changes_until_removed() {
     let s1 = ws.add_central_skill("alpha", "alpha-v1");
     let s2 = ws.add_central_skill("beta", "beta-v1");
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([s1, s2]),
         ..Registry::default()
     };
@@ -617,7 +625,7 @@ fn gitignore_stays_synced_with_subsequent_changes_until_removed() {
 
     // Default `gitignore = true` automatically creates and populates `.gitignore` on first enable.
     assert!(ws.run_cli(&["--force", "enable", "alpha"]).status.success());
-    assert!(Manifest::load(&ws.project).unwrap().gitignore);
+    assert!(Manifest::load(&ws.project).unwrap().unwrap().gitignore);
     let gi1 = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
     assert!(gi1.contains("/.agents/skills/alpha/"));
     assert!(!gi1.contains("/.agents/skills/beta/"));
@@ -631,7 +639,7 @@ fn gitignore_stays_synced_with_subsequent_changes_until_removed() {
 
     // Even if `gitignore = false` in `.agent-env.toml` while a managed block exists,
     // subsequent mutations keep the managed block in sync.
-    let mut m = Manifest::load(&ws.project).unwrap();
+    let mut m = Manifest::load(&ws.project).unwrap().unwrap();
     m.gitignore = false;
     m.save(&ws.project, &[]).unwrap();
 
@@ -643,7 +651,7 @@ fn gitignore_stays_synced_with_subsequent_changes_until_removed() {
     // `agent-env gitignore --remove` strips the block and sets `gitignore = false`;
     // subsequent mutations no longer touch `.gitignore`.
     assert!(ws.run_cli(&["gitignore", "--remove"]).status.success());
-    assert!(!Manifest::load(&ws.project).unwrap().gitignore);
+    assert!(!Manifest::load(&ws.project).unwrap().unwrap().gitignore);
     let gi4 = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
     assert!(!gi4.contains("agent-env managed"));
 
@@ -654,7 +662,7 @@ fn gitignore_stays_synced_with_subsequent_changes_until_removed() {
 
     // Running `agent-env gitignore` re-enables `gitignore = true` and repopulates `.gitignore`.
     assert!(ws.run_cli(&["gitignore"]).status.success());
-    assert!(Manifest::load(&ws.project).unwrap().gitignore);
+    assert!(Manifest::load(&ws.project).unwrap().unwrap().gitignore);
     let gi6 = fs::read_to_string(ws.project.join(".gitignore")).unwrap();
     assert!(gi6.contains("/.agents/skills/alpha/"));
     assert!(gi6.contains("/.agents/skills/beta/"));
@@ -664,7 +672,6 @@ fn gitignore_stays_synced_with_subsequent_changes_until_removed() {
 fn focused_enable_repairs_clean_drift_but_defers_unrelated_edit_loss_even_with_force() {
     let ws = common::TestWorkspace::new();
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills(
             ["first", "edited", "clean"].map(|name| ws.add_central_skill(name, "# Central")),
         ),
@@ -697,8 +704,9 @@ fn focused_enable_repairs_clean_drift_but_defers_unrelated_edit_loss_even_with_f
 #[test]
 fn new_installations_wait_for_project_opt_in_for_skills_and_mcp() {
     let ws = common::TestWorkspace::new();
+    let installed = ["codex".into()].into();
+    ws.install_agent_stubs(&installed);
     let catalog = Registry {
-        installed_agents: ["codex".into()].into(),
         skills: Registry::index_skills([ws.add_central_skill("review", "# Review")]),
         ..Registry::default()
     };
@@ -715,14 +723,14 @@ fn new_installations_wait_for_project_opt_in_for_skills_and_mcp() {
             String::from_utf8_lossy(&output.stderr)
         );
     };
-    let agents = || Manifest::load(&ws.project).unwrap().agents;
+    let agents = || Manifest::load(&ws.project).unwrap().unwrap().agents;
     run(&["init", "--force"]);
-    assert_eq!(agents(), catalog.installed_agents);
+    assert_eq!(agents(), installed);
     ws.install_agent_stubs(&ws.default_installed_agents());
     run(&["init"]);
     run(&["enable", "review", "tool"]);
     run(&["sync"]);
-    assert_eq!(agents(), catalog.installed_agents);
+    assert_eq!(agents(), installed);
     assert!(ws.project.join(".codex/skills/review").is_symlink());
     assert!(ws.project.join(".codex/config.toml").is_file());
     let link = ws.project.join(".claude/skills/review");
@@ -769,6 +777,7 @@ fn new_installations_wait_for_project_opt_in_for_skills_and_mcp() {
 #[test]
 fn first_selection_with_no_installed_agents_keeps_future_agents_disabled() {
     let ws = common::TestWorkspace::new();
+    ws.install_agent_stubs(&Default::default());
     ws.write_catalog_cli(&Registry {
         skills: Registry::index_skills([ws.add_central_skill("review", "# Review")]),
         ..Registry::default()
@@ -781,7 +790,13 @@ fn first_selection_with_no_installed_agents_keeps_future_agents_disabled() {
     assert!(Manifest::path_in(&ws.project).is_file());
     ws.install_agent_stubs(&ws.default_installed_agents());
     assert!(ws.run_cli(&["sync"]).status.success());
-    assert!(Manifest::load(&ws.project).unwrap().agents.is_empty());
+    assert!(
+        Manifest::load(&ws.project)
+            .unwrap()
+            .unwrap()
+            .agents
+            .is_empty()
+    );
     assert!(ws.project.join(".agents/skills/review").is_dir());
     assert!(!ws.project.join(".codex/skills/review").is_symlink());
 }

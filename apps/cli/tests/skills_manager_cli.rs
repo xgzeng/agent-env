@@ -64,7 +64,6 @@ fn acceptance_1_preflight_uninitialized_home_and_sequential_refresh_safety() {
     let ws = common::TestWorkspace::new();
     let s1 = ws.add_central_skill("rust-best", "# Rust Best\n");
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([s1]),
         ..Registry::default()
     };

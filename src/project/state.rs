@@ -655,7 +655,6 @@ mod tests {
         fs::create_dir_all(proj.join(".claude/skills")).unwrap();
 
         let catalog = Registry {
-            installed_agents: ["antigravity".into(), "codex".into(), "claude_code".into()].into(),
             skills: Registry::index_skills([
                 make_skill(&lib, "s-in-sync", "# Sync\n"),
                 make_skill(&lib, "s-missing-dir", "# MissingDir\n"),

@@ -171,7 +171,6 @@ pub fn load_catalog_with_paths(home: &Path, cli_path: &Path) -> Result<Registry>
         run_cli_json(home, cli_path, &["--json", "skills", "list"])?;
 
     Ok(Registry {
-        installed_agents: crate::agent::detect_installed(),
         skills: Registry::index_skills(skills.into_iter().map(Skill::from)),
         ..Registry::default()
     })

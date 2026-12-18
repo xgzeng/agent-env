@@ -221,9 +221,14 @@ Run a live MCP client handshake (`initialize` and `tools/list` when advertised)
 against configured MCP servers using the official `rmcp` client SDK:
 
 - With no arguments, checks every MCP server effectively enabled in the
-  resolved project's `.agent-env.toml`.
+  resolved project's `.agent-env.toml`. A missing manifest causes a nonzero exit
+  and an error showing the expected path. Run `agent-env init` in that directory
+  to initialize the project. An existing manifest with no enabled servers
+  produces an informational message and exits successfully with a valid registry.
 - With `--all`, checks every server defined in the per-user MCP registry.
 - With `<ID>...`, checks the specified registry server IDs.
+
+Both `--all` and explicit IDs work without a project manifest.
 
 `--timeout <SECONDS>` sets the per-server timeout (default `10`). Multiple
 servers are probed concurrently and reported in order with server info, tool
@@ -266,7 +271,8 @@ agent-env init [--force]
 ```
 
 Create a minimal `.agent-env.toml` if the project does not already have
-one. The initial manifest enables all currently installed agents and managed
+one. For a new project, agent-env detects supported agent executables on
+the process and login-shell `PATH`. It enables those agents and managed
 `.gitignore` updates, with no skills, presets or MCP servers selected.
 The same agent defaults apply when the first selection creates the manifest.
 Installing an agent later leaves the selection unchanged. Enable it explicitly

@@ -673,7 +673,6 @@ mod tests {
             }
         };
         Registry {
-            installed_agents: ["codex".into(), "claude_code".into()].into(),
             skills: Registry::index_skills([
                 make("skill-a", "# A v1\n"),
                 make("skill-b", "# B v1\n"),
@@ -772,7 +771,7 @@ mod tests {
             &proj,
             &catalog,
             None,
-            &Manifest::load(&proj).unwrap(),
+            &Manifest::load(&proj).unwrap().unwrap(),
             &StateLedger::load(&proj).unwrap(),
         )
         .unwrap();
@@ -832,7 +831,7 @@ mod tests {
             &proj,
             &catalog,
             None,
-            &Manifest::load(&proj).unwrap(),
+            &Manifest::load(&proj).unwrap().unwrap(),
             &StateLedger::load(&proj).unwrap(),
         )
         .unwrap();
@@ -938,6 +937,12 @@ mod tests {
         fs::create_dir_all(&proj).unwrap();
         let catalog = make_catalog(&lib);
 
+        Manifest {
+            agents: ["codex".into(), "claude_code".into()].into(),
+            ..Manifest::default()
+        }
+        .save(&proj, &[])
+        .unwrap();
         // Deploy skill-a with codex and claude_code active
         let plan = plan_mutation_with_protected(
             &proj,

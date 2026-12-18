@@ -46,7 +46,6 @@ fn acceptance_4_concurrency_locked_replay_and_tui_re_preflight() {
     let s_a = ws.add_central_skill("skill-a", "# A\n");
     let s_b = ws.add_central_skill("skill-b", "# B\n");
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([s_a, s_b]),
         ..Registry::default()
     };
@@ -63,7 +62,7 @@ fn acceptance_4_concurrency_locked_replay_and_tui_re_preflight() {
         o1.status.success() || o2.status.success(),
         "at least one concurrent caller must succeed"
     );
-    let final_manifest = Manifest::load(&ws.project).unwrap();
+    let final_manifest = Manifest::load(&ws.project).unwrap().unwrap();
     if o1.status.success() {
         assert!(final_manifest.skills.is_enabled("skill-a"));
     }
@@ -76,10 +75,11 @@ fn acceptance_4_concurrency_locked_replay_and_tui_re_preflight() {
     let sa = ws2.add_central_skill("skill-a", "# A\n");
     let sb = ws2.add_central_skill("skill-b", "# B\n");
     let cat2 = Registry {
-        installed_agents: ws2.default_installed_agents(),
         skills: Registry::index_skills([sa, sb]),
         ..Registry::default()
     };
+    // Both processes must start from the same agent defaults for an independent edit.
+    ws2.install_agent_stubs(&agent_env::agent::detect_installed());
     ws2.write_catalog_cli(&cat2);
 
     let plan_b = plan_mutation_with_protected(
@@ -111,12 +111,14 @@ fn acceptance_4_concurrency_locked_replay_and_tui_re_preflight() {
     assert!(
         Manifest::load(&ws2.project)
             .unwrap()
+            .unwrap()
             .skills
             .is_enabled("skill-a")
     );
 
     assert!(
         Manifest::load(&ws2.project)
+            .unwrap()
             .unwrap()
             .skills
             .is_enabled("skill-b")
@@ -128,7 +130,6 @@ fn acceptance_4_concurrency_locked_replay_and_tui_re_preflight() {
     let sa3 = ws3.add_central_skill("skill-a", "# A\n");
     let sb3 = ws3.add_central_skill("skill-b", "# B\n");
     let cat3 = Registry {
-        installed_agents: ws3.default_installed_agents(),
         skills: Registry::index_skills([sa3, sb3]),
         ..Registry::default()
     };
@@ -184,6 +185,7 @@ fn acceptance_4_concurrency_locked_replay_and_tui_re_preflight() {
     assert!(
         Manifest::load(&ws3.project)
             .unwrap()
+            .unwrap()
             .presets
             .contains_key("P")
     );
@@ -204,7 +206,6 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_staging_and_manifest_first() {
     let s1 = ws.add_central_skill("s1", "# S1 v1\n");
     let s2 = ws.add_central_skill("s2", "# S2 v1\n");
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([s1, s2]),
         ..Registry::default()
     };
@@ -216,7 +217,10 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_staging_and_manifest_first() {
     let p_enable = plan_mutation_with_registry_and_protected(
         &ws.project,
         &catalog,
-        &Request::enable_presets(["P"]),
+        &Request::batch([
+            Request::enable_agents(["codex"]),
+            Request::enable_presets(["P"]),
+        ]),
         Some(&reg_path),
         &[],
     )
@@ -341,7 +345,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_staging_and_manifest_first() {
         &ws.project,
         &catalog,
         loaded_reg.as_ref(),
-        &Manifest::load(&ws.project).unwrap(),
+        &Manifest::load(&ws.project).unwrap().unwrap(),
         &StateLedger::load(&ws.project).unwrap(),
     )
     .unwrap();
@@ -391,7 +395,7 @@ fn acceptance_5_and_6_crash_recovery_mid_swap_staging_and_manifest_first() {
         &ws.project,
         &catalog,
         loaded_reg.as_ref(),
-        &Manifest::load(&ws.project).unwrap(),
+        &Manifest::load(&ws.project).unwrap().unwrap(),
         &StateLedger::load(&ws.project).unwrap(),
     )
     .unwrap();
@@ -506,11 +510,11 @@ fn mcp_retries_before_and_after_native_rename_without_losing_ownership() {
             "example",
             "version = 1\ntransport = \"stdio\"\ncommand = \"fixture-command\"\n",
         );
-        let catalog = agent_env::registry::Registry {
-            installed_agents: ["codex".into()].into_iter().collect(),
-            ..Default::default()
+        let catalog = Registry::default();
+        let mut manifest = Manifest {
+            agents: ["codex".into()].into(),
+            ..Manifest::default()
         };
-        let mut manifest = Manifest::new(catalog.installed_agents.clone());
         manifest.mcps.enable("example");
         manifest.save(&ws.project, &[]).unwrap();
         ws.write_catalog_cli(&catalog);
@@ -627,11 +631,11 @@ fn mcp_relinquishes_one_conflict_and_keeps_the_other_completed_entry() {
         "second",
         "version = 1\ntransport = \"stdio\"\ncommand = \"second-command\"\n",
     );
-    let catalog = agent_env::registry::Registry {
-        installed_agents: ["codex".into()].into_iter().collect(),
-        ..Default::default()
+    let catalog = Registry::default();
+    let mut manifest = Manifest {
+        agents: ["codex".into()].into(),
+        ..Manifest::default()
     };
-    let mut manifest = Manifest::new(catalog.installed_agents.clone());
     manifest.mcps.enable("first");
     manifest.mcps.enable("second");
     manifest.save(&ws.project, &[]).unwrap();
@@ -751,7 +755,10 @@ fn mcp_merges_unrelated_changes_made_before_the_second_file_write() {
         "example",
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     );
-    let mut manifest = Manifest::new(ws.default_installed_agents());
+    let mut manifest = Manifest {
+        agents: ws.default_installed_agents(),
+        ..Manifest::default()
+    };
     manifest.mcps.enable("example");
     let first_plan = plan(&ws.project, &registry, &manifest, &[]);
     assert_eq!(first_plan.files.len(), 2);
@@ -804,7 +811,10 @@ fn mcp_retry_requires_fresh_approval_without_persisting_native_credentials() {
         "version = 1\ntransport = 'http'\nurl = 'https://example.test/mcp'\n",
     );
     let lock = acquire_lock(&ws.project);
-    let mut manifest = Manifest::new(["codex".into()].into());
+    let mut manifest = Manifest {
+        agents: ["codex".into()].into(),
+        ..Manifest::default()
+    };
     manifest.mcps.enable("remote");
     let first = plan(&ws.project, &registry, &manifest, &[]);
     assert!(
@@ -883,7 +893,10 @@ fn mcp_recovers_managed_update_and_can_relinquish_a_deleted_entry() {
             &format!("version = 1\ntransport = 'stdio'\ncommand = '{command}'\n"),
         );
     };
-    let mut manifest = Manifest::new(["codex".into()].into());
+    let mut manifest = Manifest {
+        agents: ["codex".into()].into(),
+        ..Manifest::default()
+    };
     manifest.mcps.enable("example");
     let native = ws.project.join(".codex/config.toml");
     set_definition("first");
@@ -984,12 +997,14 @@ fn combined_workspace_and_mcp_cli_contend_and_retry_completes_both_domains() {
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     );
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([ws.add_central_skill("skill-a", "# Skill")]),
         ..Registry::default()
     };
     ws.write_catalog_cli(&catalog);
-    let mut manifest = Manifest::new(catalog.installed_agents.clone());
+    let mut manifest = Manifest {
+        agents: ws.default_installed_agents(),
+        ..Manifest::default()
+    };
     manifest.mcps.enable("example");
     manifest.save(&ws.project, &[]).unwrap();
     let request = Request::enable_skills(["skill-a"]);
@@ -1059,11 +1074,13 @@ fn combined_partial_result_preserves_committed_skills_and_reports_pending_mcp() 
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     );
     let catalog = Registry {
-        installed_agents: ws.default_installed_agents(),
         skills: Registry::index_skills([ws.add_central_skill("skill-a", "# Skill")]),
         ..Registry::default()
     };
-    let mut manifest = Manifest::new(catalog.installed_agents.clone());
+    let mut manifest = Manifest {
+        agents: ws.default_installed_agents(),
+        ..Manifest::default()
+    };
     manifest.mcps.enable("example");
     manifest.save(&ws.project, &[]).unwrap();
     let request = Request::enable_skills(["skill-a"]);
@@ -1139,7 +1156,10 @@ fn mcp_staging_keeps_unrelated_credentials_private_and_preserves_native_restrict
         "example",
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     );
-    let mut manifest = Manifest::new(["codex".into()].into());
+    let mut manifest = Manifest {
+        agents: ["codex".into()].into(),
+        ..Manifest::default()
+    };
     manifest.mcps.enable("example");
     let native = ws.project.join(".codex/config.toml");
     fs::create_dir(native.parent().unwrap()).unwrap();
@@ -1221,8 +1241,8 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
         "example",
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     );
+    ws.install_agent_stubs(&["codex".into()].into());
     let catalog = Registry {
-        installed_agents: ["codex".into()].into_iter().collect(),
         skills: Registry::index_skills([ws.add_central_skill("skill-a", "# Skill")]),
         ..Registry::default()
     };
@@ -1248,7 +1268,7 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
         String::from_utf8(result.stdout).unwrap()
     };
     run(&["--force", "enable", "skill-a"]);
-    let mut manifest = Manifest::load(&ws.project).unwrap();
+    let mut manifest = Manifest::load(&ws.project).unwrap().unwrap();
     manifest.mcps.enable("example");
     manifest.save(&ws.project, &[]).unwrap();
     let preview = plan(&ws.project, &registry, &manifest, &[]);
@@ -1329,10 +1349,7 @@ fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
 
         let registry = ws.home.join(".config/agent-env");
         common::write_presets_file(&registry, "version = 1\n");
-        let catalog = Registry {
-            installed_agents: ws.default_installed_agents(),
-            ..Registry::default()
-        };
+        let catalog = Registry::default();
         ws.write_catalog_cli(&catalog);
         let mut state = State::default();
         let hash = Fingerprint::from_bytes(b"fixture");
@@ -1403,10 +1420,7 @@ fn focused_mcp_repair_defers_unrelated_conflicts() {
     use agent_env::project::exec::commit_mutation;
 
     let ws = common::TestWorkspace::new();
-    let catalog = Registry {
-        installed_agents: ["codex".into()].into_iter().collect(),
-        ..Default::default()
-    };
+    let catalog = Registry::default();
     let registry = ws.home.join("agent-env");
     common::write_server_file(
         &registry,
@@ -1418,7 +1432,10 @@ fn focused_mcp_repair_defers_unrelated_conflicts() {
         "second",
         "version = 1\ntransport = \"stdio\"\ncommand = \"fixture-second\"\n",
     );
-    let mut manifest = Manifest::new(catalog.installed_agents.clone());
+    let mut manifest = Manifest {
+        agents: ["codex".into()].into(),
+        ..Manifest::default()
+    };
     manifest.mcps.enable("first");
     manifest.mcps.enable("second");
     manifest.save(&ws.project, &[]).unwrap();
@@ -1477,6 +1494,7 @@ fn focused_mcp_repair_defers_unrelated_conflicts() {
     assert_eq!(read_entries()["second"], second);
     assert_eq!(
         Manifest::load(&ws.project)
+            .unwrap()
             .unwrap()
             .mcps
             .enabled_keys()

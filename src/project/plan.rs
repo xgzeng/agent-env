@@ -170,9 +170,12 @@ impl ProjectSnapshot {
         registry: Option<(&Path, registry::RegistryLoad)>,
         protected: &[PathBuf],
     ) -> Result<Self> {
-        let existing = Manifest::load_existing(root)?;
+        let existing = Manifest::load(root)?;
         let manifest_exists = existing.is_some();
-        let manifest = existing.unwrap_or_else(|| Manifest::new(catalog.installed_agents.clone()));
+        let manifest = existing.unwrap_or_else(|| Manifest {
+            agents: crate::agent::detect_installed(),
+            ..Manifest::new()
+        });
         let super::ledger::DeploymentState {
             skills: ledger,
             mcp,
@@ -827,7 +830,6 @@ mod tests {
             }
         };
         Registry {
-            installed_agents: ["codex".into()].into(),
             skills: Registry::index_skills([
                 make("rust-best", "# Best\n"),
                 make("rust-review", "# Review\n"),
@@ -1035,7 +1037,10 @@ mod tests {
         );
 
         // UpdateSkills targets only requested outdated skill
-        let mut m_out = Manifest::new(catalog.installed_agents.clone());
+        let mut m_out = Manifest {
+            agents: ["codex".into()].into(),
+            ..Manifest::default()
+        };
         m_out.skills.enable("rust-best");
         m_out.skills.enable("standalone");
         m_out.save(&proj, &[]).unwrap();

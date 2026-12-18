@@ -160,7 +160,6 @@ impl TestWorkspace {
 
     /// Writes an executable shell fixture serving `catalog` to `self.cli_script`.
     pub fn write_catalog_cli(&self, catalog: &Registry) {
-        self.install_agent_stubs(&catalog.installed_agents);
         let skills_json = serde_json::Value::Array(
             catalog
                 .skills

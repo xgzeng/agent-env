@@ -409,28 +409,35 @@ fn check_mcp(
     all: bool,
     timeout: std::time::Duration,
 ) -> anyhow::Result<()> {
+    let project_manifest = if !all && server_ids.is_empty() {
+        let root = resolve_project_root(project, cwd)?;
+        Some(Manifest::load(&root)?.ok_or_else(|| anyhow!(
+            "Project manifest is missing at '{}'. Run `agent-env init` in the project directory or pass server IDs or --all.",
+            Manifest::path_in(&root).display()
+        ))?)
+    } else {
+        None
+    };
     let path = registry::default_dir()?;
     let Some(reg) = registry::load(&path)? else {
         return Err(anyhow!("MCP registry is missing at '{}'", path.display()));
     };
 
-    let targets: Vec<String> = if all {
-        if reg.mcp_servers.is_empty() {
-            println!("No MCP servers configured in registry.");
-            return Ok(());
-        }
-        reg.mcp_servers.keys().cloned().collect()
-    } else if !server_ids.is_empty() {
-        server_ids.to_vec()
-    } else {
-        let project_root = resolve_project_root(project, cwd)?;
-        let manifest = Manifest::load(&project_root)?;
+    let targets: Vec<String> = if let Some(manifest) = project_manifest {
         let selection = manifest.mcp_selection(&reg);
         if selection.enabled_servers.is_empty() {
             println!("No MCP servers enabled for this project. Pass server IDs or --all.");
             return Ok(());
         }
         selection.enabled_servers.into_iter().collect()
+    } else if all {
+        if reg.mcp_servers.is_empty() {
+            println!("No MCP servers configured in registry.");
+            return Ok(());
+        }
+        reg.mcp_servers.keys().cloned().collect()
+    } else {
+        server_ids.to_vec()
     };
 
     let mut to_probe: Vec<(&str, &agent_env::mcp::McpServer)> = Vec::new();

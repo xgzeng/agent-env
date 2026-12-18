@@ -313,7 +313,7 @@ fn skill_command_preserves_v2_mcp_selections() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let saved = Manifest::load(&project).unwrap();
+    let saved = Manifest::load(&project).unwrap().unwrap();
     assert_eq!(saved.version, 1);
     assert_eq!(saved.skills.enabled_keys().collect::<Vec<_>>(), ["alpha"]);
     assert_eq!(saved.presets, manifest.presets);
@@ -541,7 +541,7 @@ fn selection_matches_both_catalogs_and_unifies_presets() {
         );
         String::from_utf8(output.stdout).unwrap()
     };
-    let load = || Manifest::load(&project).unwrap();
+    let load = || Manifest::load(&project).unwrap().unwrap();
 
     assert!(!run(&["enable", "alpha", "missing"]).status.success());
     assert!(!Manifest::path_in(&project).exists());
@@ -657,7 +657,7 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
     run(&two, &["init", "--force"]);
     let one_preview = run(&one, &["preset", "enable", "tools", "uncertain"]);
     run(&two, &["enable", "original-name"]);
-    let one_manifest = Manifest::load(&one).unwrap();
+    let one_manifest = Manifest::load(&one).unwrap().unwrap();
     assert_eq!(
         one_manifest
             .presets
@@ -667,7 +667,7 @@ fn one_registry_drives_two_repositories_without_cross_project_changes() {
         ["tools", "uncertain"]
     );
     assert!(one_manifest.mcps.is_empty());
-    let two_manifest = Manifest::load(&two).unwrap();
+    let two_manifest = Manifest::load(&two).unwrap().unwrap();
     assert!(two_manifest.presets.is_empty());
     assert_eq!(
         two_manifest.mcps.enabled_keys().collect::<Vec<_>>(),
@@ -1022,6 +1022,7 @@ fn canonical_agents_keep_mcp_deployments_after_uninstall() {
     assert_eq!(
         Manifest::load(&project)
             .unwrap()
+            .unwrap()
             .presets
             .keys()
             .map(String::as_str)
@@ -1228,12 +1229,6 @@ fn cli_check_probes_mcp_servers() {
         "version = 1\ntransport = \"stdio\"\ncommand = \"true\"\n[env]\nAPI_KEY = \"AGENT_ENV_CLI_CHECK_MISSING_ENV_999\"\n",
     )
     .unwrap();
-    fs::write(
-        proj.join(".agent-env.toml"),
-        "version = 1\n[mcps]\ngood = true\n",
-    )
-    .unwrap();
-
     let run = |args: &[&str]| {
         Command::new(bin())
             .env("HOME", &home)
@@ -1245,18 +1240,14 @@ fn cli_check_probes_mcp_servers() {
             .unwrap()
     };
 
-    // Default checks project's enabled MCP servers (does not require Skills Manager)
-    let ok = run(&["check"]);
-    assert!(
-        ok.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&ok.stdout),
-        String::from_utf8_lossy(&ok.stderr)
-    );
-    let ok_out = String::from_utf8_lossy(&ok.stdout);
-    assert!(ok_out.contains("OK   [good]:"), "{ok_out}");
-    assert!(ok_out.contains("cli-mock 2.0.0"), "{ok_out}");
-    assert!(ok_out.contains("1 tool"), "{ok_out}");
+    let missing = run(&["check"]);
+    assert!(!missing.status.success());
+    let error = String::from_utf8_lossy(&missing.stderr);
+    assert!(error.contains("Project manifest is missing"), "{error}");
+    assert!(error.contains(".agent-env.toml"), "{error}");
+    assert!(error.contains("agent-env init"), "{error}");
+    assert!(missing.stdout.is_empty());
+    assert_eq!(fs::read_dir(&proj).unwrap().count(), 0);
 
     // Explicit ID check
     let explicit = run(&["check", "good", "--timeout", "5"]);
@@ -1272,6 +1263,31 @@ fn cli_check_probes_mcp_servers() {
         all_out.contains("AGENT_ENV_CLI_CHECK_MISSING_ENV_999"),
         "{all_out}"
     );
+
+    assert!(!Manifest::path_in(&proj).exists());
+    Manifest::default().save(&proj, &[]).unwrap();
+    let empty = run(&["check"]);
+    assert!(empty.status.success());
+    assert!(String::from_utf8_lossy(&empty.stdout).contains("No MCP servers enabled"));
+
+    fs::write(
+        proj.join(".agent-env.toml"),
+        "version = 1\n[mcps]\ngood = true\n",
+    )
+    .unwrap();
+
+    // Default checks project's enabled MCP servers (does not require Skills Manager)
+    let ok = run(&["check"]);
+    assert!(
+        ok.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&ok.stdout),
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let ok_out = String::from_utf8_lossy(&ok.stdout);
+    assert!(ok_out.contains("OK   [good]:"), "{ok_out}");
+    assert!(ok_out.contains("cli-mock 2.0.0"), "{ok_out}");
+    assert!(ok_out.contains("1 tool"), "{ok_out}");
 
     // Unknown server ID exits nonzero
     let unknown = run(&["check", "nope"]);

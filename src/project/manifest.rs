@@ -272,26 +272,19 @@ impl Manifest {
         }
     }
 
-    /// Start a new project with the installed agents selected.
-    pub fn new(agents: BTreeSet<String>) -> Self {
-        Self {
-            agents,
-            ..Self::default()
-        }
+    /// Creates an empty manifest without inspecting the host.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    /// Loads `.agent-env.toml`, selecting installed agents only when the file is absent.
+    /// Reads `.agent-env.toml`, returning `None` if the file is absent.
     ///
     /// # Errors
     ///
     /// Rejects unreadable or malformed manifests, unknown top-level fields, and
     /// unsupported schema versions. Unknown selection keys inside tables are preserved.
-    pub fn load(project_root: &Path) -> Result<Self> {
-        Ok(Self::load_existing(project_root)?
-            .unwrap_or_else(|| Self::new(crate::agent::detect_installed())))
-    }
-
-    pub(super) fn load_existing(project_root: &Path) -> Result<Option<Self>> {
+    pub fn load(project_root: &Path) -> Result<Option<Self>> {
         let path = Self::path_in(project_root);
         let raw = match fs::read_to_string(&path) {
             Ok(s) => s,
@@ -421,12 +414,22 @@ mod tests {
     }
 
     #[test]
+    fn new_manifest_has_no_selections() {
+        let manifest = Manifest::new();
+        assert_eq!(manifest, Manifest::default());
+        assert!(manifest.agents.is_empty());
+        assert!(manifest.presets.is_empty());
+        assert!(manifest.skills.is_empty());
+        assert!(manifest.mcps.is_empty());
+    }
+
+    #[test]
     fn manifest_defaults_roundtrip_and_version_check() {
         let tmp = TempDir::new().unwrap();
         let proj = tmp.path().join("proj");
         fs::create_dir_all(&proj).unwrap();
 
-        assert!(Manifest::load_existing(&proj).unwrap().is_none());
+        assert!(Manifest::load(&proj).unwrap().is_none());
         assert!(!Manifest::path_in(&proj).exists());
 
         // Deterministic sorted keys and preservation of unknown items
@@ -452,7 +455,7 @@ mod tests {
         assert!(raw.contains("[mcps]\nlocal-search = true\nremote-search = false"));
         assert!(raw.contains("[agents]\ncodex = true\ncursor = true"));
 
-        let reloaded = Manifest::load(&proj).unwrap();
+        let reloaded = Manifest::load(&proj).unwrap().unwrap();
         assert_eq!(reloaded, m);
         assert_eq!(
             reloaded
@@ -526,7 +529,7 @@ cursor = true
         )
         .unwrap();
 
-        let manifest = Manifest::load(tmp.path()).unwrap();
+        let manifest = Manifest::load(tmp.path()).unwrap().unwrap();
         assert!(manifest.presets.contains_key("Rust"));
         assert!(manifest.presets.contains_key("search"));
         assert!(manifest.presets["Rust"].skills.contains("beta"));
@@ -546,7 +549,7 @@ cursor = true
         assert!(saved.contains("gamma = true"));
         assert!(saved.contains("local = true"));
         assert!(!saved.contains("codex"));
-        assert_eq!(Manifest::load(tmp.path()).unwrap(), manifest);
+        assert_eq!(Manifest::load(tmp.path()).unwrap().unwrap(), manifest);
     }
 
     #[test]

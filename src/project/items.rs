@@ -566,7 +566,6 @@ mod tests {
             fs::write(dir.join("SKILL.md"), format!("# {name}\n")).unwrap();
         }
         let catalog = Registry {
-            installed_agents: BTreeSet::from(["codex".into()]),
             skills: Registry::index_skills(["rust-best", "rust-review"].into_iter().map(|name| {
                 Skill {
                     name: name.into(),

@@ -64,7 +64,7 @@ impl Project {
         Ok(project)
     }
 
-    /// Use supplied skills and host agents, reading servers and presets from the specified directory.
+    /// Use supplied skills, reading servers and presets from the specified directory.
     pub fn with_registry(
         path: &Path,
         registry: Registry,
@@ -262,7 +262,6 @@ impl Project {
 
     pub fn refresh_local(&mut self) -> anyhow::Result<()> {
         let skills = Registry {
-            installed_agents: self.registry.installed_agents.clone(),
             skills: self.registry.skills.clone(),
             ..Registry::default()
         };
@@ -637,26 +636,15 @@ mod tests {
     fn opening_requires_approval_for_the_selected_manifest_only() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
-        let installed = BTreeSet::from(["codex".to_owned()]);
-        let open = || {
-            Project::with_inputs(
-                &root,
-                Registry {
-                    installed_agents: installed.clone(),
-                    ..Registry::default()
-                },
-                None,
-                vec![],
-            )
-            .unwrap()
-        };
+        let installed = crate::agent::detect_installed();
+        let open = || Project::with_inputs(&root, Registry::default(), None, vec![]).unwrap();
         assert!(!Manifest::exists_in(&root).unwrap());
         let mut project = open();
         assert!(project.finish_open(None).is_err());
         assert!(project.finish_open(Some(root.join("other"))).is_err());
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
         project.finish_open(Some(Manifest::path_in(&root))).unwrap();
-        assert_eq!(Manifest::load(&root).unwrap().agents, installed);
+        assert_eq!(Manifest::load(&root).unwrap().unwrap().agents, installed);
         assert!(Manifest::exists_in(&root).unwrap());
         open().finish_open(None).unwrap();
     }

@@ -4,6 +4,15 @@ use agent_env::project::{ApplyOutcome, Project, Request, exec::FaultHook};
 use agent_env::registry::{self, Registry};
 use agent_env::skill::Skill;
 
+// Keep MCP targets independent of executables on the test host.
+fn with_codex(request: Request) -> Request {
+    Request::batch([
+        Request::enable_agents(["codex"]),
+        Request::disable_agents(["claude_code", "antigravity"]),
+        request,
+    ])
+}
+
 fn initialize(project: &mut Project, request: Request) {
     let ApplyOutcome::Confirm(prompt) = project.apply(request).unwrap() else {
         panic!("expected initialization confirmation");
@@ -28,9 +37,8 @@ fn fixture_skill(name: &str, path: &std::path::Path) -> Skill {
     }
 }
 
-fn fixture_registry(agents: &[&str], skills: impl IntoIterator<Item = Skill>) -> Registry {
+fn fixture_registry(skills: impl IntoIterator<Item = Skill>) -> Registry {
     Registry {
-        installed_agents: agents.iter().map(|agent| (*agent).to_owned()).collect(),
         skills: Registry::index_skills(skills),
         ..Registry::default()
     }
@@ -93,12 +101,18 @@ fn unified_preset_toggles_skills_and_mcps_together_and_preflights_both() {
         "lookup",
         "version = 1\ntransport = \"stdio\"\ncommand = \"lookup\"\n",
     );
-    let catalog = fixture_registry(&["codex"], [fixture_skill("fixture-skill", &source)]);
+    let catalog = fixture_registry([fixture_skill("fixture-skill", &source)]);
     let native = root.join(".codex/config.toml");
     fs::write(&native, "[mcp_servers.lookup]\ncommand = 'unmanaged'\n").unwrap();
     let mut project = Project::with_registry(&root, catalog, registry.clone()).unwrap();
-    let intent =
-        |p: &Project, enabled| p.item_request(ResourceKind::Preset, "Research".into(), enabled);
+    let intent = |p: &Project, enabled| {
+        let request = p.item_request(ResourceKind::Preset, "Research".into(), enabled);
+        if enabled {
+            with_codex(request)
+        } else {
+            request
+        }
+    };
 
     assert!(project.apply(intent(&project, true)).is_err());
     assert!(!Manifest::path_in(&root).exists());
@@ -109,7 +123,7 @@ fn unified_preset_toggles_skills_and_mcps_together_and_preflights_both() {
 
     let request = intent(&project, true);
     initialize(&mut project, request);
-    let selected = Manifest::load(&root).unwrap();
+    let selected = Manifest::load(&root).unwrap().unwrap();
     assert_eq!(
         selected
             .presets
@@ -139,7 +153,7 @@ fn unified_preset_toggles_skills_and_mcps_together_and_preflights_both() {
         project.apply(intent(&project, false)).unwrap(),
         ApplyOutcome::Applied
     ));
-    let disabled = Manifest::load(&root).unwrap();
+    let disabled = Manifest::load(&root).unwrap().unwrap();
     assert!(disabled.presets.is_empty());
     assert!(!root.join(".agents/skills/fixture-skill").exists());
     assert!(
@@ -167,9 +181,9 @@ fn preset_repair_accepts_membership_changes_and_keeps_overrides() {
         );
     }
     let mut project = Project::with_registry(&root, Registry::default(), registry.clone()).unwrap();
-    initialize(&mut project, Request::enable_presets(["Core"]));
+    initialize(&mut project, with_codex(Request::enable_presets(["Core"])));
     project.apply(Request::disable_mcps(["shared"])).unwrap();
-    let before = Manifest::load(&root).unwrap();
+    let before = Manifest::load(&root).unwrap().unwrap();
     write_presets(
         &registry,
         "version = 1\n[presets.Core]\nmcps = ['new', 'shared']",
@@ -183,14 +197,14 @@ fn preset_repair_accepts_membership_changes_and_keeps_overrides() {
     assert!(data.removed.mcps.contains("old"));
     assert!(!rows[&ResourceKind::McpServer]["new"].selection.enabled);
     assert!(rows[&ResourceKind::McpServer]["old"].selection.enabled);
-    assert_eq!(Manifest::load(&root).unwrap(), before);
+    assert_eq!(Manifest::load(&root).unwrap().unwrap(), before);
 
     let request = project.repair_item_request(ResourceKind::Preset, "Core".into());
     assert!(matches!(
         project.apply(request).unwrap(),
         ApplyOutcome::Applied
     ));
-    let after = Manifest::load(&root).unwrap();
+    let after = Manifest::load(&root).unwrap().unwrap();
     assert_eq!(
         after.presets["Core"].mcps,
         ["new".into(), "shared".into()].into()
@@ -213,7 +227,7 @@ fn refresh_reloads_current_state_and_revalidates_confirmations() {
     fs::create_dir(&root).unwrap();
     fs::create_dir(&source).unwrap();
     fs::write(source.join("SKILL.md"), "initial").unwrap();
-    let catalog = fixture_registry(&["claude_code"], [fixture_skill("sample", &source)]);
+    let catalog = fixture_registry([fixture_skill("sample", &source)]);
     let registry = temp.path().join("agent-env");
     let definition = "version = 1\ntransport = 'stdio'\ncommand = 'noop'\n";
     write_server(&registry, "lookup", definition);
@@ -319,13 +333,10 @@ fn partial_and_stale_actions_reload_and_require_an_explicit_retry() {
         fs::create_dir_all(&path).unwrap();
         fs::write(path.join("SKILL.md"), "one").unwrap();
     }
-    let catalog = fixture_registry(
-        &[],
-        [
-            fixture_skill("first", &source.join("first")),
-            fixture_skill("last", &source.join("last")),
-        ],
-    );
+    let catalog = fixture_registry([
+        fixture_skill("first", &source.join("first")),
+        fixture_skill("last", &source.join("last")),
+    ]);
     let mut p = Project::with_registry(&root, catalog, dir.path().join("registry")).unwrap();
     let request = p.item_request(ResourceKind::Skill, "last".into(), true);
     initialize(&mut p, request);
@@ -412,20 +423,23 @@ fn focused_skill_edit_repairs_links_and_preserves_deferred_native_edits() {
     fs::create_dir(&root).unwrap();
     fs::create_dir(&source).unwrap();
     fs::write(source.join("SKILL.md"), "fixture").unwrap();
-    let catalog = fixture_registry(
-        &["claude_code", "codex"],
-        [
-            fixture_skill("sample", &source),
-            fixture_skill("new", &source),
-        ],
-    );
+    let catalog = fixture_registry([
+        fixture_skill("sample", &source),
+        fixture_skill("new", &source),
+    ]);
     let registry = tmp.path().join("agent-env");
     write_presets(&registry, "invalid = [");
     let mut desktop = Project::with_registry(&root, catalog.clone(), registry.clone()).unwrap();
     assert!(!desktop.status().warnings.is_empty());
-    initialize(&mut desktop, Request::enable_skills(["sample"]));
+    initialize(
+        &mut desktop,
+        Request::batch([
+            Request::enable_agents(["claude_code", "codex"]),
+            Request::enable_skills(["sample"]),
+        ]),
+    );
 
-    let mut manifest = Manifest::load(&root).unwrap();
+    let mut manifest = Manifest::load(&root).unwrap().unwrap();
     manifest.mcps.enable("retired");
     manifest.save(&root, &[]).unwrap();
     let mut journal = State::default();
@@ -493,7 +507,13 @@ fn focused_skill_edit_repairs_links_and_preserves_deferred_native_edits() {
             .enabled
     );
     assert_ne!(before(&desktop), observed);
-    assert!(Manifest::load(&root).unwrap().skills.is_enabled("new"));
+    assert!(
+        Manifest::load(&root)
+            .unwrap()
+            .unwrap()
+            .skills
+            .is_enabled("new")
+    );
     assert!(link.is_symlink() && root.join(".agents/skills/new").is_dir());
     assert_eq!(
         fs::read_to_string(native).unwrap(),
@@ -517,7 +537,7 @@ fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_action() {
         "tool",
         "version = 1\ntransport = 'stdio'\ncommand = 'fixture'\n",
     );
-    let catalog = fixture_registry(&["codex"], []);
+    let catalog = fixture_registry([]);
     let write_native = |command: &str| {
         fs::write(
             &native,
@@ -527,7 +547,7 @@ fn native_mcp_collision_and_revised_edit_loss_require_a_fresh_action() {
     };
     write_native("unmanaged");
     let mut project = Project::with_registry(&root, catalog, registry).unwrap();
-    let enable = project.item_request(ResourceKind::McpServer, "tool".into(), true);
+    let enable = with_codex(project.item_request(ResourceKind::McpServer, "tool".into(), true));
     let plan = project.plan(&enable).unwrap();
     let deployment = &plan.mcp.as_ref().unwrap().files[0].statuses;
     assert_eq!(deployment["tool"], DeploymentStatus::UnmanagedConflict);
@@ -604,9 +624,10 @@ fn project_edits_apply_immediately_through_the_shared_engine() {
     let other =
         Project::with_registry(second.path(), Registry::default(), registry.clone()).unwrap();
     let mut p = Project::with_registry(dir.path(), Registry::default(), registry).unwrap();
-    initialize(&mut p, Request::enable_presets(["research"]));
+    initialize(&mut p, with_codex(Request::enable_presets(["research"])));
     assert!(
         Manifest::load(dir.path())
+            .unwrap()
             .unwrap()
             .presets
             .contains_key("research")
@@ -618,7 +639,7 @@ fn project_edits_apply_immediately_through_the_shared_engine() {
     );
     p.apply(Request::disable_mcps(["lookup"])).unwrap();
 
-    let saved = Manifest::load(dir.path()).unwrap();
+    let saved = Manifest::load(dir.path()).unwrap().unwrap();
     assert_eq!(
         saved.presets.keys().map(String::as_str).collect::<Vec<_>>(),
         ["research"]
@@ -640,7 +661,7 @@ fn project_edits_apply_immediately_through_the_shared_engine() {
     assert!(!Manifest::path_in(second.path()).exists());
     // Re-enabling an inherited server removes the disable override so it inherits from the preset.
     p.apply(Request::enable_mcps(["lookup"])).unwrap();
-    assert!(Manifest::load(dir.path()).unwrap().mcps.is_empty());
+    assert!(Manifest::load(dir.path()).unwrap().unwrap().mcps.is_empty());
     assert!(
         p.items()[&ResourceKind::McpServer]["lookup"]
             .selection
@@ -662,7 +683,7 @@ fn desktop_and_terminal_share_library_contract() {
     let local = root.join(".agents/skills/local");
     fs::create_dir_all(&local).unwrap();
     fs::write(local.join("SKILL.md"), "personal").unwrap();
-    let catalog = fixture_registry(&[], [fixture_skill("lookup", &source)]);
+    let catalog = fixture_registry([fixture_skill("lookup", &source)]);
     let registry = temp.path().join("agent-env");
     write_server(
         &registry,
@@ -783,7 +804,7 @@ fn missing_preset_cleanup_reconciles_skills_and_rechecks_registry() {
     let source = home.path().join("skill-source");
     fs::create_dir(&source).unwrap();
     fs::write(source.join("SKILL.md"), "fixture").unwrap();
-    let catalog = fixture_registry(&["codex"], [fixture_skill("pending", &source)]);
+    let catalog = fixture_registry([fixture_skill("pending", &source)]);
     let server_def = |name: &str| McpServer {
         name: name.into(),
         description: None,
@@ -813,7 +834,7 @@ fn missing_preset_cleanup_reconciles_skills_and_rechecks_registry() {
     let mut project = Project::with_registry(project_dir.path(), catalog, path).unwrap();
 
     let request = project.item_request(ResourceKind::Preset, preset.clone(), true);
-    initialize(&mut project, request);
+    initialize(&mut project, with_codex(request));
 
     assert!(matches!(
         project
@@ -821,7 +842,7 @@ fn missing_preset_cleanup_reconciles_skills_and_rechecks_registry() {
             .unwrap(),
         ApplyOutcome::Applied
     ));
-    let mut manifest = Manifest::load(project_dir.path()).unwrap();
+    let mut manifest = Manifest::load(project_dir.path()).unwrap().unwrap();
     manifest.skills.enable("pending");
     manifest.save(project_dir.path(), &[]).unwrap();
     registry.save(Edit::DeletePreset(&preset)).unwrap();
@@ -844,7 +865,7 @@ fn missing_preset_cleanup_reconciles_skills_and_rechecks_registry() {
             .join(".agents/skills/pending/SKILL.md")
             .is_file()
     );
-    let after = Manifest::load(project_dir.path()).unwrap();
+    let after = Manifest::load(project_dir.path()).unwrap().unwrap();
     assert_eq!(after.skills, manifest.skills);
     assert!(after.presets.is_empty());
     assert_eq!(
@@ -942,11 +963,11 @@ fn repair_item_reconciles_drifted_skills_modified_copies_and_mcp_servers() {
         "version = 1\ntransport = \"stdio\"\ncommand = \"lookup-v1\"\n",
     );
 
-    let catalog = fixture_registry(&["codex"], [fixture_skill("sample", &source)]);
+    let catalog = fixture_registry([fixture_skill("sample", &source)]);
 
     let mut project = Project::with_registry(&root, catalog, registry.clone()).unwrap();
     let request = project.item_request(ResourceKind::Skill, "sample".into(), true);
-    initialize(&mut project, request);
+    initialize(&mut project, with_codex(request));
 
     assert!(matches!(
         project
@@ -1052,13 +1073,10 @@ fn interactive_edits_keep_deferral_warnings_after_refresh() {
     let mut manifest = Manifest::default();
     manifest.skills.enable("other");
     manifest.save(&root, &[]).unwrap();
-    let catalog = fixture_registry(
-        &["codex"],
-        [
-            fixture_skill("other", &source),
-            fixture_skill("selected", &source),
-        ],
-    );
+    let catalog = fixture_registry([
+        fixture_skill("other", &source),
+        fixture_skill("selected", &source),
+    ]);
     let mut desktop =
         Project::with_registry(&root, catalog.clone(), tmp.path().join("registry")).unwrap();
     desktop.apply(Request::enable_skills(["selected"])).unwrap();

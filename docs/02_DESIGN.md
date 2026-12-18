@@ -39,7 +39,7 @@ flowchart TD
 
 - **`agent` adapters (`src/agent/`)**: Built-in implementations of the unified `AgentAdapter` trait (`CodexAgent`, `ClaudeCodeAgent`, `AntigravityAgent`) owning agent identity, `SkillInstallDir` (`Canonical`, `SymlinkDir`, `None`), binary-only host install detection (merging current `PATH` with login-shell `PATH` via `$SHELL -lc 'printf "%s" "$PATH"'`), and encapsulated native MCP config inspection, preview, atomic staged writes, and crash-recovery staging cleanup (hiding native config file paths and formats behind the trait).
 - **`skill::Skill`**, **`mcp::McpServer`** and **`preset::Preset`** are the shared definitions used by the registry, projects and clients. The `mcp` module also defines `Connection` and `McpTransportType` and validates server names and connections.
-- **`registry`** loads and indexes skills, MCP servers and presets by name. Its private `skills_manager` module reads skills through the configured CLI and supports explicit preset imports. The TOML editor operates independently of skill loading. Registry load failures remain visible to project operations that need those definitions.
+- **`registry`** loads and indexes skills, MCP servers and presets by name. It stores no host installation state. Its private `skills_manager` module reads skills through the configured CLI and supports explicit preset imports. The TOML editor operates independently of skill loading. Registry load failures remain visible to project operations that need those definitions.
 - `project::Project` captures project observations. CLI, TUI and desktop use `Project::plan` and the same locked executor for immediate deployment. Health checks and relinquishment use dedicated inputs.
 - `project::edit` resolves CLI names and applies declarative edits. `project::mcp` plans and writes native entries, records ownership and handles recovery and relinquishment.
 - **`mcp`** provides connection probes, inspection and health monitoring independently of project state. Native configuration parsing and platform capability checks belong to `agent`.
@@ -164,7 +164,8 @@ codex = true
 **Serialization & default invariants**:
 - Desktop checks the selected folder on each open, including recent projects. A missing manifest triggers **Initialize and open** before navigation. The TUI prompts before entering the alternate screen. Cancellation leaves the directory untouched. The desktop only updates its active project and recent paths after success.
 - Approval covers only creation at the displayed path. Both frontends use the shared `init` request and locked replay. If a manifest appears before loading, open it without reinitializing. If it disappears, fail the open until the user can approve creation. An invalid manifest produces an error.
-- When the file is absent, the project starts with `version = 1`, `gitignore = true`, no selected resources and all installed agents enabled. After approval, the first manifest write (including `agent-env init`) saves this selection with any requested edits. Read-only views leave the file absent.
+- `Manifest::new()` and `Manifest::default()` create an empty manifest with `version = 1`, `gitignore = true` and no selected resources or agents. Neither inspects the host.
+- `Manifest::load` returns `Result<Option<Manifest>>`. Absence yields `None` without detecting agents or writing files. Only when the manifest is missing does the project snapshot builder call `agent::detect_installed()` to populate the initial agent selection. After approval, the first manifest write (including `agent-env init`) saves this selection with any requested edits. Read-only views leave the file absent.
 - In an existing manifest, `[agents]` is the complete enabled set (`BTreeSet<String>`). Missing or empty means none. Only true entries are retained and written, sorted by key. Installing an agent, refreshing, syncing or repeating `init` never adds a key. Enabling inserts a supported key and disabling removes it. All supported keys are selectable regardless of host installation.
 - Unsupported schema versions (`0` or `> 1`) and unknown top-level fields fail fast with a schema/parse error.
 - `Manifest.presets` is a `BTreeMap<String, PresetMembership>`. Each present table enables one preset. Its `skills` and `mcps` are sorted sets of names, defaulting to empty. Reject boolean entries and unknown fields including `enabled`. Validate preset and member names using the registry rules. Write both arrays even for an empty preset.
@@ -255,7 +256,7 @@ Let:
    omit guarded skill operations, confirmable MCP actions and item-level
    conflicts, retain status and warn. This also applies with `--force`.
 5. Agent edits reconcile native MCP entries and skill links immediately.
-   Installed active agents with noncanonical skill directories contribute
+   Enabled agents with noncanonical skill directories contribute
    to the set of link destinations. A shared directory keeps its links
    until the last active user leaves. Canonical skill copies remain available.
 
@@ -481,7 +482,7 @@ planner and executor. The [archived implementation plan](plans/archive/mcp_imple
 The [CLI reference](03_CLI_REFERENCE.md) defines unified selection and sync commands (without `--skill` or `--mcp` scope flags).
 The CLI resolves matching skill and MCP names into edits before planning. Preset, agent and direct selection changes reconcile both domains immediately. Sync runs the same reconciliation without selection edits.
 
-Relinquishment (`agent-env relinquish`) clears a conflicted record under lock and binds confirmation to the observed entry or its absence. `agent-env check` reads only the per-user registry directory (and `.agent-env.toml` when checking project selections) without invoking Skills Manager.
+Relinquishment (`agent-env relinquish`) clears a conflicted record under lock and binds confirmation to the observed entry or its absence. `agent-env check` without explicit targets loads the project manifest before the registry and fails if the manifest is missing. Explicit server IDs and `--all` bypass manifest loading. Neither mode invokes Skills Manager.
 
 Store MCP server selections and overrides in the `[mcps]` key-value table (`true` = enabled, `false` = disabled override) and unified preset selections in `[presets]`, keyed directly by human-readable server and preset names (`mcps/<name>.toml` file stems and `[presets.<name>]` table keys — no UUIDs). Both skills and MCP servers share the same unified `Edit` / `Request` manifest algebra (`project::edit`): enabling clears any `false` override and writes `true` only when no active preset already covers the item; disabling writes `false` when covered by a saved preset, and removes the key otherwise. Each preset in `presets.toml` holds both `skills = [...]` and `mcps = [...]`. Resolve the union of direct and preset selections, then subtract explicit `false` overrides. Store MCP ownership and pending writes in the `mcp` section of `.agent-env.state.toml`.
 The managed ignore block covers private state and staging files across all mutations. Shared native config paths stay outside that block.
@@ -490,7 +491,7 @@ The managed ignore block covers private state and staging files across all mutat
 
 `PlannedMutation` carries the registry path for locked replay. Saved presets with MCP members, selected servers and ownership records require a readable registry. A project with none of these can proceed without a registry. All requests use the full diff and review rules in §4.1.
 
-Resolve eligible agents from the catalog and manifest, including agents with
+Resolve eligible agents from built-in adapter capabilities and the manifest, including agents with
 canonical skill directories. Report unresolved enabled presets separately
 from missing server definitions. If a still-selected server definition is
 missing, retain its verified deployment on eligible agents.
