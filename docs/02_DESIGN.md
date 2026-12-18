@@ -525,6 +525,9 @@ the observed whole entry and `after` captures the intended connection. Each
 uses a SHA-256 fingerprint or an explicit absence marker. A pending removal
 has `after = "absent"`. Ownership-only adoption needs no native rewrite.
 
+Native JSON files are parsed into `serde_json::Value`. When an object contains
+a repeated key, only its last value survives parsing and serialization.
+
 After locked replay, the writer reads the current native file once and
 applies the batch in memory. Create a private sibling named
 `.agent-env-mcp-stage.<nonce>`, preserve native access restrictions, write

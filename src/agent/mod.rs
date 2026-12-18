@@ -10,7 +10,6 @@ mod claude_code;
 mod codex;
 mod file_mcp;
 pub mod mcp_capabilities;
-mod strict_json;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;

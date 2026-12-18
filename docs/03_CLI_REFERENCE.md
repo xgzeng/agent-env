@@ -80,7 +80,9 @@ data still block the operation. If the work changes during locked replay,
 review the refreshed plan and retry.
 
 MCP changes are applied to the latest native configuration read by the writer.
-Unrelated settings are preserved. Avoid editing the same file during deployment.
+Unrelated settings are preserved. If a JSON key appears more than once in an
+object, rewriting the file keeps only its last value. Avoid editing the same
+file during deployment.
 The project lock coordinates agent-env commands, and an external editor can
 lose changes made during the write.
 

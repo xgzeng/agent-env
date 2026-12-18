@@ -206,10 +206,15 @@ mod tests {
     }
 
     #[test]
-    fn json_refuses_duplicate_native_keys_and_hides_values() {
+    fn json_keeps_last_duplicate_key() {
         let dup = br#"{"mcpServers":{"dup":{"command":"a"},"dup":{"command":"b"}}}"#;
-        assert!(NativeConfig::parse(&SPEC, Some(dup)).is_err());
+        let doc = NativeConfig::parse(&SPEC, Some(dup)).unwrap();
+        let output: serde_json::Value = serde_json::from_slice(&doc.to_bytes().unwrap()).unwrap();
+        assert_eq!(output, json!({"mcpServers":{"dup":{"command":"b"}}}));
+    }
 
+    #[test]
+    fn json_errors_hide_values() {
         let secret = "fixture-secret-token";
         let malformed = format!(r#"{{"mcpServers":"{secret}"}}"#);
         let err = NativeConfig::parse(&SPEC, Some(malformed.as_bytes())).unwrap_err();

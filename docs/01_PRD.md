@@ -87,7 +87,7 @@ Within `<project-root>`:
    - **`.codex/config.toml`** (`[mcp_servers.<id>]`) for Codex.
    - **`.mcp.json`** (`mcpServers.<id>`) for Claude Code.
    - **`.agents/mcp_config.json`** (`mcpServers.<id>`) for Google Antigravity CLI (`agy`).
-   - Unrelated settings, comments (in TOML), tool/approval keys, and unmanaged servers in these shared files are preserved intact.
+   - Unrelated settings, comments (in TOML), tool/approval keys, and unmanaged servers in these shared files are preserved intact. For repeated JSON keys, only the last value is preserved.
 4. **Private project state and advisory lock**:
    - The empty `.agent-env.lock` file coordinates project writers through a persistent advisory lock.
    - `.agent-env.state.toml` stores skill hashes, recorded links and per-agent MCP ownership. Atomic replacement keeps partial state documents out of use. Both files and reserved temporary paths stay local.

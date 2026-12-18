@@ -334,9 +334,9 @@ impl<'a> NativeConfig<'a> {
             Format::Json { section } => {
                 let parsed = match bytes {
                     None => Map::new(),
-                    Some(bytes) => match super::strict_json::parse(bytes) {
+                    Some(bytes) => match serde_json::from_slice(bytes) {
                         Ok(Value::Object(object)) => object,
-                        _ => return Err(spec.invalid("expected a JSON object with unique keys")),
+                        _ => return Err(spec.invalid("expected a JSON object")),
                     },
                 };
                 Document::Json {
