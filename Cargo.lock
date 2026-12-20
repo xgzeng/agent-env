@@ -52,6 +52,8 @@ dependencies = [
  "base64 0.22.1",
  "nsh-base",
  "nsh-core",
+ "nsh-icon",
+ "nsh-icon-lucide",
  "nsh-platform-linux",
  "nsh-platform-macos",
  "serde_json",
@@ -2522,6 +2524,25 @@ dependencies = [
  "serde_json",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "nsh-icon"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a432f0b1c3d327f27edc24ceef7cb7b7c964f1eea99ef06e311978ac7d2e81cf"
+dependencies = [
+ "nsh-core",
+]
+
+[[package]]
+name = "nsh-icon-lucide"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8ca069318be77d76a5a703c8bd88d9160d388a19266fb59dc42de152ff3e163"
+dependencies = [
+ "nsh-core",
+ "nsh-icon",
 ]
 
 [[package]]
@@ -5087,9 +5108,9 @@ dependencies = [
 
 [[package]]
 name = "webpki-root-certs"
-version = "1.0.12"
+version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
+checksum = "e49d0e65abc00c142e8f9428da991da9f1a250c39be97459901eb12b9b49f62a"
 dependencies = [
  "rustls-pki-types",
 ]

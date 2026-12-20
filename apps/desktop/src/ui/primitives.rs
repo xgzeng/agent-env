@@ -4,13 +4,12 @@ use agent_env::ResourceKind;
 use agent_env::mcp::McpTransportType;
 use agent_env::mcp::health::{Availability, HealthEntry};
 use nsh_base::{SelectEntry, SelectItem, button, input, select, switch, theme, tooltip};
-use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
 use super::icons::{
-    PLUS_ICON, SERVER_ACTIONS_ICON, TRASH_ICON, WARNING_ICON, WRENCH_ICON, appearance_icon,
-    back_chevron, check_icon, chevrons_up_down_icon, import_icon, palette_icon, search_icon,
-    sidebar_toggle_button, transport_svg,
+    appearance_icon, back_chevron, check_icon, chevron_down_icon, chevrons_up_down_icon,
+    import_icon, palette_icon, plus_icon, search_icon, server_actions_icon, sidebar_toggle_button,
+    transport_svg, trash_icon, warning_glyph, wrench_icon,
 };
 use super::themes::{APPEARANCES, ThemePreference, ThemePreset, appearance_label};
 use super::tokens::*;
@@ -157,9 +156,11 @@ pub(crate) fn filter_select(
         })
         .trigger(
             view()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
                 .px_3()
                 .h(px(34.0))
-                .justify_center()
                 .rounded_md()
                 .border_1()
                 .border_color(border)
@@ -168,6 +169,12 @@ pub(crate) fn filter_select(
                     text(trigger_text)
                         .text_size(px(12.5))
                         .font_weight(FontWeight::MEDIUM),
+                )
+                .child(
+                    view()
+                        .flex_shrink_0()
+                        .text_color(muted_foreground)
+                        .child(chevron_down_icon(13.0)),
                 ),
         )
         .popup_style(move |s| {
@@ -294,11 +301,7 @@ pub(crate) fn repair_button<F: Fn() + 'static>(
         .bg(warning_badge_surface)
         .text_color(warning_foreground)
         .on_press(on_press)
-        .child(
-            svg(ImageSrc::svg_markup(WRENCH_ICON))
-                .w(px(icon_size))
-                .h(px(icon_size)),
-        )
+        .child(wrench_icon(icon_size))
         .child(
             text(label)
                 .text_size(px(font_size))
@@ -321,7 +324,7 @@ pub(crate) fn library_warning(id: &str, status: String) -> impl IntoElement + us
         .flex_shrink_0()
         .text_color(warning_foreground)
         .tooltip(styled_tooltip(status.clone()))
-        .child(svg(ImageSrc::svg_markup(WARNING_ICON)).w_3().h_3())
+        .child(warning_glyph(12.0))
         .child(
             text(status)
                 .text_size(px(10.5))
@@ -391,7 +394,7 @@ pub(crate) fn sidebar_add_button(
         .text_color(sidebar_foreground)
         .on_press(on_press)
         .tooltip(styled_tooltip(label))
-        .child(svg(ImageSrc::svg_markup(PLUS_ICON)).w(px(14.0)).h(px(14.0)));
+        .child(plus_icon(14.0));
     if let Some(reference) = reference {
         btn = btn.element_ref(&reference);
     }
@@ -421,11 +424,7 @@ pub(crate) fn sidebar_trash_button(
         .rounded_sm()
         .text_color(sidebar_muted_foreground)
         .on_press(on_press)
-        .child(
-            svg(ImageSrc::svg_markup(TRASH_ICON))
-                .w(px(14.0))
-                .h(px(14.0)),
-        );
+        .child(trash_icon(14.0));
     if !focusable {
         btn = btn.focusable(false);
     }
@@ -502,12 +501,8 @@ pub(crate) fn selection_mark(checked: bool) -> impl IntoElement {
                 AdaptiveColor::TRANSPARENT
             }
         })
-        .child(
-            text(if checked { "✓" } else { "" })
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(primary_foreground),
-        )
+        .text_color(primary_foreground)
+        .when(checked, |v| v.child(check_icon(11.0)))
 }
 
 pub(crate) fn enable_switch<F: Fn(&bool) + 'static>(
@@ -764,7 +759,7 @@ pub(crate) fn server_actions(
                 .justify_center()
                 .rounded_md()
                 .text_color(|| theme().muted_foreground)
-                .child(svg(ImageSrc::svg_markup(SERVER_ACTIONS_ICON)).w_4().h_4()),
+                .child(server_actions_icon(16.0)),
         )
         .child(action_menu_item("Edit", false, edit))
         .child(action_menu_item("Inspect", false, inspect))
@@ -804,7 +799,7 @@ pub(crate) fn preset_actions(
                 .justify_center()
                 .rounded_md()
                 .text_color(|| theme().muted_foreground)
-                .child(svg(ImageSrc::svg_markup(SERVER_ACTIONS_ICON)).w_4().h_4()),
+                .child(server_actions_icon(16.0)),
         )
         .child(action_menu_item("Edit", false, edit))
         .child(action_menu_item("Delete", true, delete))
@@ -837,7 +832,7 @@ pub(crate) fn add_mapping(ready: Signal<bool>, add: impl Fn() + 'static) -> impl
         .justify_center()
         .tooltip(styled_tooltip("Add mapping"))
         .on_press(add)
-        .child(svg(ImageSrc::svg_markup(PLUS_ICON)).w(px(15.0)).h(px(15.0)))
+        .child(plus_icon(15.0))
 }
 
 pub(crate) fn remove_mapping(index: usize, remove: impl Fn() + 'static) -> impl IntoElement {
@@ -851,11 +846,7 @@ pub(crate) fn remove_mapping(index: usize, remove: impl Fn() + 'static) -> impl 
         .items_center()
         .justify_center()
         .on_press(remove)
-        .child(
-            svg(ImageSrc::svg_markup(TRASH_ICON))
-                .w(px(15.0))
-                .h(px(15.0)),
-        )
+        .child(trash_icon(15.0))
 }
 
 fn breadcrumb_prefix(ui: &crate::Ui) -> View {

@@ -183,7 +183,7 @@ fn filter(
         workspace_surface,
         false,
         move || Some(SharedString::from(current())),
-        move || format!("{label} · {} ▾", current()),
+        move || format!("{label} · {}", current()),
         change,
     )
 }
