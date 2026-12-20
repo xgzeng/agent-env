@@ -57,7 +57,7 @@ fn preset_pill(
             .px_2()
             .py(px(2.0))
             .rounded_md()
-            .bg(ui::PRESET_SURFACE)
+            .bg(ui::secondary_surface)
             .accessibility_label(format!("Open preset {preset_name}"))
             .on_press(move || {
                 open_ui.edit(|w| w.request(Destination::Preset(id.clone())));
@@ -66,7 +66,7 @@ fn preset_pill(
                 text(preset_name)
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(ui::STDIO_FOREGROUND),
+                    .text_color(ui::primary),
             )
             .into_element()
     } else {
@@ -74,12 +74,12 @@ fn preset_pill(
             .px_2()
             .py(px(2.0))
             .rounded_md()
-            .bg(ui::PRESET_SURFACE)
+            .bg(ui::secondary_surface)
             .child(
                 text(preset_name)
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(ui::STDIO_FOREGROUND),
+                    .text_color(ui::primary),
             )
             .into_element()
     }
@@ -143,7 +143,7 @@ fn skill_metadata_card(
                     .px_2()
                     .py(px(2.0))
                     .rounded_md()
-                    .bg(ui::WORKSPACE_SURFACE)
+                    .bg(ui::workspace_surface)
                     .child(
                         text(format!("#{tag}"))
                             .text_size(px(12.0))
@@ -171,8 +171,8 @@ fn skill_doc_card(doc: SkillDoc, local_copy: bool) -> impl IntoElement + use<> {
     if local_copy {
         header = header.child(ui::pill_badge(
             "LOCAL PROJECT COPY",
-            ui::MUTED_TILE_SURFACE,
-            ui::MUTED_TILE_FOREGROUND,
+            ui::muted_surface,
+            ui::muted_foreground,
         ));
     }
 
@@ -181,8 +181,8 @@ fn skill_doc_card(doc: SkillDoc, local_copy: bool) -> impl IntoElement + use<> {
         .gap_3()
         .rounded_lg()
         .border_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(ui::LIBRARY_SURFACE)
+        .border_color(ui::border)
+        .bg(ui::card_surface)
         .child(header);
 
     if doc.exists {
@@ -287,7 +287,7 @@ fn project_status_card(
                     true,
                     text(links.join(", "))
                         .text_size(px(12.5))
-                        .text_color(ui::WARNING_FOREGROUND),
+                        .text_color(ui::warning_foreground),
                 ));
             }
         }
@@ -338,13 +338,14 @@ pub(crate) fn project_skill_page(
     };
 
     let status_text = row.status(ResourceKind::Skill, rows);
-    let (badge_bg, badge_fg) = if row.repair || row.registry_unavailable {
-        (ui::WARNING_BADGE_SURFACE, ui::WARNING_FOREGROUND)
-    } else if row.selection.enabled {
-        (ui::SUCCESS_SURFACE, ui::SUCCESS_FOREGROUND)
-    } else {
-        (ui::MUTED_TILE_SURFACE, ui::MUTED_TILE_FOREGROUND)
-    };
+    let (badge_bg, badge_fg): (ui::ThemeColor, ui::ThemeColor) =
+        if row.repair || row.registry_unavailable {
+            (ui::warning_badge_surface, ui::warning_foreground)
+        } else if row.selection.enabled {
+            (ui::success_surface, ui::success_foreground)
+        } else {
+            (ui::muted_surface, ui::muted_foreground)
+        };
 
     let can_repair = row.repair && row.can_sync();
     let mut trailing = view().flex_row().items_center().gap_3().flex_shrink_0();
@@ -495,8 +496,8 @@ pub(super) fn detail_page(
         true,
         ui::pill_badge(
             "READ-ONLY · SKILLS MANAGER",
-            ui::MUTED_TILE_SURFACE,
-            ui::MUTED_TILE_FOREGROUND,
+            ui::muted_surface,
+            ui::muted_foreground,
         ),
     ));
     if let Some(meta_card) = skill_metadata_card(ui, Some(skill), &skill.name, &doc, registry) {

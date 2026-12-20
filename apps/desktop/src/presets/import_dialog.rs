@@ -225,16 +225,16 @@ fn skills_preview(item: &ImportedPreset) -> String {
 }
 
 fn status_badge(status: RowStatus) -> impl IntoElement + use<> {
-    let (label, bg, fg) = match status {
+    let (label, bg, fg): (String, ui::ThemeColor, ui::ThemeColor) = match status {
         RowStatus::New => (
             "New".to_owned(),
-            ui::SUCCESS_SURFACE,
-            ui::SUCCESS_FOREGROUND,
+            ui::success_surface,
+            ui::success_foreground,
         ),
         RowStatus::ExistingSkip => (
             "Exists (skip)".to_owned(),
-            ui::MUTED_TILE_SURFACE,
-            ui::MUTED_TILE_FOREGROUND,
+            ui::muted_surface,
+            ui::muted_foreground,
         ),
         RowStatus::ExistingMerge {
             new_skills,
@@ -245,12 +245,12 @@ fn status_badge(status: RowStatus) -> impl IntoElement + use<> {
             } else {
                 "Add description".to_owned()
             };
-            (label, ui::STDIO_SURFACE, ui::STDIO_FOREGROUND)
+            (label, ui::stdio_surface, ui::stdio_foreground)
         }
         RowStatus::UpToDate => (
             "Up to date".to_owned(),
-            ui::MUTED_TILE_SURFACE,
-            ui::MUTED_TILE_FOREGROUND,
+            ui::muted_surface,
+            ui::muted_foreground,
         ),
     };
     ui::pill_badge(label, bg, fg)
@@ -279,15 +279,15 @@ fn preset_row(
         .gap_3()
         .px_3()
         .py(px(10.0))
-        .bg(if checked && actionable {
-            ui::ROW_ENABLED_SURFACE
-        } else {
-            ui::LIBRARY_SURFACE
+        .bg(move || {
+            if checked && actionable {
+                ui::row_enabled_surface()
+            } else {
+                ui::card_surface()
+            }
         })
         .when(!actionable, |row| row.opacity(0.65))
-        .when(has_border, |row| {
-            row.border_b_1().border_color(ui::CARD_DIVIDER)
-        })
+        .when(has_border, |row| row.border_b_1().border_color(ui::divider))
         .on_change(move |_: &bool| {
             toggle_ui.edit(|w| {
                 if let Some(session) = w.preset_import.as_mut() {
@@ -331,8 +331,8 @@ pub(crate) fn dialog_view(
         .gap(px(14.0))
         .rounded_lg()
         .border_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(|| theme().background)
+        .border_color(ui::border)
+        .bg(ui::card_surface)
         .shadow_md()
         .child(
             view()
@@ -372,8 +372,8 @@ pub(crate) fn dialog_view(
             let close_ui = ui.clone();
             panel = panel
                 .child(ui::alert_banner(
-                    ui::ERROR_SURFACE,
-                    ui::ERROR_FOREGROUND,
+                    ui::error_surface,
+                    ui::destructive,
                     message.clone(),
                 ))
                 .child(
@@ -393,8 +393,8 @@ pub(crate) fn dialog_view(
                         .p_4()
                         .rounded_md()
                         .border_1()
-                        .border_color(ui::WORKSPACE_BORDER)
-                        .bg(ui::LIBRARY_SURFACE)
+                        .border_color(ui::border)
+                        .bg(ui::card_surface)
                         .child(
                             text("No presets found in Skills Manager.")
                                 .text_size(px(13.0))
@@ -430,8 +430,8 @@ pub(crate) fn dialog_view(
                         .p(px(10.0))
                         .rounded_md()
                         .border_1()
-                        .border_color(ui::WORKSPACE_BORDER)
-                        .bg(ui::LIBRARY_SURFACE)
+                        .border_color(ui::border)
+                        .bg(ui::card_surface)
                         .on_change(move |_: &bool| {
                             let next = if merge_enabled {
                                 ImportConflict::Skip
@@ -506,7 +506,7 @@ pub(crate) fn dialog_view(
                                 })
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(ui::STDIO_FOREGROUND),
+                                .text_color(ui::primary),
                             ),
                     ),
             );
@@ -522,16 +522,16 @@ pub(crate) fn dialog_view(
                 view()
                     .rounded_md()
                     .border_1()
-                    .border_color(ui::WORKSPACE_BORDER)
-                    .bg(ui::LIBRARY_SURFACE)
+                    .border_color(ui::border)
+                    .bg(ui::card_surface)
                     .overflow_hidden()
                     .child(scroll().max_h(px(280.0)).child(list)),
             );
 
             if let Some(error) = &session.error {
                 panel = panel.child(ui::alert_banner(
-                    ui::ERROR_SURFACE,
-                    ui::ERROR_FOREGROUND,
+                    ui::error_surface,
+                    ui::destructive,
                     error.clone(),
                 ));
             }
@@ -552,8 +552,8 @@ pub(crate) fn dialog_view(
                 .items_center()
                 .justify_center()
                 .rounded_md()
-                .bg(ui::SAVE_SURFACE)
-                .text_color(ui::SAVE_FOREGROUND)
+                .bg(ui::primary)
+                .text_color(ui::primary_foreground)
                 .when(selected_count == 0, |b| b.opacity(0.5))
                 .on_press(move || {
                     confirm_ui.edit(|w| {

@@ -155,8 +155,8 @@ pub(super) fn unavailable_card(ui: &Ui, error: &str) -> impl IntoElement + use<>
         .gap_3()
         .rounded_lg()
         .border_1()
-        .border_color(ui::WARNING_BORDER)
-        .bg(ui::WARNING_SURFACE)
+        .border_color(ui::warning_border)
+        .bg(ui::warning_surface)
         .role(AccessibilityRole::Alert)
         .child(
             view()
@@ -168,13 +168,13 @@ pub(super) fn unavailable_card(ui: &Ui, error: &str) -> impl IntoElement + use<>
                     text("Skills Manager catalog is unavailable")
                         .text_size(px(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ui::WARNING_FOREGROUND),
+                        .text_color(ui::warning_foreground),
                 ),
         )
         .child(
             text(error.to_owned())
                 .text_size(px(12.5))
-                .text_color(ui::WARNING_FOREGROUND),
+                .text_color(ui::warning_foreground),
         )
         .child(view().items_start().child(refresh_button(ui)))
 }

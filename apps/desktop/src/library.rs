@@ -9,11 +9,11 @@ use nsh_base::{SelectItem, button, theme};
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    CARD_DIVIDER, LIBRARY_SURFACE, PRESET_DISABLED_SURFACE, PRESET_SURFACE, PRESSABLE,
-    ROW_ENABLED_SURFACE, WARNING_BORDER, WARNING_FOREGROUND, WARNING_SURFACE, WORKSPACE_BORDER,
-    WORKSPACE_SURFACE, availability_badge, enable_switch, filter_select, library_disclosure,
-    library_item_title, library_kind_badge, library_warning, repair_button, repair_button_label,
-    search_input,
+    PRESSABLE, ThemeColor, availability_badge, border, card_surface, divider, enable_switch,
+    filter_select, library_disclosure, library_item_title, library_kind_badge, library_warning,
+    muted_foreground, preset_disabled_surface, repair_button, repair_button_label,
+    row_enabled_surface, search_input, secondary_surface, transparent, warning_border,
+    warning_foreground, warning_surface, workspace_surface,
 };
 use crate::{Detail, Project, RegistryPrompt, Ui, action, missing_kind};
 
@@ -180,7 +180,7 @@ fn filter(
     filter_select(
         label,
         items,
-        WORKSPACE_SURFACE,
+        workspace_surface,
         false,
         move || Some(SharedString::from(current())),
         move || format!("{label} · {} ▾", current()),
@@ -259,7 +259,7 @@ fn library_toolbar(browse: Signal<Browse>) -> impl IntoElement + use<> {
             "Search Library",
             "Search…",
             Some("library-search"),
-            WORKSPACE_SURFACE,
+            workspace_surface,
             None,
             move || browse.get().query,
             move |query| {
@@ -392,19 +392,19 @@ impl<'a> RowViewModel<'a> {
         self.warning.is_some() || self.repair.is_some()
     }
 
-    fn background(&self) -> AdaptiveColor {
+    fn background(&self) -> ThemeColor {
         if self.needs_warning_surface() {
-            WARNING_SURFACE
+            warning_surface
         } else if self.preset {
             if self.enabled {
-                PRESET_SURFACE
+                secondary_surface
             } else {
-                PRESET_DISABLED_SURFACE
+                preset_disabled_surface
             }
         } else if self.enabled {
-            ROW_ENABLED_SURFACE
+            row_enabled_surface
         } else {
-            AdaptiveColor::TRANSPARENT
+            transparent
         }
     }
 }
@@ -428,7 +428,7 @@ fn item_row(
         .py(px(6.0))
         .rounded_lg()
         .bg(vm.background())
-        .when(has_warning, |r| r.border_1().border_color(WARNING_BORDER));
+        .when(has_warning, |r| r.border_1().border_color(warning_border));
 
     if vm.preset
         && vm
@@ -546,9 +546,9 @@ fn item_row(
                                 .text_size(px(12.0))
                                 .text_color(move || {
                                     if has_warning {
-                                        WARNING_FOREGROUND
+                                        warning_foreground()
                                     } else {
-                                        theme().muted_foreground
+                                        muted_foreground()
                                     }
                                 })
                                 .truncate()
@@ -570,7 +570,7 @@ fn item_row(
             .ml_5()
             .pl(px(14.0))
             .border_l_1()
-            .border_color(CARD_DIVIDER)
+            .border_color(divider)
             .child(row_el)
             .into_element()
     } else {
@@ -611,8 +611,8 @@ pub(crate) fn panel(
         .p(px(14.0))
         .rounded_lg()
         .border_1()
-        .border_color(WORKSPACE_BORDER)
-        .bg(LIBRARY_SURFACE)
+        .border_color(border)
+        .bg(card_surface)
         .child(library_toolbar(browse))
         .child(mcp_status)
         .child(dynamic(move || {

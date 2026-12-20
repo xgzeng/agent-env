@@ -111,9 +111,9 @@ fn header_section(
                 .justify_center()
                 .rounded_md()
                 .border_1()
-                .border_color(ui::WORKSPACE_BORDER)
-                .bg(ui::LIBRARY_SURFACE)
-                .text_color(ui::ERROR_FOREGROUND)
+                .border_color(ui::border)
+                .bg(ui::card_surface)
+                .text_color(ui::destructive)
                 .on_press(move || {
                     delete_ui.edit(|w| w.confirm_registry_delete(Delete::Preset(delete_id.clone())))
                 })
@@ -166,8 +166,8 @@ fn skills_card(
     let mut card = view()
         .rounded_lg()
         .border_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(ui::LIBRARY_SURFACE)
+        .border_color(ui::border)
+        .bg(ui::card_surface)
         .child(
             view()
                 .flex_row()
@@ -176,7 +176,7 @@ fn skills_card(
                 .px_4()
                 .py(px(14.0))
                 .border_b_1()
-                .border_color(ui::CARD_DIVIDER)
+                .border_color(ui::divider)
                 .child(
                     text("Skills")
                         .text_size(px(14.0))
@@ -184,8 +184,8 @@ fn skills_card(
                 )
                 .child(ui::pill_badge(
                     format!("{enabled_count} of {total_count} enabled"),
-                    ui::SUCCESS_SURFACE,
-                    ui::SUCCESS_FOREGROUND,
+                    ui::success_surface,
+                    ui::success_foreground,
                 ))
                 .child(view().flex_1())
                 .child(
@@ -206,7 +206,7 @@ fn skills_card(
                 .px_4()
                 .py_3()
                 .when(!entries.is_empty(), |row| {
-                    row.border_b_1().border_color(ui::CARD_DIVIDER)
+                    row.border_b_1().border_color(ui::divider)
                 })
                 .child(
                     text("Skills Manager catalog is unavailable.")
@@ -287,9 +287,9 @@ fn skills_card(
                             .text_size(px(11.5))
                             .text_color(move || {
                                 if is_missing {
-                                    ui::WARNING_FOREGROUND
+                                    ui::warning_foreground()
                                 } else {
-                                    theme().muted_foreground
+                                    ui::muted_foreground()
                                 }
                             })
                             .truncate(),
@@ -302,21 +302,21 @@ fn skills_card(
             .gap_3()
             .px_4()
             .py_3()
-            .bg(if enabled {
-                ui::ROW_ENABLED_SURFACE
-            } else {
-                ui::LIBRARY_SURFACE
+            .bg(move || {
+                if enabled {
+                    ui::row_enabled_surface()
+                } else {
+                    ui::card_surface()
+                }
             })
-            .when(idx + 1 < len, |r| {
-                r.border_b_1().border_color(ui::CARD_DIVIDER)
-            })
+            .when(idx + 1 < len, |r| r.border_b_1().border_color(ui::divider))
             .child(info_button);
 
         if is_missing {
             row = row.child(ui::pill_badge(
                 "MISSING",
-                ui::WARNING_BADGE_SURFACE,
-                ui::WARNING_FOREGROUND,
+                ui::warning_badge_surface,
+                ui::warning_foreground,
             ));
         }
 
@@ -376,8 +376,8 @@ fn mcps_card(
     let mut card = view()
         .rounded_lg()
         .border_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(ui::LIBRARY_SURFACE)
+        .border_color(ui::border)
+        .bg(ui::card_surface)
         .child(
             view()
                 .flex_row()
@@ -386,7 +386,7 @@ fn mcps_card(
                 .px_4()
                 .py(px(14.0))
                 .border_b_1()
-                .border_color(ui::CARD_DIVIDER)
+                .border_color(ui::divider)
                 .child(
                     text("MCP Servers")
                         .text_size(px(14.0))
@@ -394,8 +394,8 @@ fn mcps_card(
                 )
                 .child(ui::pill_badge(
                     format!("{enabled_count} of {total_count} enabled"),
-                    ui::STDIO_SURFACE,
-                    ui::STDIO_FOREGROUND,
+                    ui::stdio_surface,
+                    ui::stdio_foreground,
                 ))
                 .child(view().flex_1())
                 .child(
@@ -432,14 +432,14 @@ fn mcps_card(
                 .gap_3()
                 .px_4()
                 .py_3()
-                .bg(if enabled {
-                    ui::ROW_ENABLED_SURFACE
-                } else {
-                    ui::LIBRARY_SURFACE
+                .bg(move || {
+                    if enabled {
+                        ui::row_enabled_surface()
+                    } else {
+                        ui::card_surface()
+                    }
                 })
-                .when(idx + 1 < len, |r| {
-                    r.border_b_1().border_color(ui::CARD_DIVIDER)
-                })
+                .when(idx + 1 < len, |r| r.border_b_1().border_color(ui::divider))
                 .child(ui::transport_tile(transport, 32.0, 16.0, enabled))
                 .child(
                     view()
@@ -584,15 +584,15 @@ fn member_status_pill(
     if needs_warning {
         return Some(ui::pill_badge(
             status,
-            ui::WARNING_BADGE_SURFACE,
-            ui::WARNING_FOREGROUND,
+            ui::warning_badge_surface,
+            ui::warning_foreground,
         ));
     }
     if row.selection.disabled {
         return Some(ui::pill_badge(
             "Override off".to_owned(),
-            ui::MUTED_TILE_SURFACE,
-            ui::MUTED_TILE_FOREGROUND,
+            ui::muted_surface,
+            ui::muted_foreground,
         ));
     }
     None
@@ -682,8 +682,8 @@ fn project_preset_skills_card(
     let mut card = view()
         .rounded_lg()
         .border_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(ui::LIBRARY_SURFACE)
+        .border_color(ui::border)
+        .bg(ui::card_surface)
         .child(
             view()
                 .flex_row()
@@ -692,7 +692,7 @@ fn project_preset_skills_card(
                 .px_4()
                 .py(px(14.0))
                 .border_b_1()
-                .border_color(ui::CARD_DIVIDER)
+                .border_color(ui::divider)
                 .child(
                     text("Skills")
                         .text_size(px(14.0))
@@ -700,8 +700,8 @@ fn project_preset_skills_card(
                 )
                 .child(ui::pill_badge(
                     format!("{active} of {total} active"),
-                    ui::SUCCESS_SURFACE,
-                    ui::SUCCESS_FOREGROUND,
+                    ui::success_surface,
+                    ui::success_foreground,
                 ))
                 .child(view().flex_1())
                 .child(
@@ -781,9 +781,9 @@ fn project_preset_skills_card(
                             .text_size(px(11.5))
                             .text_color(move || {
                                 if !defined {
-                                    ui::WARNING_FOREGROUND
+                                    ui::warning_foreground()
                                 } else {
-                                    theme().muted_foreground
+                                    ui::muted_foreground()
                                 }
                             })
                             .truncate(),
@@ -796,13 +796,15 @@ fn project_preset_skills_card(
             .gap_3()
             .px_4()
             .py_3()
-            .bg(if enabled {
-                ui::ROW_ENABLED_SURFACE
-            } else {
-                ui::LIBRARY_SURFACE
+            .bg(move || {
+                if enabled {
+                    ui::row_enabled_surface()
+                } else {
+                    ui::card_surface()
+                }
             })
             .when(idx + 1 < total, |r| {
-                r.border_b_1().border_color(ui::CARD_DIVIDER)
+                r.border_b_1().border_color(ui::divider)
             })
             .child(info_button);
 
@@ -859,8 +861,8 @@ fn project_preset_mcps_card(
     let mut card = view()
         .rounded_lg()
         .border_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(ui::LIBRARY_SURFACE)
+        .border_color(ui::border)
+        .bg(ui::card_surface)
         .child(
             view()
                 .flex_row()
@@ -869,7 +871,7 @@ fn project_preset_mcps_card(
                 .px_4()
                 .py(px(14.0))
                 .border_b_1()
-                .border_color(ui::CARD_DIVIDER)
+                .border_color(ui::divider)
                 .child(
                     text("MCP Servers")
                         .text_size(px(14.0))
@@ -877,8 +879,8 @@ fn project_preset_mcps_card(
                 )
                 .child(ui::pill_badge(
                     format!("{active} of {total} active"),
-                    ui::STDIO_SURFACE,
-                    ui::STDIO_FOREGROUND,
+                    ui::stdio_surface,
+                    ui::stdio_foreground,
                 ))
                 .child(view().flex_1())
                 .child(
@@ -963,9 +965,9 @@ fn project_preset_mcps_card(
                             .text_size(px(11.5))
                             .text_color(move || {
                                 if is_missing {
-                                    ui::WARNING_FOREGROUND
+                                    ui::warning_foreground()
                                 } else {
-                                    theme().muted_foreground
+                                    ui::muted_foreground()
                                 }
                             })
                             .truncate(),
@@ -978,13 +980,15 @@ fn project_preset_mcps_card(
             .gap_3()
             .px_4()
             .py_3()
-            .bg(if enabled {
-                ui::ROW_ENABLED_SURFACE
-            } else {
-                ui::LIBRARY_SURFACE
+            .bg(move || {
+                if enabled {
+                    ui::row_enabled_surface()
+                } else {
+                    ui::card_surface()
+                }
             })
             .when(idx + 1 < total, |r| {
-                r.border_b_1().border_color(ui::CARD_DIVIDER)
+                r.border_b_1().border_color(ui::divider)
             })
             .child(info_button);
 
@@ -1066,13 +1070,14 @@ pub(crate) fn project_preset_page(
     };
 
     let status_text = row.status(ResourceKind::Preset, rows);
-    let (badge_bg, badge_fg) = if row.repair || row.registry_unavailable || !row.defined {
-        (ui::WARNING_BADGE_SURFACE, ui::WARNING_FOREGROUND)
-    } else if row.selection.enabled {
-        (ui::SUCCESS_SURFACE, ui::SUCCESS_FOREGROUND)
-    } else {
-        (ui::MUTED_TILE_SURFACE, ui::MUTED_TILE_FOREGROUND)
-    };
+    let (badge_bg, badge_fg): (ui::ThemeColor, ui::ThemeColor) =
+        if row.repair || row.registry_unavailable || !row.defined {
+            (ui::warning_badge_surface, ui::warning_foreground)
+        } else if row.selection.enabled {
+            (ui::success_surface, ui::success_foreground)
+        } else {
+            (ui::muted_surface, ui::muted_foreground)
+        };
 
     let description = row
         .description

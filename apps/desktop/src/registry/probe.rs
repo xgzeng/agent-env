@@ -103,7 +103,7 @@ pub(super) fn probe_banner(
                 "{entry_name} · Connected{version_part}{tools_part} ({} ms)",
                 outcome.elapsed.as_millis()
             );
-            return ui::alert_banner(ui::SUCCESS_SURFACE, ui::SUCCESS_FOREGROUND, label)
+            return ui::alert_banner(ui::success_surface, ui::success_foreground, label)
                 .into_element();
         }
 
@@ -129,13 +129,13 @@ pub(super) fn probe_banner(
                 .px_3()
                 .py_2()
                 .rounded_md()
-                .bg(ui::SUCCESS_SURFACE)
+                .bg(ui::success_surface)
                 .role(AccessibilityRole::Alert)
                 .child(
                     text(prefix)
                         .text_size(px(12.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(ui::SUCCESS_FOREGROUND),
+                        .text_color(ui::success_foreground),
                 )
                 .child(
                     nsh_base::button()
@@ -144,8 +144,8 @@ pub(super) fn probe_banner(
                         .py(px(1.0))
                         .rounded_sm()
                         .border_b_1()
-                        .border_color(ui::SUCCESS_FOREGROUND)
-                        .tooltip(nsh_base::tooltip().child(text("Use as server name")))
+                        .border_color(ui::success_foreground)
+                        .tooltip(ui::styled_tooltip("Use as server name"))
                         .accessibility_label(format!("Use {reported_owned} as server name"))
                         .on_press(move || {
                             let name = reported_for_click.clone();
@@ -162,23 +162,23 @@ pub(super) fn probe_banner(
                             text(reported_owned)
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(ui::SUCCESS_FOREGROUND),
+                                .text_color(ui::success_foreground),
                         ),
                 )
                 .child(
                     text(suffix)
                         .text_size(px(12.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(ui::SUCCESS_FOREGROUND),
+                        .text_color(ui::success_foreground),
                 )
                 .into_element();
         }
     }
 
-    let (bg, fg, label) = if state.running {
+    let (bg, fg, label): (ui::ThemeColor, ui::ThemeColor, String) = if state.running {
         (
-            ui::PENDING_SURFACE,
-            ui::PENDING_FOREGROUND,
+            ui::info_surface,
+            ui::info_foreground,
             format!("Checking {}…", state.server_name),
         )
     } else if let Some(outcome) = &state.outcome {
@@ -189,19 +189,19 @@ pub(super) fn probe_banner(
         };
         if outcome.ok {
             (
-                ui::SUCCESS_SURFACE,
-                ui::SUCCESS_FOREGROUND,
+                ui::success_surface,
+                ui::success_foreground,
                 format!("{prefix}{}", outcome.message),
             )
         } else {
             (
-                ui::ERROR_SURFACE,
-                ui::ERROR_FOREGROUND,
+                ui::error_surface,
+                ui::destructive,
                 format!("{prefix}{}", outcome.message),
             )
         }
     } else {
-        (ui::PENDING_SURFACE, ui::PENDING_FOREGROUND, String::new())
+        (ui::info_surface, ui::info_foreground, String::new())
     };
     ui::alert_banner(bg, fg, label).into_element()
 }

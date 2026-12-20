@@ -20,7 +20,7 @@ fn preset_filter_select(presets: Vec<String>, filter: Signal<Filter>) -> impl In
     ui::filter_select(
         "Filter by preset",
         choices,
-        ui::LIBRARY_SURFACE,
+        ui::card_surface,
         true,
         move || {
             Some(SharedString::from(
@@ -56,8 +56,8 @@ fn skill_card(ui: &Ui, skill: &Skill, presets: &[String]) -> impl IntoElement + 
     if let Some(src) = source.as_deref().filter(|s| !s.trim().is_empty()) {
         badges = badges.child(ui::pill_badge(
             src.to_uppercase(),
-            ui::MUTED_TILE_SURFACE,
-            ui::MUTED_TILE_FOREGROUND,
+            ui::muted_surface,
+            ui::muted_foreground,
         ));
     }
 
@@ -112,14 +112,14 @@ fn skill_card(ui: &Ui, skill: &Skill, presets: &[String]) -> impl IntoElement + 
                     .px_2()
                     .py(px(2.0))
                     .rounded_md()
-                    .bg(ui::PRESET_SURFACE)
+                    .bg(ui::secondary_surface)
                     .accessibility_label(format!("Filter by preset {preset_name}"))
                     .on_press(move || filter.update(|f| f.preset = Some(target.clone())))
                     .child(
                         text(preset_name)
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(ui::STDIO_FOREGROUND),
+                            .text_color(ui::primary),
                     ),
             );
         }
@@ -133,13 +133,13 @@ fn skill_card(ui: &Ui, skill: &Skill, presets: &[String]) -> impl IntoElement + 
                 .px_2()
                 .py(px(2.0))
                 .rounded_md()
-                .bg(ui::WORKSPACE_SURFACE)
+                .bg(ui::workspace_surface)
                 .accessibility_label(format!("Filter by tag {tag}"))
                 .on_press(move || filter.update(|f| f.tag = Some(target.clone())))
                 .child(
                     text(format!("#{tag}"))
                         .text_size(px(11.5))
-                        .text_color(|| theme().muted_foreground),
+                        .text_color(ui::muted_foreground),
                 ),
         );
     }
@@ -151,8 +151,8 @@ fn skill_card(ui: &Ui, skill: &Skill, presets: &[String]) -> impl IntoElement + 
         .gap(px(10.0))
         .rounded_lg()
         .border_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(ui::LIBRARY_SURFACE)
+        .border_color(ui::border)
+        .bg(ui::card_surface)
         .child(top_row)
         .child(footer)
 }
@@ -235,7 +235,7 @@ pub(super) fn library_page(
         "Search skills",
         "Search skills, tags, or presets",
         Some("skill-library-search"),
-        ui::LIBRARY_SURFACE,
+        ui::card_surface,
         Some(280.0),
         move || filter.get().query,
         move |q| filter.update(|f| f.query = q.to_owned()),

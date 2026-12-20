@@ -1,54 +1,222 @@
-//! Shared color and style tokens for the desktop workspace.
+//! Shared theme tokens backed by NSH's native `cssVars` theme (`nsh_base::theme`).
 
+use nsh_base::{Theme, theme};
 use nsh_core::prelude::AdaptiveColor;
+
+/// Reactive color accessor backed by [`nsh_base::theme`].
+pub(crate) type ThemeColor = fn() -> AdaptiveColor;
 
 pub(crate) const PRESSABLE: &str =
     "hover:bg-accent active:opacity-80 focus-visible:outline-2 focus-visible:outline-ring";
 
 pub(crate) const SIDEBAR_PRESSABLE: &str =
-    "active:opacity-80 focus-visible:outline-2 focus-visible:outline-ring";
+    "active:opacity-80 focus-visible:outline-2 focus-visible:outline-sidebar-ring";
 
-pub(crate) const WORKSPACE_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xf4f5f9, 0x101522);
-pub(crate) const LIBRARY_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x181f2e);
-pub(crate) const WORKSPACE_BORDER: AdaptiveColor = AdaptiveColor::rgb(0xdde2ed, 0x303b51);
-pub(crate) const PRESET_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xf0f3fa, 0x242e42);
-pub(crate) const PENDING_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xedf0ff, 0x293251);
+fn color(name: &str, fallback: impl FnOnce(&Theme) -> AdaptiveColor) -> AdaptiveColor {
+    let t = theme();
+    t.color(name).unwrap_or_else(|| fallback(&t))
+}
 
-pub(crate) const SIDEBAR_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0x1e2941, 0x121927);
-pub(crate) const SIDEBAR_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0xf1f4ff, 0xe4e9f6);
-pub(crate) const SIDEBAR_SECONDARY: AdaptiveColor = AdaptiveColor::rgb(0xb6c2da, 0xa6b2c9);
-pub(crate) const SIDEBAR_HOVER: AdaptiveColor = AdaptiveColor::rgb(0x2a3855, 0x202c44);
-pub(crate) const SELECTED_PROJECT: AdaptiveColor = AdaptiveColor::rgb(0x394b76, 0x2d3d66);
-pub(crate) const SIDEBAR_INDICATOR: AdaptiveColor = AdaptiveColor::rgb(0xa7baff, 0xa7baff);
+pub(crate) fn transparent() -> AdaptiveColor {
+    AdaptiveColor::TRANSPARENT
+}
 
-pub(crate) const SAVE_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0x394ab5, 0xabbaff);
-pub(crate) const SAVE_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x151d43);
-pub(crate) const PENDING_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x364797, 0xb7c7ff);
+// Standard shadcn/NSH theme roles.
 
-pub(crate) const STDIO_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xe9ecfb, 0x252f52);
-pub(crate) const STDIO_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x394ab5, 0xabbaff);
-pub(crate) const HTTP_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xe3f3f6, 0x18343d);
-pub(crate) const HTTP_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x0e6f80, 0x76d6e6);
-pub(crate) const PRESET_BADGE_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xf0e8ff, 0x31234a);
-pub(crate) const PRESET_BADGE_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x5e3c8b, 0xd8bbff);
-pub(crate) const TERMINAL_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0x0f1626, 0x0b101c);
-pub(crate) const TERMINAL_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0xe4e9f6, 0xe4e9f6);
-pub(crate) const TERMINAL_PROMPT: AdaptiveColor = AdaptiveColor::rgb(0x7f93ff, 0x8ea2ff);
-pub(crate) const ROW_ENABLED_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xfafbff, 0x1d2538);
-pub(crate) const CARD_DIVIDER: AdaptiveColor = AdaptiveColor::rgb(0xeef0f6, 0x263147);
-pub(crate) const CHIP_ACTIVE_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0x1e2941, 0xabbaff);
-pub(crate) const CHIP_ACTIVE_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0x151d43);
-pub(crate) const MUTED_TILE_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xeef0f6, 0x242e42);
-pub(crate) const MUTED_TILE_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x7a8497, 0x8a95ab);
-pub(crate) const WARNING_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xfffbeb, 0x2b2316);
-pub(crate) const WARNING_BORDER: AdaptiveColor = AdaptiveColor::rgb(0xfde68a, 0x59421d);
-pub(crate) const WARNING_BADGE_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xfef3c7, 0x3d2e14);
-pub(crate) const WARNING_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x8a4b0f, 0xf8c66d);
-pub(crate) const PRESET_DISABLED_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xf4f5f9, 0x1f2738);
-pub(crate) const SUCCESS_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xe3f6ee, 0x16382f);
-pub(crate) const SUCCESS_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0x11614e, 0x8ee7cb);
-pub(crate) const ERROR_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xfdecea, 0x3b1c1c);
-pub(crate) const ERROR_FOREGROUND: AdaptiveColor = AdaptiveColor::rgb(0xb42318, 0xfca5a5);
+pub(crate) fn workspace_surface() -> AdaptiveColor {
+    theme().background
+}
 
-pub(super) const MCP_SERVER_ENABLED: AdaptiveColor = AdaptiveColor::rgb(0x235491, 0xadcaff);
-pub(super) const VENDOR_ICON_SURFACE: AdaptiveColor = AdaptiveColor::rgb(0xffffff, 0xf4f6ff);
+pub(crate) fn card_surface() -> AdaptiveColor {
+    theme().card
+}
+
+pub(super) fn popover_surface() -> AdaptiveColor {
+    theme().popover
+}
+
+pub(super) fn popover_foreground() -> AdaptiveColor {
+    theme().popover_foreground
+}
+
+pub(crate) fn border() -> AdaptiveColor {
+    theme().border
+}
+
+pub(crate) fn primary() -> AdaptiveColor {
+    theme().primary
+}
+
+pub(crate) fn primary_foreground() -> AdaptiveColor {
+    theme().primary_foreground
+}
+
+pub(crate) fn secondary_surface() -> AdaptiveColor {
+    theme().secondary
+}
+
+pub(crate) fn muted_surface() -> AdaptiveColor {
+    theme().muted
+}
+
+pub(crate) fn muted_foreground() -> AdaptiveColor {
+    theme().muted_foreground
+}
+
+pub(crate) fn destructive() -> AdaptiveColor {
+    theme().destructive
+}
+
+pub(crate) fn sidebar_surface() -> AdaptiveColor {
+    theme().sidebar
+}
+
+pub(crate) fn sidebar_foreground() -> AdaptiveColor {
+    theme().sidebar_foreground
+}
+
+pub(crate) fn sidebar_hover() -> AdaptiveColor {
+    theme().sidebar_accent
+}
+
+pub(crate) fn sidebar_border() -> AdaptiveColor {
+    theme().sidebar_border
+}
+
+pub(super) fn sidebar_primary() -> AdaptiveColor {
+    theme().sidebar_primary
+}
+
+// App-specific semantic roles defined in theme.json with standard-theme fallbacks.
+
+pub(crate) fn sidebar_selected() -> AdaptiveColor {
+    color("sidebar-selected", |t| t.sidebar_accent)
+}
+
+pub(crate) fn sidebar_muted_foreground() -> AdaptiveColor {
+    color("sidebar-muted-foreground", |t| {
+        t.sidebar_foreground.opacity(0.72)
+    })
+}
+
+pub(crate) fn divider() -> AdaptiveColor {
+    color("divider", |t| t.border)
+}
+
+pub(crate) fn row_enabled_surface() -> AdaptiveColor {
+    color("row-enabled", |t| t.accent.opacity(0.45))
+}
+
+pub(crate) fn preset_disabled_surface() -> AdaptiveColor {
+    color("preset-disabled", |t| t.muted)
+}
+
+pub(super) fn chip_active_surface() -> AdaptiveColor {
+    color("chip-active", |t| t.primary)
+}
+
+pub(super) fn chip_active_foreground() -> AdaptiveColor {
+    color("chip-active-foreground", |t| t.primary_foreground)
+}
+
+pub(crate) fn info_surface() -> AdaptiveColor {
+    color("info", |t| t.secondary)
+}
+
+pub(crate) fn info_foreground() -> AdaptiveColor {
+    color("info-foreground", |t| t.primary)
+}
+
+pub(crate) fn success_surface() -> AdaptiveColor {
+    color("success", |t| t.secondary)
+}
+
+pub(crate) fn success_foreground() -> AdaptiveColor {
+    color("success-foreground", |t| t.primary)
+}
+
+pub(crate) fn warning_surface() -> AdaptiveColor {
+    color("warning", |t| t.secondary)
+}
+
+pub(crate) fn warning_badge_surface() -> AdaptiveColor {
+    color("warning-badge", |t| t.accent)
+}
+
+pub(crate) fn warning_border() -> AdaptiveColor {
+    color("warning-border", |t| t.border)
+}
+
+pub(crate) fn warning_foreground() -> AdaptiveColor {
+    color("warning-foreground", |t| t.destructive)
+}
+
+pub(crate) fn error_surface() -> AdaptiveColor {
+    color("error", |t| t.destructive.opacity(0.14))
+}
+
+pub(crate) fn stdio_surface() -> AdaptiveColor {
+    color("stdio", |t| t.secondary)
+}
+
+pub(crate) fn stdio_foreground() -> AdaptiveColor {
+    color("stdio-foreground", |t| t.primary)
+}
+
+pub(crate) fn http_surface() -> AdaptiveColor {
+    color("http", |t| t.secondary)
+}
+
+pub(crate) fn http_foreground() -> AdaptiveColor {
+    color("http-foreground", |t| t.primary)
+}
+
+pub(crate) fn preset_badge_surface() -> AdaptiveColor {
+    color("preset-badge", |t| t.secondary)
+}
+
+pub(crate) fn preset_badge_foreground() -> AdaptiveColor {
+    color("preset-badge-foreground", |t| t.primary)
+}
+
+pub(crate) fn terminal_surface() -> AdaptiveColor {
+    color("terminal", |t| t.sidebar)
+}
+
+pub(crate) fn terminal_foreground() -> AdaptiveColor {
+    color("terminal-foreground", |t| t.sidebar_foreground)
+}
+
+pub(super) fn terminal_prompt() -> AdaptiveColor {
+    color("terminal-prompt", |t| t.sidebar_primary)
+}
+
+pub(super) fn mcp_server_enabled() -> AdaptiveColor {
+    color("mcp-enabled", |t| t.primary)
+}
+
+pub(super) fn vendor_icon_surface() -> AdaptiveColor {
+    color("vendor-icon-surface", |t| {
+        AdaptiveColor::new(t.card.light, t.foreground.dark)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nsh_json_uses_nsh_base_default_theme() {
+        let nsh_json: serde_json::Value =
+            serde_json::from_str(include_str!("../../nsh.json")).expect("valid nsh.json");
+        assert!(nsh_json.get("theme").is_none());
+    }
+
+    #[test]
+    fn default_theme_has_standard_tokens() {
+        let default = Theme::default();
+        assert_ne!(default.background, default.foreground);
+        assert_ne!(default.primary, default.primary_foreground);
+        assert_ne!(default.sidebar, default.sidebar_foreground);
+    }
+}

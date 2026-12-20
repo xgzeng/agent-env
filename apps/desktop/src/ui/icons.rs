@@ -91,6 +91,40 @@ pub(super) const WRENCH_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" 
     <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/>
 </svg>"#;
 
+const PALETTE_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/>
+    <circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/>
+    <circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/>
+    <circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/>
+    <circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/>
+</svg>"#;
+
+const CHECK_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 6 9 17l-5-5"/>
+</svg>"#;
+
+const CHEVRONS_UP_DOWN_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>
+</svg>"#;
+
+const MONITOR_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/>
+</svg>"#;
+
+const SUN_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2m-7.07-15.07 1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+</svg>"#;
+
+const MOON_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"
+    fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+</svg>"#;
+
 macro_rules! vendor_logo {
     ($name:literal) => {{
         static URI: LazyLock<String> = LazyLock::new(|| {
@@ -137,7 +171,7 @@ fn agent_mark_tile(
         .items_center()
         .justify_center()
         .border_1()
-        .border_color(CARD_DIVIDER)
+        .border_color(divider)
         .when(!enabled, |tile| tile.grayscale(1.0).opacity(0.6));
     tile = if small_radius {
         tile.rounded_sm()
@@ -145,7 +179,7 @@ fn agent_mark_tile(
         tile.rounded_md()
     };
     if let Some(logo) = vendor_logo_uri(key) {
-        tile.bg(VENDOR_ICON_SURFACE)
+        tile.bg(vendor_icon_surface)
             .child(image(logo).w(px(img_px)).h(px(img_px)))
     } else {
         let initial: String = display_name
@@ -154,11 +188,11 @@ fn agent_mark_tile(
             .take(1)
             .flat_map(char::to_uppercase)
             .collect();
-        tile.bg(PRESET_SURFACE).child(
+        tile.bg(secondary_surface).child(
             text(initial)
                 .text_size(px(initial_px))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(PENDING_FOREGROUND),
+                .text_color(info_foreground),
         )
     }
 }
@@ -203,8 +237,8 @@ pub(crate) fn agent_badge(key: &str, display_name: &str) -> impl IntoElement + u
         .py(px(3.0))
         .rounded_md()
         .border_1()
-        .border_color(CARD_DIVIDER)
-        .bg(WORKSPACE_SURFACE)
+        .border_color(divider)
+        .bg(workspace_surface)
         .child(agent_mark_tile(
             key,
             display_name,
@@ -229,12 +263,12 @@ pub(crate) fn project_mark() -> impl IntoElement {
         .items_center()
         .justify_center()
         .rounded_lg()
-        .bg(SAVE_SURFACE)
+        .bg(primary)
         .child(
             view()
                 .items_start()
-                .child(view().w_2().h_1().rounded_sm().bg(SAVE_FOREGROUND))
-                .child(view().w_5().h_3().rounded_sm().bg(SAVE_FOREGROUND)),
+                .child(view().w_2().h_1().rounded_sm().bg(primary_foreground))
+                .child(view().w_5().h_3().rounded_sm().bg(primary_foreground)),
         )
 }
 
@@ -274,13 +308,11 @@ pub(crate) fn transport_tile(
     icon_px: f32,
     active: bool,
 ) -> impl IntoElement {
-    let (label, bg, fg) = match (transport, active) {
-        (McpTransportType::Stdio, true) => ("Stdio", STDIO_SURFACE, STDIO_FOREGROUND),
-        (McpTransportType::Http, true) => ("Streamable HTTP", HTTP_SURFACE, HTTP_FOREGROUND),
-        (McpTransportType::Stdio, false) => ("Stdio", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
-        (McpTransportType::Http, false) => {
-            ("Streamable HTTP", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND)
-        }
+    let (label, bg, fg): (&str, ThemeColor, ThemeColor) = match (transport, active) {
+        (McpTransportType::Stdio, true) => ("Stdio", stdio_surface, stdio_foreground),
+        (McpTransportType::Http, true) => ("Streamable HTTP", http_surface, http_foreground),
+        (McpTransportType::Stdio, false) => ("Stdio", muted_surface, muted_foreground),
+        (McpTransportType::Http, false) => ("Streamable HTTP", muted_surface, muted_foreground),
     };
     view()
         .w(px(box_px))
@@ -297,11 +329,11 @@ pub(crate) fn transport_tile(
 }
 
 pub(crate) fn transport_badge(transport: McpTransportType, active: bool) -> impl IntoElement {
-    let (label, bg, fg) = match (transport, active) {
-        (McpTransportType::Stdio, true) => ("STDIO", STDIO_SURFACE, STDIO_FOREGROUND),
-        (McpTransportType::Http, true) => ("HTTP", HTTP_SURFACE, HTTP_FOREGROUND),
-        (McpTransportType::Stdio, false) => ("STDIO", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
-        (McpTransportType::Http, false) => ("HTTP", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
+    let (label, bg, fg): (&str, ThemeColor, ThemeColor) = match (transport, active) {
+        (McpTransportType::Stdio, true) => ("STDIO", stdio_surface, stdio_foreground),
+        (McpTransportType::Http, true) => ("HTTP", http_surface, http_foreground),
+        (McpTransportType::Stdio, false) => ("STDIO", muted_surface, muted_foreground),
+        (McpTransportType::Http, false) => ("HTTP", muted_surface, muted_foreground),
     };
     super::primitives::pill_badge(label, bg, fg)
 }
@@ -324,11 +356,43 @@ pub(crate) fn refresh_icon(size_px: f32) -> impl IntoElement {
         .h(px(size_px))
 }
 
+pub(super) fn palette_icon(size_px: f32) -> impl IntoElement {
+    svg(ImageSrc::svg_markup(PALETTE_ICON))
+        .w(px(size_px))
+        .h(px(size_px))
+}
+
+pub(super) fn check_icon(size_px: f32) -> impl IntoElement {
+    svg(ImageSrc::svg_markup(CHECK_ICON))
+        .w(px(size_px))
+        .h(px(size_px))
+}
+
+pub(super) fn chevrons_up_down_icon(size_px: f32) -> impl IntoElement {
+    svg(ImageSrc::svg_markup(CHEVRONS_UP_DOWN_ICON))
+        .w(px(size_px))
+        .h(px(size_px))
+}
+
+pub(super) fn appearance_icon(
+    appearance: nsh_core::platform::Appearance,
+    size_px: f32,
+) -> impl IntoElement {
+    let icon = match appearance {
+        nsh_core::platform::Appearance::System => MONITOR_ICON,
+        nsh_core::platform::Appearance::Light => SUN_ICON,
+        nsh_core::platform::Appearance::Dark => MOON_ICON,
+    };
+    svg(ImageSrc::svg_markup(icon))
+        .w(px(size_px))
+        .h(px(size_px))
+}
+
 pub(crate) fn preset_tile(box_px: f32, icon_px: f32, active: bool) -> impl IntoElement {
-    let (bg, fg) = if active {
-        (PRESET_BADGE_SURFACE, PRESET_BADGE_FOREGROUND)
+    let (bg, fg): (ThemeColor, ThemeColor) = if active {
+        (preset_badge_surface, preset_badge_foreground)
     } else {
-        (MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND)
+        (muted_surface, muted_foreground)
     };
     view()
         .w(px(box_px))
@@ -384,7 +448,7 @@ pub(crate) fn search_icon() -> impl IntoElement {
 }
 
 pub(crate) fn warning_icon() -> impl IntoElement {
-    view().flex_shrink_0().text_color(WARNING_FOREGROUND).child(
+    view().flex_shrink_0().text_color(warning_foreground).child(
         svg(ImageSrc::svg_markup(WARNING_ICON))
             .w(px(15.0))
             .h(px(15.0)),
@@ -392,10 +456,10 @@ pub(crate) fn warning_icon() -> impl IntoElement {
 }
 
 pub(crate) fn skill_tile(box_px: f32, icon_px: f32, active: bool) -> impl IntoElement {
-    let (bg, fg) = if active {
-        (SUCCESS_SURFACE, SUCCESS_FOREGROUND)
+    let (bg, fg): (ThemeColor, ThemeColor) = if active {
+        (success_surface, success_foreground)
     } else {
-        (MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND)
+        (muted_surface, muted_foreground)
     };
     view()
         .w(px(box_px))
@@ -444,15 +508,15 @@ pub(crate) fn sidebar_toggle_button(
     if on_dark {
         btn = btn
             .app_class(SIDEBAR_PRESSABLE)
-            .text_color(SIDEBAR_SECONDARY)
-            .hover(|style| style.bg(SIDEBAR_HOVER).text_color(SIDEBAR_FOREGROUND));
+            .text_color(sidebar_muted_foreground)
+            .hover(|style| style.bg(sidebar_hover).text_color(sidebar_foreground));
     } else {
         btn = btn
             .app_class(PRESSABLE)
             .border_1()
-            .border_color(WORKSPACE_BORDER)
-            .bg(LIBRARY_SURFACE)
-            .text_color(|| theme().muted_foreground);
+            .border_color(border)
+            .bg(card_surface)
+            .text_color(muted_foreground);
     }
     btn
 }

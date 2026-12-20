@@ -16,7 +16,7 @@ fn filter_box(placeholder: &'static str, query: Signal<String>) -> impl IntoElem
         placeholder,
         placeholder,
         None,
-        ui::LIBRARY_SURFACE,
+        ui::card_surface,
         Some(320.0),
         move || query.get(),
         move |q| query.set(q.to_owned()),
@@ -39,10 +39,10 @@ fn schema_code_block(heading: &'static str, json: String) -> impl IntoElement + 
                 .text_color(|| theme().muted_foreground),
         )
         .child(
-            view().p_3().rounded_md().bg(ui::TERMINAL_SURFACE).child(
+            view().p_3().rounded_md().bg(ui::terminal_surface).child(
                 text(json)
                     .text_size(px(11.5))
-                    .text_color(ui::TERMINAL_FOREGROUND),
+                    .text_color(ui::terminal_foreground),
             ),
         )
 }
@@ -60,23 +60,19 @@ fn param_row(
             .font_weight(FontWeight::SEMIBOLD),
     );
     if let Some(ty) = ty {
-        row = row.child(ui::pill_badge(
-            ty,
-            ui::MUTED_TILE_SURFACE,
-            ui::MUTED_TILE_FOREGROUND,
-        ));
+        row = row.child(ui::pill_badge(ty, ui::muted_surface, ui::muted_foreground));
     }
     if required {
         row = row.child(ui::pill_badge(
             "required",
-            ui::WARNING_BADGE_SURFACE,
-            ui::WARNING_FOREGROUND,
+            ui::warning_badge_surface,
+            ui::warning_foreground,
         ));
     } else if show_optional {
         row = row.child(ui::pill_badge(
             "optional",
-            ui::MUTED_TILE_SURFACE,
-            ui::MUTED_TILE_FOREGROUND,
+            ui::muted_surface,
+            ui::muted_foreground,
         ));
     }
     if let Some(desc) = description {
@@ -117,32 +113,33 @@ fn tool_card(
 
     let mut badges = view().flex_row().flex_wrap().items_center().gap(px(6.0));
     if let Some(ann) = &tool.annotations {
-        for (enabled, label, bg, fg) in [
+        let hints: [(bool, &str, ui::ThemeColor, ui::ThemeColor); 4] = [
             (
                 ann.read_only_hint == Some(true),
                 "Read-only",
-                ui::SUCCESS_SURFACE,
-                ui::SUCCESS_FOREGROUND,
+                ui::success_surface,
+                ui::success_foreground,
             ),
             (
                 ann.destructive_hint == Some(true),
                 "Destructive",
-                ui::ERROR_SURFACE,
-                ui::ERROR_FOREGROUND,
+                ui::error_surface,
+                ui::destructive,
             ),
             (
                 ann.idempotent_hint == Some(true),
                 "Idempotent",
-                ui::STDIO_SURFACE,
-                ui::STDIO_FOREGROUND,
+                ui::stdio_surface,
+                ui::stdio_foreground,
             ),
             (
                 ann.open_world_hint == Some(true),
                 "Open world",
-                ui::PRESET_BADGE_SURFACE,
-                ui::PRESET_BADGE_FOREGROUND,
+                ui::preset_badge_surface,
+                ui::preset_badge_foreground,
             ),
-        ] {
+        ];
+        for (enabled, label, bg, fg) in hints {
             if enabled {
                 badges = badges.child(ui::pill_badge(label, bg, fg));
             }
@@ -155,8 +152,8 @@ fn tool_card(
     };
     badges = badges.child(ui::pill_badge(
         param_count_label,
-        ui::MUTED_TILE_SURFACE,
-        ui::MUTED_TILE_FOREGROUND,
+        ui::muted_surface,
+        ui::muted_foreground,
     ));
 
     let mut header_left = view().flex_1().min_w_0().gap(px(2.0)).child(
@@ -217,7 +214,7 @@ fn tool_card(
         .pt(px(10.0))
         .gap_3()
         .border_t_1()
-        .border_color(ui::CARD_DIVIDER);
+        .border_color(ui::divider);
 
     if !params.is_empty() {
         let mut param_list = view().gap(px(6.0)).child(
@@ -247,8 +244,8 @@ fn tool_card(
         .key(key)
         .rounded_lg()
         .border_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(ui::LIBRARY_SURFACE)
+        .border_color(ui::border)
+        .bg(ui::card_surface)
         .child(
             collapsible()
                 .open(move || expanded_set.with(|set| set.contains(&key_open)))
@@ -274,22 +271,22 @@ fn uri_card(spec: UriCard<'_>) -> impl IntoElement + use<> {
     if spec.is_template {
         badges = badges.child(ui::pill_badge(
             "Template",
-            ui::PRESET_BADGE_SURFACE,
-            ui::PRESET_BADGE_FOREGROUND,
+            ui::preset_badge_surface,
+            ui::preset_badge_foreground,
         ));
     }
     if let Some(mime) = spec.mime_type {
         badges = badges.child(ui::pill_badge(
             mime.to_owned(),
-            ui::HTTP_SURFACE,
-            ui::HTTP_FOREGROUND,
+            ui::http_surface,
+            ui::http_foreground,
         ));
     }
     if let Some(bytes) = spec.size {
         badges = badges.child(ui::pill_badge(
             format_bytes(bytes),
-            ui::MUTED_TILE_SURFACE,
-            ui::MUTED_TILE_FOREGROUND,
+            ui::muted_surface,
+            ui::muted_foreground,
         ));
     }
 
@@ -299,8 +296,8 @@ fn uri_card(spec: UriCard<'_>) -> impl IntoElement + use<> {
         .gap_2()
         .rounded_lg()
         .border_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(ui::LIBRARY_SURFACE)
+        .border_color(ui::border)
+        .bg(ui::card_surface)
         .child(
             view()
                 .flex_row()
@@ -330,7 +327,7 @@ fn uri_card(spec: UriCard<'_>) -> impl IntoElement + use<> {
                 .px(px(10.0))
                 .py(px(6.0))
                 .rounded_md()
-                .bg(ui::WORKSPACE_SURFACE)
+                .bg(ui::workspace_surface)
                 .child(
                     text(spec.uri.to_owned())
                         .text_size(px(12.0))
@@ -359,8 +356,8 @@ fn prompt_card(prompt: &InspectedPrompt) -> impl IntoElement + use<> {
         .gap_2()
         .rounded_lg()
         .border_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(ui::LIBRARY_SURFACE)
+        .border_color(ui::border)
+        .bg(ui::card_surface)
         .child(
             view()
                 .flex_row()
@@ -385,8 +382,8 @@ fn prompt_card(prompt: &InspectedPrompt) -> impl IntoElement + use<> {
                 )
                 .child(ui::pill_badge(
                     arg_badge,
-                    ui::MUTED_TILE_SURFACE,
-                    ui::MUTED_TILE_FOREGROUND,
+                    ui::muted_surface,
+                    ui::muted_foreground,
                 )),
         );
     if let Some(desc) = &prompt.description {
@@ -401,7 +398,7 @@ fn prompt_card(prompt: &InspectedPrompt) -> impl IntoElement + use<> {
             .pt_2()
             .gap(px(6.0))
             .border_t_1()
-            .border_color(ui::CARD_DIVIDER)
+            .border_color(ui::divider)
             .child(
                 text("ARGUMENTS")
                     .text_size(px(11.0))
@@ -425,11 +422,7 @@ fn prompt_card(prompt: &InspectedPrompt) -> impl IntoElement + use<> {
 fn capability_tab_container(errors: &[Option<&str>]) -> View {
     let mut container = view().gap_3();
     for err in errors.iter().flatten() {
-        container = container.child(ui::alert_banner(
-            ui::ERROR_SURFACE,
-            ui::ERROR_FOREGROUND,
-            *err,
-        ));
+        container = container.child(ui::alert_banner(ui::error_surface, ui::destructive, *err));
     }
     container
 }

@@ -18,10 +18,10 @@ fn capability_badge(
         (true, Some(extra)) => format!("{label} ({extra})"),
         _ => label.to_owned(),
     };
-    let (bg, fg) = if supported {
-        (ui::SUCCESS_SURFACE, ui::SUCCESS_FOREGROUND)
+    let (bg, fg): (ui::ThemeColor, ui::ThemeColor) = if supported {
+        (ui::success_surface, ui::success_foreground)
     } else {
-        (ui::MUTED_TILE_SURFACE, ui::MUTED_TILE_FOREGROUND)
+        (ui::muted_surface, ui::muted_foreground)
     };
     ui::pill_badge(text_label, bg, fg)
 }
@@ -95,8 +95,8 @@ pub(super) fn overview_tab(
     for exp in &caps.experimental {
         badges = badges.child(ui::pill_badge(
             format!("experimental:{exp}"),
-            ui::PRESET_BADGE_SURFACE,
-            ui::PRESET_BADGE_FOREGROUND,
+            ui::preset_badge_surface,
+            ui::preset_badge_foreground,
         ));
     }
     stack = stack.child(ui::section_card("Advertised capabilities").child(badges));

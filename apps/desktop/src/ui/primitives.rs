@@ -8,9 +8,11 @@ use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
 use super::icons::{
-    PLUS_ICON, SERVER_ACTIONS_ICON, TRASH_ICON, WARNING_ICON, WRENCH_ICON, back_chevron,
-    search_icon, sidebar_toggle_button, transport_svg,
+    PLUS_ICON, SERVER_ACTIONS_ICON, TRASH_ICON, WARNING_ICON, WRENCH_ICON, appearance_icon,
+    back_chevron, check_icon, chevrons_up_down_icon, import_icon, palette_icon, search_icon,
+    sidebar_toggle_button, transport_svg,
 };
+use super::themes::{APPEARANCES, ThemePreference, ThemePreset, appearance_label};
 use super::tokens::*;
 
 /// Formats a count with singular or plural noun (`1 skill` vs `3 skills`).
@@ -23,20 +25,17 @@ pub(crate) fn plural(count: usize, singular: &str, plural: &str) -> String {
 pub(crate) fn styled_tooltip(label: impl Into<String>) -> impl nsh_core::element::IntoTooltip {
     tooltip()
         .rounded_md()
-        .bg(LIBRARY_SURFACE)
+        .bg(popover_surface)
+        .text_color(popover_foreground)
         .border_1()
-        .border_color(WORKSPACE_BORDER)
+        .border_color(border)
         .px_2()
         .py_1()
-        .child(text(label.into()).text_sm())
+        .child(text(label.into()).text_sm().text_color(popover_foreground))
 }
 
 /// Full-width status/alert banner with semantic background and foreground colors.
-pub(crate) fn alert_banner(
-    bg: AdaptiveColor,
-    fg: AdaptiveColor,
-    message: impl Into<String>,
-) -> impl IntoElement {
+pub(crate) fn alert_banner(bg: ThemeColor, fg: ThemeColor, message: impl Into<String>) -> View {
     view()
         .px_3()
         .py_2()
@@ -58,13 +57,13 @@ pub(crate) fn section_card(title: &str) -> View {
         .gap_3()
         .rounded_lg()
         .border_1()
-        .border_color(WORKSPACE_BORDER)
-        .bg(LIBRARY_SURFACE)
+        .border_color(border)
+        .bg(card_surface)
         .child(
             text(title.to_uppercase())
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(|| theme().muted_foreground),
+                .text_color(muted_foreground),
         )
 }
 
@@ -102,7 +101,7 @@ pub(crate) fn search_input(
     label: &'static str,
     placeholder: &'static str,
     test_id: Option<&'static str>,
-    bg: AdaptiveColor,
+    bg: ThemeColor,
     max_width: Option<f32>,
     value: impl Fn() -> String + 'static,
     on_change: impl Fn(&str) + 'static,
@@ -127,7 +126,7 @@ pub(crate) fn search_input(
         .gap_2()
         .rounded_md()
         .border_1()
-        .border_color(WORKSPACE_BORDER)
+        .border_color(border)
         .bg(bg);
     if let Some(max_w) = max_width {
         box_view = box_view.flex_1().max_w(px(max_w));
@@ -141,7 +140,7 @@ pub(crate) fn search_input(
 pub(crate) fn filter_select(
     accessibility_label: &'static str,
     items: Vec<SelectItem>,
-    bg: AdaptiveColor,
+    bg: ThemeColor,
     bordered_popup: bool,
     value: impl Fn() -> Option<SharedString> + 'static,
     trigger_text: impl Fn() -> String + 'static,
@@ -163,7 +162,7 @@ pub(crate) fn filter_select(
                 .justify_center()
                 .rounded_md()
                 .border_1()
-                .border_color(WORKSPACE_BORDER)
+                .border_color(border)
                 .bg(bg)
                 .child(
                     text(trigger_text)
@@ -172,9 +171,14 @@ pub(crate) fn filter_select(
                 ),
         )
         .popup_style(move |s| {
-            let s = s.p_1().rounded_md().bg(|| theme().popover).shadow_md();
+            let s = s
+                .p_1()
+                .rounded_md()
+                .bg(popover_surface)
+                .text_color(popover_foreground)
+                .shadow_md();
             if bordered_popup {
-                s.border_1().border_color(WORKSPACE_BORDER)
+                s.border_1().border_color(border)
             } else {
                 s
             }
@@ -196,8 +200,8 @@ pub(crate) fn secondary_button(
         .justify_center()
         .rounded_md()
         .border_1()
-        .border_color(WORKSPACE_BORDER)
-        .bg(LIBRARY_SURFACE)
+        .border_color(border)
+        .bg(card_surface)
         .on_press(on_press)
         .child(
             text(label)
@@ -220,8 +224,8 @@ pub(crate) fn primary_button(
         .items_center()
         .justify_center()
         .rounded_md()
-        .bg(SAVE_SURFACE)
-        .text_color(SAVE_FOREGROUND)
+        .bg(primary)
+        .text_color(primary_foreground)
         .on_press(on_press)
         .child(
             text(label)
@@ -286,9 +290,9 @@ pub(crate) fn repair_button<F: Fn() + 'static>(
         .gap(px(5.0))
         .rounded_md()
         .border_1()
-        .border_color(WARNING_BORDER)
-        .bg(WARNING_BADGE_SURFACE)
-        .text_color(WARNING_FOREGROUND)
+        .border_color(warning_border)
+        .bg(warning_badge_surface)
+        .text_color(warning_foreground)
         .on_press(on_press)
         .child(
             svg(ImageSrc::svg_markup(WRENCH_ICON))
@@ -313,9 +317,9 @@ pub(crate) fn library_warning(id: &str, status: String) -> impl IntoElement + us
         .px_2()
         .py(px(2.0))
         .rounded_full()
-        .bg(WARNING_BADGE_SURFACE)
+        .bg(warning_badge_surface)
         .flex_shrink_0()
-        .text_color(WARNING_FOREGROUND)
+        .text_color(warning_foreground)
         .tooltip(styled_tooltip(status.clone()))
         .child(svg(ImageSrc::svg_markup(WARNING_ICON)).w_3().h_3())
         .child(
@@ -334,8 +338,8 @@ pub(crate) fn info_hint(tip: &'static str) -> impl IntoElement {
         .justify_center()
         .rounded_full()
         .border_1()
-        .border_color(WORKSPACE_BORDER)
-        .text_color(|| theme().muted_foreground)
+        .border_color(border)
+        .text_color(muted_foreground)
         .role(AccessibilityRole::Image)
         .label(tip)
         .tooltip(styled_tooltip(tip))
@@ -352,10 +356,12 @@ pub(crate) fn sidebar_indicator(active: bool) -> impl IntoElement {
         .h_4()
         .flex_shrink_0()
         .rounded_sm()
-        .bg(if active {
-            SIDEBAR_INDICATOR
-        } else {
-            AdaptiveColor::TRANSPARENT
+        .bg(move || {
+            if active {
+                sidebar_primary()
+            } else {
+                AdaptiveColor::TRANSPARENT
+            }
         })
 }
 
@@ -363,7 +369,7 @@ pub(crate) fn sidebar_section_title(title: &str) -> impl IntoElement {
     text(title.to_uppercase())
         .text_size(px(11.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(SIDEBAR_SECONDARY)
+        .text_color(sidebar_muted_foreground)
 }
 
 pub(crate) fn sidebar_add_button(
@@ -373,7 +379,7 @@ pub(crate) fn sidebar_add_button(
 ) -> impl IntoElement {
     let mut btn = button()
         .app_class(SIDEBAR_PRESSABLE)
-        .hover(|style| style.bg(SELECTED_PROJECT))
+        .hover(|style| style.bg(sidebar_selected))
         .accessibility_label(label)
         .w_6()
         .h_6()
@@ -381,10 +387,10 @@ pub(crate) fn sidebar_add_button(
         .justify_center()
         .items_center()
         .rounded_sm()
-        .bg(SIDEBAR_HOVER)
-        .text_color(SIDEBAR_FOREGROUND)
+        .bg(sidebar_hover)
+        .text_color(sidebar_foreground)
         .on_press(on_press)
-        .tooltip(tooltip().child(text(label)))
+        .tooltip(styled_tooltip(label))
         .child(svg(ImageSrc::svg_markup(PLUS_ICON)).w(px(14.0)).h(px(14.0)));
     if let Some(reference) = reference {
         btn = btn.element_ref(&reference);
@@ -402,8 +408,8 @@ pub(crate) fn sidebar_trash_button(
         .app_class(SIDEBAR_PRESSABLE)
         .hover(|style| {
             style
-                .bg(SIDEBAR_FOREGROUND.opacity(0.12))
-                .text_color(SIDEBAR_FOREGROUND)
+                .bg(|| sidebar_foreground().opacity(0.12))
+                .text_color(sidebar_foreground)
         })
         .active(|s| s.opacity(0.75))
         .accessibility_label(accessibility_label)
@@ -413,7 +419,7 @@ pub(crate) fn sidebar_trash_button(
         .justify_center()
         .items_center()
         .rounded_sm()
-        .text_color(SIDEBAR_SECONDARY)
+        .text_color(sidebar_muted_foreground)
         .on_press(on_press)
         .child(
             svg(ImageSrc::svg_markup(TRASH_ICON))
@@ -440,21 +446,19 @@ pub(crate) fn library_item_title(name: String, is_preset: bool, enabled: bool) -
         } else {
             FontWeight::MEDIUM
         })
-        .when(!enabled, |t| t.text_color(|| theme().muted_foreground))
+        .when(!enabled, |t| t.text_color(muted_foreground))
 }
 
 pub(crate) fn library_kind_badge(kind: ResourceKind, enabled: bool) -> impl IntoElement {
-    let (short, full, bg, fg) = match (kind, enabled) {
+    let (short, full, bg, fg): (&str, &str, ThemeColor, ThemeColor) = match (kind, enabled) {
         (ResourceKind::Preset, true) => {
-            ("P", "Preset", PRESET_BADGE_SURFACE, PRESET_BADGE_FOREGROUND)
+            ("P", "Preset", preset_badge_surface, preset_badge_foreground)
         }
-        (ResourceKind::Skill, true) => ("S", "Skill", SUCCESS_SURFACE, SUCCESS_FOREGROUND),
-        (ResourceKind::McpServer, true) => ("M", "MCP server", STDIO_SURFACE, MCP_SERVER_ENABLED),
-        (ResourceKind::Preset, false) => ("P", "Preset", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
-        (ResourceKind::Skill, false) => ("S", "Skill", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND),
-        (ResourceKind::McpServer, false) => {
-            ("M", "MCP server", MUTED_TILE_SURFACE, MUTED_TILE_FOREGROUND)
-        }
+        (ResourceKind::Skill, true) => ("S", "Skill", success_surface, success_foreground),
+        (ResourceKind::McpServer, true) => ("M", "MCP server", stdio_surface, mcp_server_enabled),
+        (ResourceKind::Preset, false) => ("P", "Preset", muted_surface, muted_foreground),
+        (ResourceKind::Skill, false) => ("S", "Skill", muted_surface, muted_foreground),
+        (ResourceKind::McpServer, false) => ("M", "MCP server", muted_surface, muted_foreground),
     };
     view()
         .w(px(22.0))
@@ -486,14 +490,14 @@ pub(crate) fn selection_mark(checked: bool) -> impl IntoElement {
         .border_1()
         .border_color(move || {
             if checked {
-                SAVE_SURFACE
+                primary()
             } else {
-                theme().muted_foreground
+                muted_foreground()
             }
         })
         .bg(move || {
             if checked {
-                SAVE_SURFACE
+                primary()
             } else {
                 AdaptiveColor::TRANSPARENT
             }
@@ -502,7 +506,7 @@ pub(crate) fn selection_mark(checked: bool) -> impl IntoElement {
             text(if checked { "✓" } else { "" })
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(SAVE_FOREGROUND),
+                .text_color(primary_foreground),
         )
 }
 
@@ -525,11 +529,8 @@ pub(crate) fn enable_switch<F: Fn(&bool) + 'static>(
         .justify_center()
         .rounded_sm()
         .track_class("w-9 rounded-full p-0.5 transition-colors")
-        .track_style(|s| {
-            s.bg(|| theme().muted_foreground)
-                .checked(|s| s.bg(SAVE_SURFACE))
-        })
-        .thumb_class("size-4 rounded-full bg-background transition-transform checked:translate-x-4")
+        .track_style(|s| s.bg(muted_foreground).checked(|s| s.bg(primary)))
+        .thumb_class("size-4 rounded-full bg-card transition-transform checked:translate-x-4")
 }
 
 pub(crate) fn inline_row_field(
@@ -563,12 +564,12 @@ pub(crate) fn inline_row_field(
             .items_center()
             .rounded_md()
             .border_1()
-            .border_color(WORKSPACE_BORDER)
-            .bg(LIBRARY_SURFACE)
+            .border_color(border)
+            .bg(card_surface)
             .child(
                 view()
                     .flex_shrink_0()
-                    .text_color(HTTP_FOREGROUND)
+                    .text_color(http_foreground)
                     .child(transport_svg(transport, 14.0)),
             )
             .child(field.bg(AdaptiveColor::TRANSPARENT))
@@ -578,10 +579,10 @@ pub(crate) fn inline_row_field(
             .h_9()
             .px_3()
             .rounded_md()
-            .bg(LIBRARY_SURFACE)
+            .bg(card_surface)
             .border_1()
-            .border_color(WORKSPACE_BORDER)
-            .focus(|style| style.border_color(SAVE_SURFACE))
+            .border_color(border)
+            .focus(|style| style.border_color(primary))
             .into_element()
     };
 
@@ -625,8 +626,8 @@ pub(crate) fn inline_header_input(
         .border_1()
         .border_color(AdaptiveColor::TRANSPARENT)
         .bg(AdaptiveColor::TRANSPARENT)
-        .hover(|style| style.border_color(WORKSPACE_BORDER))
-        .focus(|style| style.border_color(SAVE_SURFACE).bg(LIBRARY_SURFACE));
+        .hover(|style| style.border_color(border))
+        .focus(|style| style.border_color(primary).bg(card_surface));
     if title {
         field = field
             .h(px(34.0))
@@ -636,7 +637,7 @@ pub(crate) fn inline_header_input(
         field = field
             .h(px(26.0))
             .text_size(px(13.0))
-            .text_color(|| theme().muted_foreground);
+            .text_color(muted_foreground);
     }
     field
 }
@@ -655,13 +656,13 @@ pub(crate) fn command_input(
         .items_center()
         .rounded_md()
         .border_1()
-        .border_color(WORKSPACE_BORDER)
-        .bg(TERMINAL_SURFACE)
+        .border_color(border)
+        .bg(terminal_surface)
         .child(
             text("$")
                 .text_size(px(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(TERMINAL_PROMPT),
+                .text_color(terminal_prompt),
         )
         .child(
             input()
@@ -674,7 +675,7 @@ pub(crate) fn command_input(
                     change(value);
                 })
                 .bg(AdaptiveColor::TRANSPARENT)
-                .text_color(TERMINAL_FOREGROUND)
+                .text_color(terminal_foreground)
                 .text_size(px(12.5)),
         )
 }
@@ -699,14 +700,16 @@ pub(crate) fn mapping_input(
         .px(px(10.0))
         .rounded_md()
         .border_1()
-        .border_color(WORKSPACE_BORDER)
-        .bg(if is_new_row {
-            ROW_ENABLED_SURFACE
-        } else {
-            LIBRARY_SURFACE
+        .border_color(border)
+        .bg(move || {
+            if is_new_row {
+                row_enabled_surface()
+            } else {
+                card_surface()
+            }
         })
         .text_size(px(12.5))
-        .focus(|style| style.border_color(SAVE_SURFACE).bg(LIBRARY_SURFACE))
+        .focus(|style| style.border_color(primary).bg(card_surface))
 }
 
 fn action_menu_item(
@@ -745,8 +748,9 @@ pub(crate) fn server_actions(
                 .p_1()
                 .rounded_md()
                 .border_1()
-                .border_color(WORKSPACE_BORDER)
-                .bg(|| theme().popover)
+                .border_color(border)
+                .bg(popover_surface)
+                .text_color(popover_foreground)
                 .shadow_md()
         })
         .trigger(
@@ -784,8 +788,9 @@ pub(crate) fn preset_actions(
                 .p_1()
                 .rounded_md()
                 .border_1()
-                .border_color(WORKSPACE_BORDER)
-                .bg(|| theme().popover)
+                .border_color(border)
+                .bg(popover_surface)
+                .text_color(popover_foreground)
                 .shadow_md()
         })
         .trigger(
@@ -812,16 +817,16 @@ pub(crate) fn add_mapping(ready: Signal<bool>, add: impl Fn() + 'static) -> impl
         .disabled(move || !ready.get())
         .bg(move || {
             if ready.get() {
-                SAVE_SURFACE
+                primary()
             } else {
-                MUTED_TILE_SURFACE
+                muted_surface()
             }
         })
         .text_color(move || {
             if ready.get() {
-                SAVE_FOREGROUND
+                primary_foreground()
             } else {
-                MUTED_TILE_FOREGROUND
+                muted_foreground()
             }
         })
         .opacity(move || if ready.get() { 1.0 } else { 0.6_f32 })
@@ -830,14 +835,7 @@ pub(crate) fn add_mapping(ready: Signal<bool>, add: impl Fn() + 'static) -> impl
         .rounded_md()
         .items_center()
         .justify_center()
-        .tooltip(
-            tooltip()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .bg(|| theme().popover)
-                .child(text("Add mapping")),
-        )
+        .tooltip(styled_tooltip("Add mapping"))
         .on_press(add)
         .child(svg(ImageSrc::svg_markup(PLUS_ICON)).w(px(15.0)).h(px(15.0)))
 }
@@ -915,7 +913,7 @@ pub(crate) fn breadcrumb_back(
                 .px_1()
                 .py(px(2.0))
                 .rounded_sm()
-                .text_color(STDIO_FOREGROUND)
+                .text_color(primary)
                 .on_press(on_back)
                 .child(back_chevron())
                 .child(
@@ -970,7 +968,7 @@ pub(crate) fn breadcrumb_subpage(
                 .px_1()
                 .py(px(2.0))
                 .rounded_sm()
-                .text_color(STDIO_FOREGROUND)
+                .text_color(primary)
                 .on_press(on_back)
                 .child(back_chevron())
                 .child(
@@ -993,11 +991,7 @@ pub(crate) fn breadcrumb_subpage(
         )
 }
 
-pub(crate) fn pill_badge(
-    label: impl Into<String>,
-    bg: AdaptiveColor,
-    fg: AdaptiveColor,
-) -> impl IntoElement {
+pub(crate) fn pill_badge(label: impl Into<String>, bg: ThemeColor, fg: ThemeColor) -> View {
     view()
         .flex_shrink_0()
         .px_2()
@@ -1016,10 +1010,10 @@ pub(crate) fn availability_badge(
     entry: &HealthEntry,
     test_id: Option<&str>,
 ) -> impl IntoElement + use<> {
-    let (label, bg, fg) = match entry.availability() {
-        Availability::Checking => ("Checking…", PENDING_SURFACE, PENDING_FOREGROUND),
-        Availability::Available => ("Available", SUCCESS_SURFACE, SUCCESS_FOREGROUND),
-        Availability::Unavailable => ("Unavailable", ERROR_SURFACE, ERROR_FOREGROUND),
+    let (label, bg, fg): (&str, ThemeColor, ThemeColor) = match entry.availability() {
+        Availability::Checking => ("Checking…", info_surface, info_foreground),
+        Availability::Available => ("Available", success_surface, success_foreground),
+        Availability::Unavailable => ("Unavailable", error_surface, destructive),
     };
     let detail = entry.summary_line();
     let mut badge = view()
@@ -1060,21 +1054,25 @@ pub(crate) fn filter_chip(
         .justify_center()
         .rounded_full()
         .border_1()
-        .border_color(if active {
-            CHIP_ACTIVE_SURFACE
-        } else {
-            WORKSPACE_BORDER
+        .border_color(move || {
+            if active {
+                chip_active_surface()
+            } else {
+                border()
+            }
         })
-        .bg(if active {
-            CHIP_ACTIVE_SURFACE
-        } else {
-            LIBRARY_SURFACE
+        .bg(move || {
+            if active {
+                chip_active_surface()
+            } else {
+                card_surface()
+            }
         })
         .text_color(move || {
             if active {
-                CHIP_ACTIVE_FOREGROUND
+                chip_active_foreground()
             } else {
-                theme().muted_foreground
+                muted_foreground()
             }
         })
         .on_press(on_press)
@@ -1105,4 +1103,221 @@ pub(crate) fn markdown_view(markdown: String) -> impl IntoElement {
         .text_size(px(13.5))
         .line_height(px(20.0))
         .text_color(|| theme().foreground)
+}
+
+fn menu_section_label(title: &'static str) -> impl IntoElement {
+    view().px_2().py_1().child(
+        text(title)
+            .text_size(px(10.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(muted_foreground),
+    )
+}
+
+fn theme_radio_item(
+    label: String,
+    swatch: AdaptiveColor,
+    checked: impl Fn() -> bool + Copy + 'static,
+    on_select: impl Fn() + 'static,
+) -> impl IntoElement {
+    nsh_base::menu_item()
+        .role(Some(AccessibilityRole::MenuItemRadio))
+        .checked(move || Some(checked()))
+        .app_class(PRESSABLE)
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py(px(5.0))
+        .rounded_sm()
+        .on_select(on_select)
+        .child(
+            view()
+                .w(px(10.0))
+                .h(px(10.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(swatch)
+                .border_1()
+                .border_color(border),
+        )
+        .child(
+            text(label)
+                .flex_1()
+                .truncate()
+                .text_sm()
+                .text_color(popover_foreground),
+        )
+        .child(
+            view()
+                .w(px(14.0))
+                .h(px(14.0))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .text_color(primary)
+                .opacity(move || if checked() { 1.0 } else { 0.0_f32 })
+                .child(check_icon(13.0)),
+        )
+}
+
+/// Sidebar footer trigger and popover menu for switching theme presets, custom `theme.json`,
+/// and Light/Dark/System appearance at runtime.
+pub(crate) fn theme_switcher(
+    pref: Signal<ThemePreference>,
+    on_select_preset: impl Fn(ThemePreset) + Clone + 'static,
+    on_select_custom: impl Fn() + 'static,
+    on_load_custom: impl Fn() + 'static,
+    on_select_appearance: impl Fn(nsh_core::platform::Appearance) + Clone + 'static,
+) -> impl IntoElement {
+    let trigger = button()
+        .test_id("theme-switcher")
+        .accessibility_label("Theme and appearance")
+        .app_class(SIDEBAR_PRESSABLE)
+        .h_8()
+        .px_2()
+        .rounded_md()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .bg(sidebar_surface)
+        .hover(|style| style.bg(sidebar_hover))
+        .text_color(sidebar_foreground)
+        .child(
+            view()
+                .flex_shrink_0()
+                .text_color(sidebar_muted_foreground)
+                .child(palette_icon(14.0)),
+        )
+        .child(
+            text(move || pref.with(|p| p.theme_label().to_owned()))
+                .flex_1()
+                .truncate()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM),
+        )
+        .child(
+            text(move || pref.with(|p| p.appearance_label()))
+                .text_xs()
+                .text_color(sidebar_muted_foreground),
+        )
+        .child(
+            view()
+                .flex_shrink_0()
+                .text_color(sidebar_muted_foreground)
+                .child(chevrons_up_down_icon(13.0)),
+        );
+
+    let mut menu = nsh_base::menu()
+        .placement(nsh_core::overlay::Placement::Top)
+        .align(nsh_core::overlay::Align::Start)
+        .offset(px(6.0))
+        .margin(px(8.0))
+        .popup_style(|style| {
+            style
+                .min_w(px(210.0))
+                .p_1()
+                .rounded_md()
+                .border_1()
+                .border_color(border)
+                .bg(popover_surface)
+                .text_color(popover_foreground)
+                .shadow_md()
+        })
+        .trigger(trigger)
+        .child(menu_section_label("THEME"));
+
+    for preset in ThemePreset::ALL {
+        let select = on_select_preset.clone();
+        menu = menu.child(theme_radio_item(
+            preset.label().to_owned(),
+            preset.preview_primary(),
+            move || pref.with(|p| p.is_preset_active(preset)),
+            move || select(preset),
+        ));
+    }
+
+    if let Some(custom) = pref.with_untracked(|p| p.custom.clone()) {
+        let swatch = custom.preview_primary().unwrap_or_else(primary);
+        menu = menu.child(theme_radio_item(
+            custom.name,
+            swatch,
+            move || pref.with(|p| p.is_custom_active()),
+            on_select_custom,
+        ));
+    }
+
+    menu = menu
+        .child(
+            nsh_base::menu_item()
+                .app_class(PRESSABLE)
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py(px(5.0))
+                .rounded_sm()
+                .on_select(on_load_custom)
+                .child(
+                    view()
+                        .flex_shrink_0()
+                        .text_color(muted_foreground)
+                        .child(import_icon(13.0)),
+                )
+                .child(
+                    text("Load theme.json…")
+                        .text_sm()
+                        .text_color(popover_foreground),
+                ),
+        )
+        .child(nsh_base::menu_separator().h(px(1.0)).my_1().bg(divider))
+        .child(menu_section_label("APPEARANCE"));
+
+    for appearance in APPEARANCES {
+        let select = on_select_appearance.clone();
+        menu = menu.child(
+            nsh_base::menu_item()
+                .role(Some(AccessibilityRole::MenuItemRadio))
+                .checked(move || Some(pref.with(|p| p.appearance == appearance)))
+                .app_class(PRESSABLE)
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py(px(5.0))
+                .rounded_sm()
+                .on_select(move || select(appearance))
+                .child(
+                    view()
+                        .flex_shrink_0()
+                        .text_color(muted_foreground)
+                        .child(appearance_icon(appearance, 13.0)),
+                )
+                .child(
+                    text(appearance_label(appearance))
+                        .flex_1()
+                        .text_sm()
+                        .text_color(popover_foreground),
+                )
+                .child(
+                    view()
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .text_color(primary)
+                        .opacity(move || {
+                            if pref.with(|p| p.appearance == appearance) {
+                                1.0
+                            } else {
+                                0.0_f32
+                            }
+                        })
+                        .child(check_icon(13.0)),
+                ),
+        );
+    }
+
+    menu
 }

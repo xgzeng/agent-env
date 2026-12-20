@@ -14,7 +14,7 @@
 
 The desktop app runs on Linux with GTK 4 and on macOS with a local Finder-launchable bundle. Its project page shows a searchable Library with item descriptions, type and status filters, and expandable unified presets. Each preset group expands to show its member skills and MCP servers, and its switch toggles the preset as a single selection. Skills and MCP servers outside any preset appear under Others. Item names use color to indicate type and are highlighted when enabled. The Enabled switch at the right of each editable Library row applies the selection immediately through the shared Rust engine. A warning icon flags items that need attention. Open an item for its selection source, deployment details, and skill documentation or MCP transport. Each agent icon is a toggle that applies project-level agent exclusions immediately. Git tracking shows how Git treats managed paths. Refresh rereads the Library and project. The [archived v0.2 implementation plan](plans/archive/v0.2_implementation_plan.md) records local macOS acceptance.
 
-Hover over a desktop project row to show its remove button. The action removes the project from the recent list and preserves the repository on disk.
+Hover over a desktop project row to show its remove button. The action removes the project from the recent list and preserves the repository on disk. The sidebar footer provides a runtime theme and appearance switcher supporting `nsh-base`'s built-in `Default` theme, bundled `cssVars` presets (`Graphite`, `Nord`), custom shadcn/NSH `theme.json` files, and `System` / `Light` / `Dark` appearance modes persisted across launches.
 
 ### Why It Exists
 

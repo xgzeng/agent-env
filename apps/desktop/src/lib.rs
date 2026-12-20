@@ -32,8 +32,8 @@ use nsh_core::element::desktop::{
 use nsh_core::prelude::*;
 use nsh_core::storage::Storage;
 use ui::{
-    CARD_DIVIDER, LIBRARY_SURFACE, PRESSABLE, WORKSPACE_BORDER, WORKSPACE_SURFACE, agent_toggle,
-    project_mark, secondary_button, selection_mark, styled_tooltip,
+    PRESSABLE, agent_toggle, border, card_surface, divider, project_mark, secondary_button,
+    selection_mark, styled_tooltip, workspace_surface,
 };
 
 #[native_module("agent-env/native")]
@@ -383,6 +383,7 @@ pub(crate) struct Ui {
     pub inspector_tab: Signal<mcp_inspector::Tab>,
     pub inspector_query: Signal<String>,
     pub inspector_expanded: Signal<BTreeSet<String>>,
+    pub theme_pref: Signal<ui::ThemePreference>,
     pub add_preset: ElementRef,
     owner: Owner,
 }
@@ -392,6 +393,42 @@ impl Ui {
         let next = !self.sidebar_visible.get_untracked();
         self.sidebar_visible.set(next);
         let _ = Storage::set_item("sidebar_visible", if next { "true" } else { "false" });
+    }
+
+    pub(crate) fn select_theme_preset(&self, preset: ui::ThemePreset) {
+        self.theme_pref.update(|pref| {
+            pref.selection = ui::ThemeSelection::Preset(preset);
+            pref.save();
+            pref.apply_runtime();
+        });
+    }
+
+    pub(crate) fn select_custom_theme(&self) {
+        self.theme_pref.update(|pref| {
+            if pref.custom.is_some() {
+                pref.selection = ui::ThemeSelection::Custom;
+                pref.save();
+                pref.apply_runtime();
+            }
+        });
+    }
+
+    pub(crate) fn install_custom_theme(&self, custom: ui::CustomTheme) {
+        self.theme_pref.update(|pref| {
+            pref.custom = Some(custom);
+            pref.selection = ui::ThemeSelection::Custom;
+            pref.save();
+            pref.apply_runtime();
+        });
+        self.edit(|w| w.message.clear());
+    }
+
+    pub(crate) fn select_appearance(&self, appearance: nsh_core::platform::Appearance) {
+        self.theme_pref.update(|pref| {
+            pref.appearance = appearance;
+            pref.save();
+            pref.apply_runtime();
+        });
     }
 
     pub(crate) fn set_timeout(&self, delay: Duration, f: impl FnOnce() + 'static) {
@@ -655,7 +692,7 @@ fn project_page(ui: &Ui, p: &Project, health: &HealthMonitor) -> impl IntoElemen
         .gap(px(10.0))
         .flex_shrink_0();
     if has_agents {
-        git_controls = git_controls.child(view().w(px(1.0)).h(px(22.0)).bg(CARD_DIVIDER));
+        git_controls = git_controls.child(view().w(px(1.0)).h(px(22.0)).bg(divider));
     }
     git_controls = git_controls.child(choice(
         ui,
@@ -674,8 +711,8 @@ fn project_page(ui: &Ui, p: &Project, health: &HealthMonitor) -> impl IntoElemen
         .py_2()
         .rounded_lg()
         .border_1()
-        .border_color(WORKSPACE_BORDER)
-        .bg(LIBRARY_SURFACE);
+        .border_color(border)
+        .bg(card_surface);
     if has_agents {
         settings = settings.child(agents);
     }
@@ -688,7 +725,7 @@ fn project_page(ui: &Ui, p: &Project, health: &HealthMonitor) -> impl IntoElemen
 fn workspace(ui: &Ui) -> impl IntoElement + use<> {
     let state = ui.workspace.borrow();
     let sidebar_visible = ui.sidebar_visible.get();
-    let mut right = view().flex_1().min_w_0().bg(WORKSPACE_SURFACE);
+    let mut right = view().flex_1().min_w_0().bg(workspace_surface);
     if !state.message.is_empty() {
         right = right.child(
             text(state.project().map_or_else(
@@ -795,6 +832,8 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
 /// Root window for the native desktop app.
 #[component]
 pub fn App() -> impl IntoElement + use<> {
+    let saved_theme = ui::ThemePreference::load();
+    saved_theme.apply_runtime();
     let ui = Ui {
         workspace: Rc::new(RefCell::new(Workspace {
             recent: Storage::get_item("recent_projects")
@@ -816,6 +855,7 @@ pub fn App() -> impl IntoElement + use<> {
         inspector_tab: signal(mcp_inspector::Tab::default()),
         inspector_query: signal(String::new()),
         inspector_expanded: signal(BTreeSet::new()),
+        theme_pref: signal(saved_theme),
         add_preset: element_ref(),
         owner: Owner::current(),
     };

@@ -29,7 +29,7 @@ fn preset_pill(
             .px_2()
             .py(px(2.0))
             .rounded_md()
-            .bg(ui::PRESET_SURFACE)
+            .bg(ui::secondary_surface)
             .accessibility_label(format!("Open preset {preset_name}"))
             .on_press(move || {
                 open_ui.edit(|w| w.request(Destination::Preset(id.clone())));
@@ -38,7 +38,7 @@ fn preset_pill(
                 text(preset_name)
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(ui::STDIO_FOREGROUND),
+                    .text_color(ui::primary),
             )
             .into_element()
     } else {
@@ -46,12 +46,12 @@ fn preset_pill(
             .px_2()
             .py(px(2.0))
             .rounded_md()
-            .bg(ui::PRESET_SURFACE)
+            .bg(ui::secondary_surface)
             .child(
                 text(preset_name)
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(ui::STDIO_FOREGROUND),
+                    .text_color(ui::primary),
             )
             .into_element()
     }
@@ -156,8 +156,8 @@ fn project_mcp_status_card(
                 for action in file.actions.iter().filter(|a| a.server == entry_key) {
                     target_row = target_row.child(ui::pill_badge(
                         action.kind.to_string(),
-                        ui::PENDING_SURFACE,
-                        ui::PENDING_FOREGROUND,
+                        ui::info_surface,
+                        ui::info_foreground,
                     ));
                 }
             }
@@ -196,8 +196,8 @@ fn server_definition_card(
         .gap(px(5.0))
         .rounded_md()
         .border_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(ui::WORKSPACE_SURFACE)
+        .border_color(ui::border)
+        .bg(ui::workspace_surface)
         .on_press(move || {
             check_ui.edit(|w| {
                 w.health.force_check([(check_id.as_str(), &check_server)]);
@@ -233,9 +233,9 @@ fn server_definition_card(
                 row = row.child(text(entry.summary_line()).text_size(px(12.5)).text_color(
                     move || {
                         if is_unavailable {
-                            ui::ERROR_FOREGROUND
+                            ui::destructive()
                         } else {
-                            theme().muted_foreground
+                            ui::muted_foreground()
                         }
                     },
                 ));
@@ -377,12 +377,12 @@ fn project_mcp_page(
         || row.registry_unavailable
         || !row.defined
         || (row.selection.enabled && row.targets.is_empty());
-    let (badge_bg, badge_fg) = if needs_warning {
-        (ui::WARNING_BADGE_SURFACE, ui::WARNING_FOREGROUND)
+    let (badge_bg, badge_fg): (ui::ThemeColor, ui::ThemeColor) = if needs_warning {
+        (ui::warning_badge_surface, ui::warning_foreground)
     } else if row.selection.enabled {
-        (ui::SUCCESS_SURFACE, ui::SUCCESS_FOREGROUND)
+        (ui::success_surface, ui::success_foreground)
     } else {
-        (ui::MUTED_TILE_SURFACE, ui::MUTED_TILE_FOREGROUND)
+        (ui::muted_surface, ui::muted_foreground)
     };
 
     let description = row
@@ -428,9 +428,9 @@ fn project_mcp_page(
                 .gap(px(6.0))
                 .rounded_md()
                 .border_1()
-                .border_color(ui::WORKSPACE_BORDER)
-                .bg(ui::LIBRARY_SURFACE)
-                .text_color(ui::STDIO_FOREGROUND)
+                .border_color(ui::border)
+                .bg(ui::card_surface)
+                .text_color(ui::primary)
                 .on_press(move || {
                     mcp_inspector::open(
                         &inspect_ui,
@@ -489,12 +489,12 @@ fn project_mcp_page(
             .items_center()
             .justify_center()
             .rounded_lg()
-            .bg(ui::MUTED_TILE_SURFACE)
+            .bg(ui::muted_surface)
             .child(
                 text("M")
                     .text_size(px(16.0))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(ui::MUTED_TILE_FOREGROUND),
+                    .text_color(ui::muted_foreground),
             )
             .into_element(),
     };

@@ -3,13 +3,13 @@
 use std::path::Path;
 
 use nsh_base::button;
-use nsh_core::file_dialog::OpenDialog;
+use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    SELECTED_PROJECT, SIDEBAR_FOREGROUND, SIDEBAR_HOVER, SIDEBAR_PRESSABLE, SIDEBAR_SECONDARY,
-    SIDEBAR_SURFACE, plural, sidebar_add_button, sidebar_indicator, sidebar_section_title,
-    sidebar_toggle_button, sidebar_trash_button,
+    CustomTheme, SIDEBAR_PRESSABLE, plural, sidebar_add_button, sidebar_border, sidebar_foreground,
+    sidebar_hover, sidebar_indicator, sidebar_muted_foreground, sidebar_section_title,
+    sidebar_selected, sidebar_surface, sidebar_toggle_button, sidebar_trash_button, theme_switcher,
 };
 use crate::{Destination, Ui, Workspace, folder_name, registry, skills};
 
@@ -108,16 +108,20 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
         .flex_row()
         .items_center()
         .gap(px(6.))
-        .bg(if presets_overview_active {
-            SELECTED_PROJECT
-        } else {
-            SIDEBAR_SURFACE
+        .bg(move || {
+            if presets_overview_active {
+                sidebar_selected()
+            } else {
+                sidebar_surface()
+            }
         })
         .hover(move |s| {
-            s.bg(if presets_overview_active {
-                SELECTED_PROJECT
-            } else {
-                SIDEBAR_HOVER
+            s.bg(move || {
+                if presets_overview_active {
+                    sidebar_selected()
+                } else {
+                    sidebar_hover()
+                }
             })
         })
         .on_press({
@@ -130,17 +134,19 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
                 .flex_1()
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if presets_overview_active {
-                    SIDEBAR_FOREGROUND
-                } else {
-                    SIDEBAR_SECONDARY
+                .text_color(move || {
+                    if presets_overview_active {
+                        sidebar_foreground()
+                    } else {
+                        sidebar_muted_foreground()
+                    }
                 }),
         )
         .child(
             text(presets.len().to_string())
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(SIDEBAR_SECONDARY),
+                .text_color(sidebar_muted_foreground),
         );
 
     let hide_ui = ui.clone();
@@ -149,8 +155,10 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
         .px_3()
         .py(px(14.))
         .gap_3()
-        .bg(SIDEBAR_SURFACE)
-        .text_color(SIDEBAR_FOREGROUND)
+        .border_r_1()
+        .border_color(sidebar_border)
+        .bg(sidebar_surface)
+        .text_color(sidebar_foreground)
         .child(
             nsh_core::prelude::view()
                 .gap(px(2.))
@@ -171,7 +179,7 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
                 .child(skills_row)
                 .child(mcp_row),
         )
-        .child(nsh_core::prelude::view().h(px(1.0)).bg(SIDEBAR_HOVER))
+        .child(nsh_core::prelude::view().h(px(1.0)).bg(sidebar_border))
         .child(
             nsh_core::prelude::view()
                 .flex_row()
@@ -192,7 +200,7 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
                 .flex_shrink(1.0)
                 .child(preset_list(ui, &presets, state)),
         )
-        .child(nsh_core::prelude::view().h(px(1.0)).bg(SIDEBAR_HOVER))
+        .child(nsh_core::prelude::view().h(px(1.0)).bg(sidebar_border))
         .child(header)
         .child(
             scroll()
@@ -201,6 +209,46 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
                 .flex_shrink(1.0)
                 .child(recent),
         )
+        .child(nsh_core::prelude::view().flex_1().min_h_0())
+        .child(nsh_core::prelude::view().h(px(1.0)).bg(sidebar_border))
+        .child({
+            let preset_ui = ui.clone();
+            let custom_ui = ui.clone();
+            let load_ui = ui.clone();
+            let appearance_ui = ui.clone();
+            theme_switcher(
+                ui.theme_pref,
+                move |preset| preset_ui.select_theme_preset(preset),
+                move || custom_ui.select_custom_theme(),
+                move || {
+                    let ui = load_ui.clone();
+                    spawn(async move {
+                        let dialog = OpenDialog::files()
+                            .title("Load theme.json")
+                            .button_label("Load Theme")
+                            .filter(FileFilter::new("Theme JSON", ["json"]));
+                        match pick_paths(dialog).await {
+                            Ok(Some(paths)) => {
+                                if let Some(path) = paths.into_iter().next() {
+                                    match blocking(move || CustomTheme::load_file(&path)).await {
+                                        Ok(Ok((custom, _))) => ui.install_custom_theme(custom),
+                                        Ok(Err(err)) => ui.edit(|w| w.message = err),
+                                        Err(err) => {
+                                            ui.edit(|w| {
+                                                w.message = format!("Theme load failed: {err}")
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            Err(err) => ui.edit(|w| w.message = err),
+                            Ok(None) => (),
+                        }
+                    });
+                },
+                move |appearance| appearance_ui.select_appearance(appearance),
+            )
+        })
 }
 
 fn sidebar_row_surface(active: bool) -> View {
@@ -211,16 +259,20 @@ fn sidebar_row_surface(active: bool) -> View {
         .h_8()
         .pr_1()
         .rounded_md()
-        .bg(if active {
-            SELECTED_PROJECT
-        } else {
-            SIDEBAR_SURFACE
+        .bg(move || {
+            if active {
+                sidebar_selected()
+            } else {
+                sidebar_surface()
+            }
         })
         .hover(move |s| {
-            s.bg(if active {
-                SELECTED_PROJECT
-            } else {
-                SIDEBAR_HOVER
+            s.bg(move || {
+                if active {
+                    sidebar_selected()
+                } else {
+                    sidebar_hover()
+                }
             })
         })
 }
@@ -239,10 +291,12 @@ fn sidebar_library_row(
         .selected(active)
         .h_8()
         .hover(move |style| {
-            style.bg(if active {
-                SELECTED_PROJECT
-            } else {
-                SIDEBAR_HOVER
+            style.bg(move || {
+                if active {
+                    sidebar_selected()
+                } else {
+                    sidebar_hover()
+                }
             })
         })
         .rounded_md()
@@ -251,12 +305,14 @@ fn sidebar_library_row(
         .flex_row()
         .items_center()
         .gap_2()
-        .text_color(SIDEBAR_FOREGROUND)
+        .text_color(sidebar_foreground)
         .accessibility_label(accessibility_label)
-        .bg(if active {
-            SELECTED_PROJECT
-        } else {
-            SIDEBAR_SURFACE
+        .bg(move || {
+            if active {
+                sidebar_selected()
+            } else {
+                sidebar_surface()
+            }
         })
         .on_press(on_press)
         .child(sidebar_indicator(active))
@@ -281,7 +337,7 @@ fn sidebar_library_row(
                 text(count.to_string())
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(SIDEBAR_SECONDARY)
+                    .text_color(sidebar_muted_foreground)
                     .text_right(),
             );
     }
@@ -319,7 +375,7 @@ fn preset_list(
             .pl(px(6.))
             .pr_1()
             .rounded_md()
-            .text_color(SIDEBAR_FOREGROUND)
+            .text_color(sidebar_foreground)
             .selected(selected)
             .on_press(move || open_ui.edit(|w| w.request(Destination::Preset(target_id.clone()))))
             .child(sidebar_indicator(selected))
@@ -384,7 +440,7 @@ fn recent_project_row(ui: &Ui, path: &Path, active: bool) -> impl IntoElement + 
                 .pl(px(6.))
                 .pr_1()
                 .rounded_md()
-                .text_color(SIDEBAR_FOREGROUND)
+                .text_color(sidebar_foreground)
                 .test_id(&format!("recent-{}", path.display()))
                 .accessibility_label(path.display().to_string())
                 .accessibility_description("Press Delete to remove from Projects.")

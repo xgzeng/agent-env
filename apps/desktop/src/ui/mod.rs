@@ -2,6 +2,7 @@
 
 mod icons;
 mod primitives;
+mod themes;
 mod tokens;
 
 pub(crate) use icons::{
@@ -17,15 +18,16 @@ pub(crate) use primitives::{
     preset_actions, primary_button, remove_mapping, repair_button, repair_button_label,
     search_input, secondary_button, section_card, selection_mark, server_actions,
     sidebar_add_button, sidebar_indicator, sidebar_section_title, sidebar_trash_button,
-    styled_tooltip, two_col_grid,
+    styled_tooltip, theme_switcher, two_col_grid,
 };
+pub(crate) use themes::{CustomTheme, ThemePreference, ThemePreset, ThemeSelection};
 pub(crate) use tokens::{
-    CARD_DIVIDER, ERROR_FOREGROUND, ERROR_SURFACE, HTTP_FOREGROUND, HTTP_SURFACE, LIBRARY_SURFACE,
-    MUTED_TILE_FOREGROUND, MUTED_TILE_SURFACE, PENDING_FOREGROUND, PENDING_SURFACE,
-    PRESET_BADGE_FOREGROUND, PRESET_BADGE_SURFACE, PRESET_DISABLED_SURFACE, PRESET_SURFACE,
-    PRESSABLE, ROW_ENABLED_SURFACE, SAVE_FOREGROUND, SAVE_SURFACE, SELECTED_PROJECT,
-    SIDEBAR_FOREGROUND, SIDEBAR_HOVER, SIDEBAR_PRESSABLE, SIDEBAR_SECONDARY, SIDEBAR_SURFACE,
-    STDIO_FOREGROUND, STDIO_SURFACE, SUCCESS_FOREGROUND, SUCCESS_SURFACE, TERMINAL_FOREGROUND,
-    TERMINAL_SURFACE, WARNING_BADGE_SURFACE, WARNING_BORDER, WARNING_FOREGROUND, WARNING_SURFACE,
-    WORKSPACE_BORDER, WORKSPACE_SURFACE,
+    PRESSABLE, SIDEBAR_PRESSABLE, ThemeColor, border, card_surface, destructive, divider,
+    error_surface, http_foreground, http_surface, info_foreground, info_surface, muted_foreground,
+    muted_surface, preset_badge_foreground, preset_badge_surface, preset_disabled_surface, primary,
+    primary_foreground, row_enabled_surface, secondary_surface, sidebar_border, sidebar_foreground,
+    sidebar_hover, sidebar_muted_foreground, sidebar_selected, sidebar_surface, stdio_foreground,
+    stdio_surface, success_foreground, success_surface, terminal_foreground, terminal_surface,
+    transparent, warning_badge_surface, warning_border, warning_foreground, warning_surface,
+    workspace_surface,
 };

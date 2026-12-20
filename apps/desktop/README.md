@@ -36,6 +36,10 @@ Open an item name to inspect its selection and deployment details. Click an agen
 The sidebar's **Library** section lists **Skills** above **MCP**, showing the
 installed skill count on the right. Click the sidebar toggle button (or press
 `Ctrl+B` / `Cmd+B`) to hide or show the sidebar; its state is remembered across
+launches. The sidebar footer opens the runtime **Theme and appearance** menu to
+switch between `nsh-base`'s built-in **Default** theme and bundled `cssVars`
+presets (**Graphite**, **Nord**), load any custom shadcn/NSH `theme.json` file,
+and toggle **System**, **Light**, or **Dark** appearance; choices persist across
 launches. Open **Skills** to search and filter your
 central Skills Manager catalog by scope (`All`, `In presets`,
 `Standalone`), preset, or tag. Click any skill card to inspect its metadata,

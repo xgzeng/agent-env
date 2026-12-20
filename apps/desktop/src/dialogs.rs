@@ -4,7 +4,7 @@ use nsh_base::{dialog, theme};
 use nsh_core::prelude::*;
 
 use crate::ProjectPrompt;
-use crate::ui::{PRESSABLE, SAVE_FOREGROUND, SAVE_SURFACE};
+use crate::ui::{PRESSABLE, card_surface, primary, primary_foreground};
 use crate::{Destination, RegistryPrompt, Ui, Workspace, action, missing_kind, registry};
 use agent_env::project::Manifest;
 
@@ -71,7 +71,7 @@ pub(crate) fn apply_prompt(
         view()
             .w(px(460.))
             .max_h(px(400.))
-            .bg(move || theme().background)
+            .bg(card_surface)
             .rounded_md()
             .child(scroll().child(panel.child(buttons))),
     )
@@ -158,8 +158,8 @@ pub(crate) fn registry_prompt(ui: &Ui, prompt: &RegistryPrompt) -> impl IntoElem
                 .items_center()
                 .justify_center()
                 .rounded_md()
-                .bg(SAVE_SURFACE)
-                .text_color(SAVE_FOREGROUND)
+                .bg(primary)
+                .text_color(primary_foreground)
                 .on_press(move || {
                     save_confirm.edit(|w| {
                         if let Some(RegistryPrompt::Discard(destination)) = w.registry_prompt.take()
@@ -196,7 +196,7 @@ pub(crate) fn registry_prompt(ui: &Ui, prompt: &RegistryPrompt) -> impl IntoElem
             .p_5()
             .gap_3()
             .rounded_md()
-            .bg(|| theme().background)
+            .bg(card_surface)
             .child(text(title).font_weight(FontWeight::SEMIBOLD))
             .child(text(message))
             .child(actions),

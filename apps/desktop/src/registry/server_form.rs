@@ -314,8 +314,8 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
         .px(px(28.0))
         .py_3()
         .border_t_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(ui::LIBRARY_SURFACE)
+        .border_color(ui::border)
+        .bg(ui::card_surface)
         .child(ui::warning_icon())
         .child(
             text("Keep secrets out of commands, arguments, and endpoints.")
@@ -336,9 +336,9 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
                 .gap(px(6.0))
                 .rounded_md()
                 .border_1()
-                .border_color(ui::WORKSPACE_BORDER)
-                .bg(ui::LIBRARY_SURFACE)
-                .text_color(ui::STDIO_FOREGROUND)
+                .border_color(ui::border)
+                .bg(ui::card_surface)
+                .text_color(ui::primary)
                 .on_press(move || {
                     with_parsed_server_draft(&inspect_ui, |ui, server_id, name, server| {
                         mcp_inspector::open(
@@ -367,9 +367,9 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
                 .justify_center()
                 .rounded_md()
                 .border_1()
-                .border_color(ui::WORKSPACE_BORDER)
-                .bg(ui::LIBRARY_SURFACE)
-                .text_color(ui::STDIO_FOREGROUND)
+                .border_color(ui::border)
+                .bg(ui::card_surface)
+                .text_color(ui::primary)
                 .on_press(move || {
                     with_parsed_server_draft(&check_ui, |ui, server_id, name, server| {
                         start_probe(ui, server_id, name, server);

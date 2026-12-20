@@ -120,12 +120,12 @@ impl PresetCardData {
 }
 
 fn member_chip(pill: &MemberPill) -> impl IntoElement + use<> {
-    let (bg, fg) = if pill.missing {
-        (ui::WARNING_BADGE_SURFACE, ui::WARNING_FOREGROUND)
+    let (bg, fg): (ui::ThemeColor, ui::ThemeColor) = if pill.missing {
+        (ui::warning_badge_surface, ui::warning_foreground)
     } else if pill.is_skill {
-        (ui::SUCCESS_SURFACE, ui::SUCCESS_FOREGROUND)
+        (ui::success_surface, ui::success_foreground)
     } else {
-        (ui::STDIO_SURFACE, ui::STDIO_FOREGROUND)
+        (ui::stdio_surface, ui::stdio_foreground)
     };
     view().px_2().py(px(2.0)).rounded_md().bg(bg).child(
         text(pill.label.clone())
@@ -210,7 +210,7 @@ fn preset_card(ui: &Ui, card: &PresetCardData, stale: bool) -> impl IntoElement 
                     .px_2()
                     .py(px(2.0))
                     .rounded_md()
-                    .bg(ui::WORKSPACE_SURFACE)
+                    .bg(ui::workspace_surface)
                     .child(
                         text(format!("+{} more", card.overflow_count))
                             .text_size(px(11.5))
@@ -233,8 +233,8 @@ fn preset_card(ui: &Ui, card: &PresetCardData, stale: bool) -> impl IntoElement 
     if card.missing_count > 0 {
         footer = footer.child(ui::pill_badge(
             format!("{} missing", card.missing_count),
-            ui::WARNING_BADGE_SURFACE,
-            ui::WARNING_FOREGROUND,
+            ui::warning_badge_surface,
+            ui::warning_foreground,
         ));
     }
 
@@ -246,8 +246,8 @@ fn preset_card(ui: &Ui, card: &PresetCardData, stale: bool) -> impl IntoElement 
         .gap(px(10.0))
         .rounded_lg()
         .border_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(ui::LIBRARY_SURFACE)
+        .border_color(ui::border)
+        .bg(ui::card_surface)
         .child(top_row)
         .child(members_row)
         .child(footer)
@@ -262,8 +262,8 @@ fn empty_state_card(ui: &Ui, disabled: bool) -> impl IntoElement + use<> {
         .items_center()
         .rounded_lg()
         .border_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(ui::LIBRARY_SURFACE)
+        .border_color(ui::border)
+        .bg(ui::card_surface)
         .child(ui::preset_tile(44.0, 22.0, false))
         .child(
             view()
@@ -296,8 +296,8 @@ fn empty_state_card(ui: &Ui, disabled: bool) -> impl IntoElement + use<> {
                         .gap(px(6.0))
                         .rounded_md()
                         .border_1()
-                        .border_color(ui::WORKSPACE_BORDER)
-                        .bg(ui::WORKSPACE_SURFACE)
+                        .border_color(ui::border)
+                        .bg(ui::workspace_surface)
                         .on_press(move || super::open_import(&import_ui))
                         .child(ui::import_icon(14.0))
                         .child(
@@ -316,8 +316,8 @@ fn empty_state_card(ui: &Ui, disabled: bool) -> impl IntoElement + use<> {
                         .justify_center()
                         .rounded_md()
                         .border_1()
-                        .border_color(ui::WORKSPACE_BORDER)
-                        .bg(ui::WORKSPACE_SURFACE)
+                        .border_color(ui::border)
+                        .bg(ui::workspace_surface)
                         .on_press(move || add_ui.edit(|w| w.request(Destination::AddPreset)))
                         .child(
                             text("Add preset")
@@ -399,8 +399,8 @@ pub(crate) fn page(
                 .gap(px(6.0))
                 .rounded_md()
                 .border_1()
-                .border_color(ui::WORKSPACE_BORDER)
-                .bg(ui::LIBRARY_SURFACE)
+                .border_color(ui::border)
+                .bg(ui::card_surface)
                 .on_press(move || super::open_import(&import_ui))
                 .child(ui::import_icon(14.0))
                 .child(
@@ -419,8 +419,8 @@ pub(crate) fn page(
                 .items_center()
                 .gap(px(6.0))
                 .rounded_md()
-                .bg(ui::SAVE_SURFACE)
-                .text_color(ui::SAVE_FOREGROUND)
+                .bg(ui::primary)
+                .text_color(ui::primary_foreground)
                 .on_press(move || add_ui.edit(|w| w.request(Destination::AddPreset)))
                 .child(ui::plus_icon(14.0))
                 .child(
@@ -433,8 +433,8 @@ pub(crate) fn page(
 
     if let Some(notice) = import_notice {
         body = body.child(ui::alert_banner(
-            ui::SUCCESS_SURFACE,
-            ui::SUCCESS_FOREGROUND,
+            ui::success_surface,
+            ui::success_foreground,
             notice.to_owned(),
         ));
     }
@@ -473,7 +473,7 @@ pub(crate) fn page(
         "Search presets",
         "Search presets, skills, or servers",
         Some("presets-search"),
-        ui::LIBRARY_SURFACE,
+        ui::card_surface,
         Some(280.0),
         move || filter.get().query,
         move |q| filter.update(|f| f.query = q.to_owned()),

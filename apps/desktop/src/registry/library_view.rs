@@ -105,12 +105,12 @@ fn server_card(
                     .px_2()
                     .py(px(2.0))
                     .rounded_md()
-                    .bg(ui::PRESET_SURFACE)
+                    .bg(ui::secondary_surface)
                     .child(
                         text(preset_name.to_owned())
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(ui::STDIO_FOREGROUND),
+                            .text_color(ui::primary),
                     ),
             );
         }
@@ -196,15 +196,15 @@ fn server_card(
         .gap(px(10.0))
         .rounded_lg()
         .border_1()
-        .border_color(ui::WORKSPACE_BORDER)
-        .bg(ui::LIBRARY_SURFACE)
+        .border_color(ui::border)
+        .bg(ui::card_surface)
         .child(top_row)
         .child(
             view()
                 .px(px(10.0))
                 .py(px(7.0))
                 .rounded_md()
-                .bg(ui::WORKSPACE_SURFACE)
+                .bg(ui::workspace_surface)
                 .child(
                     text(summary)
                         .text_size(px(11.5))
@@ -261,8 +261,8 @@ pub(super) fn library_body(
                 .gap(px(6.0))
                 .rounded_md()
                 .border_1()
-                .border_color(ui::WORKSPACE_BORDER)
-                .bg(ui::LIBRARY_SURFACE)
+                .border_color(ui::border)
+                .bg(ui::card_surface)
                 .on_press(move || {
                     check_all_ui.edit(|w| {
                         let targets: Vec<(String, McpServer)> = w
@@ -299,8 +299,8 @@ pub(super) fn library_body(
                 .gap(px(6.0))
                 .rounded_md()
                 .border_1()
-                .border_color(ui::WORKSPACE_BORDER)
-                .bg(ui::LIBRARY_SURFACE)
+                .border_color(ui::border)
+                .bg(ui::card_surface)
                 .on_press(move || {
                     add_http_ui.edit(|w| w.registry.add_server(McpTransportType::Http))
                 })
@@ -320,8 +320,8 @@ pub(super) fn library_body(
                 .items_center()
                 .gap(px(6.0))
                 .rounded_md()
-                .bg(ui::SAVE_SURFACE)
-                .text_color(ui::SAVE_FOREGROUND)
+                .bg(ui::primary)
+                .text_color(ui::primary_foreground)
                 .on_press(move || {
                     add_stdio_ui.edit(|w| w.registry.add_server(McpTransportType::Stdio))
                 })
@@ -344,7 +344,7 @@ pub(super) fn library_body(
         "Search servers",
         "Search servers",
         None,
-        ui::LIBRARY_SURFACE,
+        ui::card_surface,
         Some(280.0),
         move || filter.get().query,
         move |q| filter.update(|f| f.query = q.to_owned()),

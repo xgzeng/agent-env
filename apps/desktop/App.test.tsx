@@ -16,3 +16,15 @@ test("closing the workspace quits the app", async () => {
   await app.window("main").pressClose();
   expect(app.quit()).toBe(true);
 });
+
+test("switches theme and appearance at runtime", async () => {
+  const app = await open(".");
+  await app.waitFor("Default");
+  await app.press("label:Theme and appearance");
+  await app.press("Nord");
+  await app.waitFor("Nord");
+
+  await app.press("label:Theme and appearance");
+  await app.press("Dark");
+  await app.waitFor("Dark");
+});

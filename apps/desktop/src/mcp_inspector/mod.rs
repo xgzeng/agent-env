@@ -138,8 +138,8 @@ fn connection_subtitle(server: &McpServer) -> String {
 fn status_banner(session: &Session) -> impl IntoElement + use<> {
     if session.running {
         return ui::alert_banner(
-            ui::PENDING_SURFACE,
-            ui::PENDING_FOREGROUND,
+            ui::info_surface,
+            ui::info_foreground,
             format!("Connecting and inspecting {}…", session.server_name),
         )
         .into_element();
@@ -150,12 +150,8 @@ fn status_banner(session: &Session) -> impl IntoElement + use<> {
     };
 
     if !report.ok {
-        return ui::alert_banner(
-            ui::ERROR_SURFACE,
-            ui::ERROR_FOREGROUND,
-            report.message.clone(),
-        )
-        .into_element();
+        return ui::alert_banner(ui::error_surface, ui::destructive, report.message.clone())
+            .into_element();
     }
 
     let mut parts = vec![report.message.clone()];
@@ -168,8 +164,8 @@ fn status_banner(session: &Session) -> impl IntoElement + use<> {
     parts.push(ui::plural(report.prompts.len(), "prompt", "prompts"));
 
     ui::alert_banner(
-        ui::SUCCESS_SURFACE,
-        ui::SUCCESS_FOREGROUND,
+        ui::success_surface,
+        ui::success_foreground,
         parts.join(" · "),
     )
     .into_element()
@@ -280,9 +276,9 @@ pub(crate) fn page(ui: &Ui, session: &Session) -> impl IntoElement + use<> {
                 .gap(px(6.0))
                 .rounded_md()
                 .border_1()
-                .border_color(ui::WORKSPACE_BORDER)
-                .bg(ui::LIBRARY_SURFACE)
-                .text_color(ui::STDIO_FOREGROUND)
+                .border_color(ui::border)
+                .bg(ui::card_surface)
+                .text_color(ui::primary)
                 .on_press(move || reinspect(&reinspect_ui))
                 .child(ui::inspect_icon(14.0))
                 .child(
@@ -325,7 +321,7 @@ pub(crate) fn page(ui: &Ui, session: &Session) -> impl IntoElement + use<> {
             .items_center()
             .gap_1()
             .border_b_1()
-            .border_color(ui::WORKSPACE_BORDER)
+            .border_color(ui::border)
             .child(tab_button(
                 "Overview".to_owned(),
                 Tab::Overview,
