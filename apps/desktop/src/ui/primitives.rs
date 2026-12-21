@@ -9,7 +9,7 @@ use nsh_core::prelude::*;
 use super::icons::{
     appearance_icon, back_chevron, check_icon, chevron_down_icon, chevrons_up_down_icon,
     import_icon, palette_icon, plus_icon, search_icon, server_actions_icon, sidebar_toggle_button,
-    transport_svg, trash_icon, warning_glyph, wrench_icon,
+    transport_svg, trash_icon, wrench_icon,
 };
 use super::themes::{APPEARANCES, ThemePreference, ThemePreset, appearance_label};
 use super::tokens::*;
@@ -196,7 +196,7 @@ pub(crate) fn filter_select(
 
 /// Secondary bordered toolbar/footer button.
 pub(crate) fn secondary_button(
-    label: &'static str,
+    label: impl Into<String>,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     button()
@@ -211,7 +211,7 @@ pub(crate) fn secondary_button(
         .bg(card_surface)
         .on_press(on_press)
         .child(
-            text(label)
+            text(label.into())
                 .text_size(px(13.0))
                 .font_weight(FontWeight::MEDIUM),
         )
@@ -219,7 +219,7 @@ pub(crate) fn secondary_button(
 
 /// Primary accent button (e.g., Save).
 pub(crate) fn primary_button(
-    label: &'static str,
+    label: impl Into<String>,
     disabled: bool,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
@@ -233,9 +233,63 @@ pub(crate) fn primary_button(
         .rounded_md()
         .bg(primary)
         .text_color(primary_foreground)
+        .when(disabled, |b| b.opacity(0.5))
         .on_press(on_press)
         .child(
-            text(label)
+            text(label.into())
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+}
+
+/// Primary destructive confirmation button (e.g., Delete, Overwrite local edits, Disable 1 server).
+pub(crate) fn destructive_button(
+    label: impl Into<String>,
+    disabled: bool,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .app_class(PRESSABLE)
+        .disabled(disabled)
+        .h(px(34.0))
+        .px(px(16.0))
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .bg(destructive)
+        .text_color(|| {
+            let t = theme();
+            t.color("destructive-foreground")
+                .unwrap_or(t.primary_foreground)
+        })
+        .when(disabled, |b| b.opacity(0.5))
+        .on_press(on_press)
+        .child(
+            text(label.into())
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+}
+
+/// Secondary destructive button placed beside a primary Save action (e.g., Discard).
+pub(crate) fn destructive_secondary_button(
+    label: impl Into<String>,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .app_class(PRESSABLE)
+        .h(px(34.0))
+        .px(px(14.0))
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .border_1()
+        .border_color(destructive)
+        .bg(error_surface)
+        .text_color(destructive)
+        .on_press(on_press)
+        .child(
+            text(label.into())
                 .text_size(px(13.0))
                 .font_weight(FontWeight::SEMIBOLD),
         )
@@ -249,24 +303,17 @@ pub(crate) fn two_col_grid<T, E: IntoElement>(
     let mut grid = view().gap_3();
     for pair in items.chunks(2) {
         let mut row = view().flex_row().gap_3();
-        for item in pair {
-            row = row.child(render(item));
-        }
-        if pair.len() == 1 {
-            row = row.child(view().flex_1().min_w_0());
+        // Keep card borders and padding out of the row's flex calculation.
+        for column in 0..2 {
+            let slot = view().flex_1().min_w_0();
+            row = row.child(match pair.get(column) {
+                Some(item) => slot.child(render(item)),
+                None => slot,
+            });
         }
         grid = grid.child(row);
     }
     grid
-}
-
-/// Formats the Repair button label, appending a short state when more specific than "Needs repair".
-pub(crate) fn repair_button_label(status: &str) -> String {
-    if status.is_empty() || status == "Needs repair" {
-        "Repair".to_owned()
-    } else {
-        format!("Repair({status})")
-    }
 }
 
 /// Action button for repairing drifted or unapplied project items.
@@ -305,29 +352,6 @@ pub(crate) fn repair_button<F: Fn() + 'static>(
         .child(
             text(label)
                 .text_size(px(font_size))
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-}
-
-pub(crate) fn library_warning(id: &str, status: String) -> impl IntoElement + use<> {
-    view()
-        .test_id(id)
-        .role(AccessibilityRole::Image)
-        .label(status.clone())
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .px_2()
-        .py(px(2.0))
-        .rounded_full()
-        .bg(warning_badge_surface)
-        .flex_shrink_0()
-        .text_color(warning_foreground)
-        .tooltip(styled_tooltip(status.clone()))
-        .child(warning_glyph(12.0))
-        .child(
-            text(status)
-                .text_size(px(10.5))
                 .font_weight(FontWeight::SEMIBOLD),
         )
 }
@@ -401,13 +425,14 @@ pub(crate) fn sidebar_add_button(
     btn
 }
 
-/// Hover-revealed trash button inside a grouped sidebar row (recent projects & presets).
+/// Hover-revealed trash button inside a grouped sidebar row (recent projects).
 pub(crate) fn sidebar_trash_button(
     accessibility_label: String,
-    focusable: bool,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let mut btn = button()
+    let btn = button()
+        .focusable(false)
+        .tooltip(styled_tooltip("Remove from recents"))
         .app_class(SIDEBAR_PRESSABLE)
         .hover(|style| {
             style
@@ -425,9 +450,7 @@ pub(crate) fn sidebar_trash_button(
         .text_color(sidebar_muted_foreground)
         .on_press(on_press)
         .child(trash_icon(14.0));
-    if !focusable {
-        btn = btn.focusable(false);
-    }
+
     view()
         .flex_shrink_0()
         .opacity(0.0)
@@ -516,15 +539,17 @@ pub(crate) fn enable_switch<F: Fn(&bool) + 'static>(
         .accessibility_label(label)
         .checked(enabled)
         .on_change(on_change)
-        .app_class(PRESSABLE)
+        .app_class(
+            "disabled:opacity-50 hover:opacity-90 focus-visible:opacity-100 active:opacity-80 focus-visible:outline-2 focus-visible:outline-ring",
+        )
         .w_14()
         .h_7()
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .rounded_sm()
+        .rounded_full()
         .track_class("w-9 rounded-full p-0.5 transition-colors")
-        .track_style(|s| s.bg(muted_foreground).checked(|s| s.bg(primary)))
+        .track_style(|s| s.bg(switch_off).checked(|s| s.bg(primary)))
         .thumb_class("size-4 rounded-full bg-card transition-transform checked:translate-x-4")
 }
 
@@ -548,51 +573,30 @@ pub(crate) fn inline_row_field(
         .min_w_0()
         .text_size(px(12.5));
 
-    let control = if let Some(transport) = leading_icon {
-        view()
-            .flex_1()
-            .min_w_0()
-            .h_9()
-            .px_3()
-            .gap_2()
-            .flex_row()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(border)
-            .bg(card_surface)
-            .child(
-                view()
-                    .flex_shrink_0()
-                    .text_color(http_foreground)
-                    .child(transport_svg(transport, 14.0)),
-            )
-            .child(field.bg(AdaptiveColor::TRANSPARENT))
-            .into_element()
-    } else {
-        field
-            .h_9()
-            .px_3()
-            .rounded_md()
-            .bg(card_surface)
-            .border_1()
-            .border_color(border)
-            .focus(|style| style.border_color(primary))
-            .into_element()
-    };
-
-    view()
+    let mut control = view()
+        .min_w_0()
+        .h_9()
+        .px_3()
+        .gap_2()
         .flex_row()
         .items_center()
-        .gap_3()
+        .rounded_md()
+        .border_1()
+        .border_color(border)
+        .bg(card_surface);
+    if let Some(transport) = leading_icon {
+        control = control.child(transport_svg(transport, 14.0));
+    } else {
+        control = control.child(text("$").text_color(muted_foreground));
+    }
+    view()
+        .gap_1()
         .child(
             text(label)
-                .w(px(104.0))
-                .flex_shrink_0()
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM),
         )
-        .child(control)
+        .child(control.child(field.bg(AdaptiveColor::TRANSPARENT)))
 }
 
 pub(crate) fn inline_header_input(
@@ -770,12 +774,24 @@ pub(crate) fn server_actions(
 pub(crate) fn preset_actions(
     name: &str,
     disabled: bool,
+    sidebar: Option<Signal<bool>>,
     edit: impl Fn() + 'static,
     delete: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let label = format!("Actions for {name}");
-    nsh_base::menu()
-        .align(nsh_core::overlay::Align::End)
+    let menu = nsh_base::menu();
+    let (label, menu) = if let Some(open) = sidebar {
+        let menu = menu.open(move || Some(open.get())).on_open_change(
+            move |event: &nsh_base::MenuEvent| {
+                if let nsh_base::MenuEvent::OpenChange(next, _) = event {
+                    open.set(*next);
+                }
+            },
+        );
+        (format!("Actions for preset {name}"), menu)
+    } else {
+        (format!("Actions for {name}"), menu)
+    };
+    menu.align(nsh_core::overlay::Align::End)
         .margin(px(8.0))
         .offset(px(4.0))
         .popup_style(|style| {
@@ -862,12 +878,39 @@ fn breadcrumb_prefix(ui: &crate::Ui) -> View {
     bar
 }
 
+fn breadcrumb_back_button(
+    accessibility_label: &'static str,
+    on_back: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .test_id("breadcrumb-back")
+        .app_class(PRESSABLE)
+        .accessibility_label(accessibility_label)
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py(px(2.0))
+        .rounded_sm()
+        .border_1()
+        .border_color(border)
+        .bg(card_surface)
+        .text_color(primary)
+        .on_press(on_back)
+        .child(back_chevron())
+        .child(
+            text("Back")
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM),
+        )
+}
+
 fn breadcrumb_bar(ui: &crate::Ui, section: &str) -> View {
     breadcrumb_prefix(ui)
         .child(
-            text(section.to_uppercase())
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
+            text(section.to_owned())
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(|| theme().muted_foreground),
         )
         .child(
@@ -879,9 +922,9 @@ fn breadcrumb_bar(ui: &crate::Ui, section: &str) -> View {
 
 pub(crate) fn breadcrumb_root(ui: &crate::Ui, section: &str) -> impl IntoElement {
     breadcrumb_prefix(ui).child(
-        text(section.to_uppercase())
-            .text_size(px(11.0))
-            .font_weight(FontWeight::SEMIBOLD)
+        text(section.to_owned())
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(|| theme().muted_foreground),
     )
 }
@@ -894,25 +937,13 @@ pub(crate) fn breadcrumb_back(
     current: impl Into<String>,
 ) -> impl IntoElement {
     breadcrumb_prefix(ui)
+        .child(breadcrumb_back_button(parent_accessibility_label, on_back))
         .child(
-            button()
-                .app_class(PRESSABLE)
-                .accessibility_label(parent_accessibility_label)
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px_1()
-                .py(px(2.0))
-                .rounded_sm()
-                .text_color(primary)
-                .on_press(on_back)
-                .child(back_chevron())
-                .child(
-                    text(parent.to_owned())
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate(),
-                ),
+            text(parent.to_owned())
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(|| theme().muted_foreground)
+                .truncate(),
         )
         .child(
             text("/")
@@ -948,26 +979,25 @@ pub(crate) fn breadcrumb_subpage(
     on_back: impl Fn() + 'static,
     current: impl Into<String>,
 ) -> impl IntoElement {
-    breadcrumb_bar(ui, section)
+    breadcrumb_prefix(ui)
+        .child(breadcrumb_back_button(parent_accessibility_label, on_back))
         .child(
-            button()
-                .app_class(PRESSABLE)
-                .accessibility_label(parent_accessibility_label)
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px_1()
-                .py(px(2.0))
-                .rounded_sm()
-                .text_color(primary)
-                .on_press(on_back)
-                .child(back_chevron())
-                .child(
-                    text(parent.into())
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate(),
-                ),
+            text(section.to_owned())
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            text("/")
+                .text_size(px(12.5))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(
+            text(parent.into())
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(|| theme().muted_foreground)
+                .truncate(),
         )
         .child(
             text("/")

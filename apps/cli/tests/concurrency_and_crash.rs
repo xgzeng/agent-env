@@ -1331,85 +1331,43 @@ fn skills_only_repairs_skills_without_touching_valid_pending_mcp_recovery() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn unverified_mcp_operations_preserve_native_ledger_and_staging() {
+fn antigravity_recovers_completed_removal_and_preserves_unmanaged_servers() {
     use agent_env::project::mcp::journal::{
         EntryState, Fingerprint, OwnedEntry, PendingWrite, State,
     };
-    for scenario in ["owned", "staging", "transition"] {
-        let ws = common::TestWorkspace::new();
-        let target = "antigravity";
-        let native = ws.project.join(".agents/mcp_config.json");
-        fs::create_dir_all(native.parent().unwrap()).unwrap();
-        let native_bytes = br#"{"mcpServers":{"example":{"command":"unmanaged"}}}"#;
-        fs::write(&native, native_bytes).unwrap();
-        let stage = native.with_file_name(".agent-env-mcp-stage.0123456789abcdef");
-        fs::write(&stage, "staging fixture").unwrap();
 
-        let registry = ws.home.join(".config/agent-env");
-        common::write_presets_file(&registry, "version = 1\n");
-        let catalog = Registry::default();
-        ws.write_catalog_cli(&catalog);
-        let mut state = State::default();
-        let hash = Fingerprint::from_bytes(b"fixture");
-        if scenario != "staging" {
-            state.owned.entry(target.into()).or_default().insert(
-                "example".into(),
-                OwnedEntry {
-                    deployed: Some(hash),
-                    pending: (scenario == "transition").then_some(PendingWrite {
-                        before: EntryState::Present(hash),
-                        after: EntryState::Absent,
-                    }),
-                },
-            );
-        }
-        let ledger = {
-            let lock = acquire_lock(&ws.project);
-            state.save(&lock, &[]).unwrap();
-            StateLedger::path_in(&ws.project)
-        };
-        let initial = fs::read(&ledger).unwrap();
-        for args in [
-            &["--force", "sync"][..],
-            &["--force", "relinquish", "antigravity", "example"][..],
-        ] {
-            let output = std::process::Command::new(common::bin())
-                .env("HOME", &ws.home)
-                .env("PATH", &ws.bin_dir)
-                .env("SHELL", &ws.fake_shell)
-                .env("XDG_CONFIG_HOME", ws.home.join(".config"))
-                .arg("--project")
-                .arg(&ws.project)
-                .arg("--skills-manager-cli")
-                .arg(&ws.cli_script)
-                .args(args)
-                .output()
-                .unwrap();
-            if scenario == "staging" && args.contains(&"sync") {
-                assert!(output.status.success());
-                assert!(stage.is_file());
-                continue;
-            }
-            assert!(!output.status.success(), "{args:?}");
-            let report = format!(
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-            let expected = if scenario == "owned" && args.contains(&"sync") {
-                "MCP removal is unverified"
-            } else {
-                "MCP recovery for Antigravity"
-            };
-            assert!(report.contains(expected), "{report}");
-            assert_eq!(fs::read(&ledger).unwrap(), initial);
-            assert_eq!(fs::read(&native).unwrap(), native_bytes);
-            assert_eq!(fs::read_to_string(&stage).unwrap(), "staging fixture");
-            assert!(!ws.project.join(".agent-env.toml").exists());
-        }
-    }
+    let ws = common::TestWorkspace::new();
+    ws.write_catalog_cli(&Registry::default());
+    common::write_presets_file(&ws.home.join(".config/agent-env"), "version = 1\n");
+    let native = ws.project.join(".agents/mcp_config.json");
+    fs::create_dir_all(native.parent().unwrap()).unwrap();
+    let native_bytes = br#"{"mcpServers":{"other":{"command":"unmanaged"}}}"#;
+    fs::write(&native, native_bytes).unwrap();
+    let stage = native.with_file_name(".agent-env-mcp-stage.0123456789abcdef");
+    fs::write(&stage, "staging fixture").unwrap();
+
+    // The native removal finished before the ledger could be updated.
+    let mut state = State::default();
+    let hash = Fingerprint::from_bytes(b"fixture");
+    state.owned.entry("antigravity".into()).or_default().insert(
+        "example".into(),
+        OwnedEntry {
+            deployed: Some(hash),
+            pending: Some(PendingWrite {
+                before: EntryState::Present(hash),
+                after: EntryState::Absent,
+            }),
+        },
+    );
+    state.save(&acquire_lock(&ws.project), &[]).unwrap();
+
+    let output = ws.run_cli(&["--force", "sync"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(State::load(&ws.project, &[]).unwrap().owned.is_empty());
+    assert_eq!(fs::read(native).unwrap(), native_bytes);
+    assert!(!stage.exists());
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

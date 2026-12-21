@@ -10,6 +10,7 @@ import select
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import time
@@ -35,7 +36,7 @@ def create_fixture(base):
                            path=str(path)))
     catalog = {
         "agents": [dict(key=key, display_name=key.capitalize(), installed=True, enabled=True,
-                        project_relative_skills_dir=".cursor/skills") for key in ["cursor", "peer"]],
+                        project_relative_skills_dir=".codex/skills") for key in ["cursor", "peer"]],
         "skills": skills,
     }
     for name, entries in catalog.items():
@@ -56,10 +57,12 @@ def create_fixture(base):
         '[presets.servers]\ndescription = "Use both MCP servers"\n'
         'mcps = ["lookup","extra"]\n'
     )
+    command = json.dumps(sys.executable)
+    fixture = json.dumps(str(DESKTOP / "tests/fixture_mcp.py"))
     for id in ["lookup", "extra", "loose-server"]:
         (mcps / f"{id}.toml").write_text(
             f'version = 1\ndescription = "MCP description for {id}"\n'
-            f'transport = "stdio"\ncommand = "noop"\n'
+            f'transport = "stdio"\ncommand = {command}\nargs = [{fixture}]\n'
         )
     env = os.environ.copy()
     for name, default in [("CARGO_HOME",".cargo"), ("RUSTUP_HOME",".rustup")]:
@@ -85,7 +88,7 @@ def terminal(repo, env, binary, keys):
     output = bytearray()
     try:
         deadline = time.monotonic() + 20
-        while b"1 Project" not in output:
+        while b"Agents" not in output:
             if time.monotonic() > deadline or proc.poll() is not None:
                 raise RuntimeError(output.decode(errors="replace")[-2000:])
             if select.select([master],[],[],0.2)[0]:
@@ -108,17 +111,24 @@ def snapshot(repo, phase, source):
     manifest = tomllib.loads((repo/".agent-env.toml").read_text())
     names = {1: {"keep","shared"}, 2: {"keep","lookup","shared"}, 3: set(), 4: {"keep"}}[phase]
     copies = repo / ".agents/skills"
-    links = repo / ".cursor/skills"
+    links = repo / ".codex/skills"
     assert {p.name for p in copies.glob("*")} == names
     assert {p.name for p in links.glob("*")} == names
     for name in names:
         assert os.readlink(links/name) == f"../../.agents/skills/{name}"
         assert (links/name/"SKILL.md").read_bytes() == (source/name/"SKILL.md").read_bytes()
     mcps = manifest.get("mcps", {})
-    assert {k for k, v in mcps.items() if v is True} == ({"lookup","extra"} if phase == 4 else {"lookup"} if phase >= 2 else set())
-    assert {k for k, v in mcps.items() if v is False} == ({"lookup"} if phase == 1 else set())
+    deployed = {name for preset in manifest.get("presets", {}).values() for name in preset.get("mcps", [])}
+    for name, enabled in mcps.items():
+        (deployed.add if enabled else deployed.discard)(name)
+    expected = {1: {"extra"}, 2: {"extra", "lookup"}, 3: set(), 4: {"lookup","extra"}}[phase]
+    assert deployed == expected, (phase, manifest)
+    config = repo / ".codex/config.toml"
+    native = tomllib.loads(config.read_text()) if config.exists() else {}
+    assert set(native.get("mcp_servers", {})) == expected
+    print(f"Phase {phase} {repo.name} · verified {len(names)} skill copies and {len(expected)} MCP entries", flush=True)
     if phase == 4:
-        assert manifest.get("agents") == {"cursor": False} and not manifest["gitignore"]
+        assert manifest["agents"] == {"codex": True} and not manifest["gitignore"]
     ignore = repo / ".gitignore"
     return manifest, ignore.read_bytes() if ignore.exists() else None
 
@@ -126,7 +136,10 @@ def snapshot(repo, phase, source):
 def registry_phase(entry, nsh, profile_flags, binary):
     with tempfile.TemporaryDirectory() as tmp:
         env, (gui, _), source, registry = create_fixture(Path(tmp).resolve())
-        registry.unlink()
+        (registry / "presets.toml").unlink()
+        for definition in (registry / "mcps").glob("*.toml"):
+            definition.unlink()
+        (gui / ".agent-env.toml").write_text("version = 1\n")
         def project_files():
             return {p.relative_to(gui): p.read_bytes() for p in gui.rglob("*") if p.is_file()}
         before = project_files()
@@ -138,38 +151,38 @@ def registry_phase(entry, nsh, profile_flags, binary):
                     f'test("Registry authoring", async () => checkRegistry({json.dumps(str(gui))}));')
         entry.flush()
         subprocess.run([nsh, "test", *profile_flags, Path(entry.name).name], cwd=DESKTOP, env=env, check=True)
-        assert project_files() == before
-        source_after = source_hashes(source, registry)
-        del source_after[registry]
-        assert source_after == source_before
-        document = tomllib.loads(registry.read_text())
+        assert project_files() == before, project_files().keys() ^ before.keys()
+        assert {p: digest for p,digest in source_hashes(source, registry).items()
+                if p.is_relative_to(source)} == source_before
+        document = tomllib.loads((registry / "presets.toml").read_text())
         assert document["version"] == 1
-        servers = {server["name"]: (id, server["connection"]) for id, server in document["servers"].items()}
-        assert servers["Local search"][1]["args"] == ["two words"]
-        assert servers["Local search"][1]["env"] == {"TARGET_TOKEN": "SOURCE_TOKEN"}
-        assert "new-server" not in servers
-        assert servers["Documentation API"][1]["transport"] == "http"
-        assert servers["Documentation API"][1]["header_env"] == {"X-Client": "CLIENT_TOKEN"}
+        servers = {p.stem: tomllib.loads(p.read_text()) for p in (registry / "mcps").glob("*.toml")}
+        assert set(servers) == {"local-search", "documentation-api"}, servers.keys()
+        assert servers["local-search"]["args"] == ["two words"]
+        assert servers["local-search"]["env"] == {"TARGET_TOKEN": "SOURCE_TOKEN"}
+        assert servers["documentation-api"]["transport"] == "http"
+        assert servers["documentation-api"]["header_env"] == {"X-Client": "CLIENT_TOKEN"}
         [preset] = document["presets"].values()
-        assert preset["name"] == "New preset"
         assert preset["description"] == "Fixture preset"
         assert set(preset["skills"]) == {"keep"}
-        assert set(preset["mcps"]) == {id for id, _ in servers.values()}
+        assert set(preset["mcps"]) == set(servers)
         listing = subprocess.check_output([binary, "list"], cwd=gui, env=env, text=True)
         assert all(name in listing for name in servers)
         presets_listing = subprocess.check_output([binary, "preset", "list"], cwd=gui, env=env, text=True)
-        assert "New preset" in presets_listing
+        assert next(iter(document["presets"])) in presets_listing
 
 
 def run(release):
     profile_flags = ["--release"] if release else []
-    subprocess.run(["cargo", "build", "--locked", "-p", "agent-env", *profile_flags], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "build", "--locked", "-p", "agent-env-cli", *profile_flags], cwd=ROOT, check=True)
     binary = ROOT / "target" / ("release" if release else "debug") / "agent-env"
     nsh = os.environ.get("NSH_BIN") or shutil.which("nsh")
     if not nsh:
         raise SystemExit("Set NSH_BIN to the installed Native Shell 0.9.0 binary.")
     with tempfile.TemporaryDirectory() as tmp:
         env, (gui, tui), source, registry = create_fixture(Path(tmp).resolve())
+        for repo in (gui, tui):
+            (repo / ".agent-env.toml").write_text("version = 1\n[agents]\ncodex = true\n")
         before = source_hashes(source,registry)
         # Selectable TUI rows: kit, keep, lookup, shared, other, shared, servers, extra, lookup,
         # loose-skill, loose-server.
@@ -184,14 +197,14 @@ def run(release):
                             'import {checkProject} from "./tests/library";\n')
                 repo_arg = json.dumps(str(repo))
                 other_arg = json.dumps(str(other)) if other else "undefined"
-                entry.write(f'test("Library phase {phase}", async () => checkProject({repo_arg}, {phase}, {other_arg}));')
+                entry.write(f'test("Resources phase {phase}", async () => checkProject({repo_arg}, {phase}, {other_arg}));')
                 entry.flush()
                 subprocess.run([nsh, "test", *profile_flags, Path(entry.name).name], cwd=DESKTOP, env=env, check=True)
             for phase, indexes in enumerate(operations, 1):
                 gui_phase(gui,phase)
                 keys = "".join(toggle(i) for i in indexes)
                 if phase == 4:
-                    keys += "\tg j \t"  # gitignore, then first agent in Settings
+                    keys += "\x07"  # Ctrl+G toggles Git ignore
                 terminal(tui,env,binary,keys)
                 assert snapshot(gui,phase,source) == snapshot(tui,phase,source)
             gui_phase(tui,5)
@@ -201,33 +214,50 @@ def run(release):
             before = source_hashes(source, registry)
             gui_phase(gui, 6)
             for name in ("keep", "lookup"):
-                assert (gui / ".cursor/skills" / name / "SKILL.md").read_bytes() == (source / name / "SKILL.md").read_bytes()
+                assert (gui / ".codex/skills" / name / "SKILL.md").read_bytes() == (source / name / "SKILL.md").read_bytes()
             assert source_hashes(source,registry) == before
-            valid_registry = registry.read_bytes()
+            definitions = registry / "presets.toml"
+            valid_registry = definitions.read_bytes()
             saved_manifest = (gui / ".agent-env.toml").read_bytes()
-            registry.write_text("invalid = [")
+            definitions.write_text("invalid = [")
+            before_blocked = source_hashes(gui, registry)
             gui_phase(gui, 7, tui)
+            assert source_hashes(gui, registry) == before_blocked
             assert (gui / ".agent-env.toml").read_bytes() == saved_manifest
-            registry.write_bytes(valid_registry)
+            definitions.write_bytes(valid_registry)
             deployed = gui / ".agents/skills/keep/SKILL.md"
             deployed.write_text("local edit")
             gui_phase(gui, 8, tui)
             assert deployed.read_bytes() == (source / "keep/SKILL.md").read_bytes()
             assert source_hashes(source,registry) == before
-            link = gui / ".cursor/skills/keep"
-            other_link = gui / ".cursor/skills/lookup"
+            link = gui / ".codex/skills/keep"
+            other_link = gui / ".codex/skills/lookup"
             link.unlink()
             other_link.unlink()
             manifests = {repo: (repo / ".agent-env.toml").read_bytes() for repo in (gui, tui)}
             gui_phase(gui, 11, tui)
             assert not link.exists()
             assert not other_link.exists()
-            tui_link = tui / ".cursor/skills/keep"
+            tui_link = tui / ".codex/skills/keep"
             tui_link.unlink()
             terminal(tui, env, binary, "gjr")
             assert (tui_link / "SKILL.md").read_bytes() == (source / "keep/SKILL.md").read_bytes()
             assert all((repo / ".agent-env.toml").read_bytes() == saved for repo, saved in manifests.items())
             assert source_hashes(source, registry) == before
+            gui_phase(gui, 13)
+            for name in ("keep", "lookup"):
+                assert (gui / ".codex/skills" / name / "SKILL.md").read_bytes() == (source / name / "SKILL.md").read_bytes()
+            assert (gui / ".agent-env.toml").read_bytes() == manifests[gui]
+            print("Repair all · restored both links with unchanged manifest", flush=True)
+            cleanup = gui.parent / "cleanup"
+            cleanup.mkdir()
+            manifest = cleanup / ".agent-env.toml"
+            manifest.write_text("version = 1\n[mcps]\nmissing = true\n")
+            gui_phase(cleanup, 12)
+            assert not tomllib.loads(manifest.read_text()).get("mcps", {}).get("missing")
+            assert not (cleanup / ".codex/config.toml").exists()
+            assert source_hashes(source, registry) == before
+            print("Missing server · removed selection and preserved registry", flush=True)
             registry_phase(entry, nsh, profile_flags, binary)
     print("Registry authoring, immediate GUI/TUI edits, relaunch, targeted Sync, and overwrite confirmation passed.")
 

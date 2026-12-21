@@ -1,4 +1,4 @@
-//! Shared Skill Detail page used from Skill Library, Presets, and Project Library.
+//! Shared Skill Detail page used from Skill Library, Presets, and project Resources.
 
 use agent_env::ResourceKind;
 use agent_env::project::items::{ProjectItem, ProjectItems};
@@ -106,10 +106,11 @@ fn skill_metadata_card(
 
     let mut meta_card = ui::section_card("Metadata");
     if let Some(skill) = skill {
-        meta_card = meta_card.child(ui::kv_row(
+        meta_card = meta_card.child(ui::kv_custom_row(
             "Central path",
             META_LABEL_WIDTH,
-            skill.path.display().to_string(),
+            false,
+            crate::paths::row("central path", &skill.path, None),
         ));
 
         if let Some(src) = skill
@@ -267,10 +268,11 @@ fn project_status_card(
     }
 
     if let Some(local) = local_dir {
-        card = card.child(ui::kv_row(
+        card = card.child(ui::kv_custom_row(
             "Project copy",
             META_LABEL_WIDTH,
-            local.display().to_string(),
+            false,
+            crate::paths::row("project copy path", local, Some(p.root())),
         ));
     }
 
@@ -330,41 +332,95 @@ pub(crate) fn project_skill_page(
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
-                text("Item is no longer in the Library.")
+                text("This item is no longer in project Resources.")
                     .text_size(px(13.0))
                     .text_color(|| theme().muted_foreground),
             );
         return scroll().flex_1().child(body);
     };
 
-    let status_text = row.status(ResourceKind::Skill, rows);
-    let (badge_bg, badge_fg): (ui::ThemeColor, ui::ThemeColor) =
-        if row.repair || row.registry_unavailable {
-            (ui::warning_badge_surface, ui::warning_foreground)
-        } else if row.selection.enabled {
+    let presentation = crate::presentation::ProjectPresentation::from_project(
+        p,
+        rows,
+        &agent_env::mcp::health::HealthMonitor::default(),
+    );
+    let summary = presentation.row(ResourceKind::Skill, id);
+    let status_text = summary
+        .map(|s| s.status_label(row, rows))
+        .unwrap_or_else(|| row.status(ResourceKind::Skill, rows));
+    let review_open = signal(false);
+    let proposed = summary.and_then(|s| s.proposed_action);
+
+    let mut trailing = view().flex_row().items_center().gap_2().flex_shrink_0();
+    if let Some(chip) = summary.and_then(|s| s.primary_chip) {
+        let tooltip = summary
+            .and_then(crate::presentation::RowIssueSummary::combined_reasons)
+            .unwrap_or_else(|| chip.label.to_owned());
+        trailing = trailing.child(crate::presentation::issue_chip(
+            Some(&format!("project-skill-detail/{id}/warning")),
+            chip,
+            tooltip,
+        ));
+    } else {
+        let (badge_bg, badge_fg): (ui::ThemeColor, ui::ThemeColor) = if row.selection.enabled {
             (ui::success_surface, ui::success_foreground)
         } else {
             (ui::muted_surface, ui::muted_foreground)
         };
-
-    let can_repair = row.repair && row.can_sync();
-    let mut trailing = view().flex_row().items_center().gap_3().flex_shrink_0();
-    if can_repair {
-        let detail = p
-            .repair_detail(ResourceKind::Skill, id, rows)
-            .unwrap_or_else(|| status_text.clone());
-        let repair_ui = ui.clone();
-        let repair_id = id.to_owned();
-        trailing = trailing.child(ui::repair_button(
-            &format!("project-skill-detail/{id}/repair"),
-            ui::repair_button_label(&status_text),
-            format!("Repair {label}"),
-            detail,
-            false,
-            move || repair_ui.repair_item(ResourceKind::Skill, repair_id.clone()),
-        ));
-    } else {
         trailing = trailing.child(ui::pill_badge(status_text.clone(), badge_bg, badge_fg));
+    }
+
+    match proposed {
+        Some(crate::presentation::ProposedAction::Review) => {
+            let detail = summary
+                .and_then(crate::presentation::RowIssueSummary::combined_reasons)
+                .unwrap_or_else(|| status_text.clone());
+            trailing = trailing.child(ui::repair_button(
+                &format!("project-skill-detail/{id}/review"),
+                crate::presentation::ProposedAction::Review
+                    .label()
+                    .to_owned(),
+                format!("Review {label}"),
+                detail,
+                false,
+                move || review_open.update(|open| *open = !*open),
+            ));
+        }
+        Some(crate::presentation::ProposedAction::Repair) => {
+            let detail = summary
+                .and_then(crate::presentation::RowIssueSummary::combined_reasons)
+                .unwrap_or_else(|| status_text.clone());
+            let repair_ui = ui.clone();
+            let repair_id = id.to_owned();
+            trailing = trailing.child(ui::repair_button(
+                &format!("project-skill-detail/{id}/repair"),
+                crate::presentation::ProposedAction::Repair
+                    .label()
+                    .to_owned(),
+                format!("Repair {label}"),
+                detail,
+                false,
+                move || repair_ui.repair_item(ResourceKind::Skill, repair_id.clone()),
+            ));
+        }
+        Some(crate::presentation::ProposedAction::Disable) => {
+            let detail = summary
+                .and_then(crate::presentation::RowIssueSummary::combined_reasons)
+                .unwrap_or_else(|| status_text.clone());
+            let disable_ui = ui.clone();
+            let disable_id = id.to_owned();
+            trailing = trailing.child(ui::repair_button(
+                &format!("project-skill-detail/{id}/repair"),
+                crate::presentation::ProposedAction::Disable
+                    .label()
+                    .to_owned(),
+                format!("Disable {label}"),
+                detail,
+                false,
+                move || disable_ui.set_item_enabled(ResourceKind::Skill, disable_id.clone(), false),
+            ));
+        }
+        _ => {}
     }
     if row.editable {
         let toggle_ui = ui.clone();
@@ -396,22 +452,75 @@ pub(crate) fn project_skill_page(
         }
     };
 
-    body = body
-        .child(skill_header(
-            label,
-            row.description.as_deref(),
-            row.selection.enabled,
-            trailing,
-        ))
-        .child(project_status_card(
-            ui,
-            p,
-            rows,
-            id,
-            row,
-            status_text,
-            has_local_dir.then_some(local_dir.as_path()),
-        ));
+    body = body.child(skill_header(
+        label,
+        row.description.as_deref(),
+        row.selection.enabled,
+        trailing,
+    ));
+    if proposed == Some(crate::presentation::ProposedAction::Review) {
+        let overwrite_ui = ui.clone();
+        let overwrite_id = id.to_owned();
+        let skill_diff = catalog_entry
+            .map(|entry| crate::review_diff::compare_skill_dirs(&entry.path, &local_dir));
+        body = body.child(dynamic(move || {
+            if !review_open.get() {
+                return view().into_element();
+            }
+            let overwrite_ui = overwrite_ui.clone();
+            let overwrite_id = overwrite_id.clone();
+            let mut panel = view()
+                .test_id("project-skill-review-bar")
+                .gap_3()
+                .p_3()
+                .rounded_lg()
+                .border_1()
+                .border_color(ui::warning_border)
+                .bg(ui::warning_surface)
+                .child(
+                    view()
+                        .gap_3()
+                        .child(
+                            text("Local edits detected. Overwrite them from the library or keep your local changes.")
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ui::warning_foreground),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(ui::secondary_button("Keep local edits", move || {
+                                    review_open.set(false);
+                                }))
+                                .child(ui::destructive_button(
+                                    "Overwrite local edits",
+                                    false,
+                                    move || {
+                                        review_open.set(false);
+                                        overwrite_ui
+                                            .repair_item(ResourceKind::Skill, overwrite_id.clone());
+                                    },
+                                )),
+                        ),
+                );
+            if let Some(diff) = &skill_diff {
+                panel = panel.child(crate::review_diff::render_skill_diff(diff));
+            }
+            panel.into_element()
+        }));
+    }
+    body = body.child(project_status_card(
+        ui,
+        p,
+        rows,
+        id,
+        row,
+        status_text,
+        has_local_dir.then_some(local_dir.as_path()),
+    ));
 
     if let Some(meta_card) = skill_metadata_card(ui, catalog_entry, id, &doc, p.definitions()) {
         body = body.child(meta_card);

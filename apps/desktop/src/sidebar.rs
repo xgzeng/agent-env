@@ -20,7 +20,9 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
         .flex_row()
         .items_center()
         .justify_between()
-        .px_1()
+        .h_7()
+        .pl(px(13.))
+        .pr_1()
         .child(sidebar_section_title("Projects"))
         .child(sidebar_add_button("Open Project…", None, move || {
             let ui = picker.clone();
@@ -80,8 +82,8 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
 
     let mcp_active = state.is_registry();
     let mcp_row = sidebar_library_row(
-        "MCP",
-        "MCP Library",
+        "MCP Servers",
+        "MCP Servers",
         None,
         mcp_active,
         server_count,
@@ -168,8 +170,9 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
                         .flex_shrink_0()
                         .items_center()
                         .justify_between()
-                        .min_h_6()
-                        .px_1()
+                        .h_7()
+                        .pl(px(13.))
+                        .pr_1()
                         .mb_1()
                         .child(sidebar_section_title("Library"))
                         .child(sidebar_toggle_button(true, true, move || {
@@ -187,6 +190,7 @@ pub(crate) fn view(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
                 .items_center()
                 .justify_between()
                 .gap_1()
+                .pr_1()
                 .child(presets_header_button)
                 .child(sidebar_add_button("Add preset", Some(ui.add_preset), {
                     let ui = ui.clone();
@@ -364,7 +368,12 @@ fn preset_list(
 
         let open_ui = ui.clone();
         let target_id = id.clone();
+        let edit = move || open_ui.edit(|w| w.request(Destination::Preset(target_id.clone())));
+        let return_focus =
+            (ui.preset_menu_origin.get_untracked().as_ref() == Some(id)).then_some(ui.preset_row);
         let row_button = button()
+            .when_some(return_focus, |b, reference| b.element_ref(&reference))
+            .test_id(&format!("sidebar-preset/{id}"))
             .app_class(SIDEBAR_PRESSABLE)
             .flex_1()
             .min_w_0()
@@ -377,7 +386,7 @@ fn preset_list(
             .rounded_md()
             .text_color(sidebar_foreground)
             .selected(selected)
-            .on_press(move || open_ui.edit(|w| w.request(Destination::Preset(target_id.clone()))))
+            .on_press(edit.clone())
             .child(sidebar_indicator(selected))
             .child(
                 text(name.clone())
@@ -393,12 +402,23 @@ fn preset_list(
 
         let remove = ui.clone();
         let id_to_remove = id.clone();
+        let menu_open = signal(false);
+        let stale = state.registry.stale;
         let row = sidebar_row_surface(selected)
+            .on_context_menu(move |_: &ContextMenuEvent| {
+                if !stale {
+                    menu_open.set(true);
+                }
+            })
+            .key(id.clone())
             .child(row_button)
-            .child(sidebar_trash_button(
-                format!("Delete preset {name}"),
-                true,
+            .child(crate::ui::preset_actions(
+                name,
+                stale,
+                Some(menu_open),
+                edit,
                 move || {
+                    remove.preset_menu_origin.set(Some(id_to_remove.clone()));
                     remove.edit(|w| {
                         w.confirm_registry_delete(registry::Delete::Preset(id_to_remove.clone()))
                     });
@@ -443,7 +463,7 @@ fn recent_project_row(ui: &Ui, path: &Path, active: bool) -> impl IntoElement + 
                 .text_color(sidebar_foreground)
                 .test_id(&format!("recent-{}", path.display()))
                 .accessibility_label(path.display().to_string())
-                .accessibility_description("Press Delete to remove from Projects.")
+                .accessibility_description("Press Delete to remove from recents.")
                 .on_press(move || {
                     open_ui.edit(|w| w.request(Destination::Project(open_path.clone())))
                 })
@@ -461,8 +481,7 @@ fn recent_project_row(ui: &Ui, path: &Path, active: bool) -> impl IntoElement + 
                 ),
         )
         .child(sidebar_trash_button(
-            format!("Remove {name} from Projects"),
-            false,
+            format!("Remove from recents: {name}"),
             remove,
         ))
 }

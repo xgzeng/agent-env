@@ -345,6 +345,88 @@ pub(crate) fn skill_tile(box_px: f32, icon_px: f32, active: bool) -> impl IntoEl
         .child(lucide(Lucide::Book, icon_px))
 }
 
+/// Compact resource type icon for project rows (layers/book/terminal/globe + fallback name).
+pub(crate) fn resource_type_icon(
+    kind: agent_env::ResourceKind,
+    transport: Option<McpTransportType>,
+    enabled: bool,
+) -> impl IntoElement {
+    let (glyph, label, bg, fg): (Icon, &'static str, ThemeColor, ThemeColor) = match kind {
+        agent_env::ResourceKind::Preset => (
+            Lucide::Layers,
+            "Preset",
+            if enabled {
+                preset_badge_surface
+            } else {
+                muted_surface
+            },
+            if enabled {
+                preset_badge_foreground
+            } else {
+                muted_foreground
+            },
+        ),
+        agent_env::ResourceKind::Skill => (
+            Lucide::Book,
+            "Skill",
+            if enabled {
+                success_surface
+            } else {
+                muted_surface
+            },
+            if enabled {
+                success_foreground
+            } else {
+                muted_foreground
+            },
+        ),
+        agent_env::ResourceKind::McpServer => match transport {
+            Some(McpTransportType::Stdio) => (
+                Lucide::SquareTerminal,
+                "Stdio MCP server",
+                if enabled {
+                    stdio_surface
+                } else {
+                    muted_surface
+                },
+                if enabled {
+                    stdio_foreground
+                } else {
+                    muted_foreground
+                },
+            ),
+            Some(McpTransportType::Http) => (
+                Lucide::Globe,
+                "Streamable HTTP MCP server",
+                if enabled { http_surface } else { muted_surface },
+                if enabled {
+                    http_foreground
+                } else {
+                    muted_foreground
+                },
+            ),
+            None => (
+                Lucide::SquareTerminal,
+                "MCP server (unknown transport)",
+                muted_surface,
+                muted_foreground,
+            ),
+        },
+    };
+    view()
+        .w(px(22.0))
+        .h(px(22.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .bg(bg)
+        .text_color(fg)
+        .role(AccessibilityRole::Image)
+        .label(label)
+        .child(lucide(glyph, 12.5))
+}
+
 pub(crate) fn sidebar_toggle_button(
     visible: bool,
     on_dark: bool,

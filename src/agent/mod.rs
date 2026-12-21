@@ -100,6 +100,11 @@ pub trait AgentAdapter: Send + Sync {
         false
     }
 
+    /// Project-relative file used for native MCP configuration, when file-backed.
+    fn mcp_config_path(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Platform support for removing and recovering managed MCP entries.
     fn mcp_capabilities(&self) -> Capabilities {
         Capabilities::UNSUPPORTED

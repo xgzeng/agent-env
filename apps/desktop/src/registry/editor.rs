@@ -31,6 +31,13 @@ pub(crate) enum Delete {
     Preset(String),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Deletion {
+    pub(crate) name: String,
+    pub(crate) discards_draft: bool,
+    pub(crate) references: Vec<(String, String)>,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ImportSummary {
     pub created: usize,
@@ -532,43 +539,43 @@ impl Editor {
             .map(|message| (error_key, message));
     }
 
-    pub(crate) fn delete_message(&self, item: &Delete) -> Option<String> {
+    pub(crate) fn deletion(&self, item: &Delete) -> Option<Deletion> {
         let registry = self.registry()?;
-        let name = match item {
-            Delete::Server(id) => registry.mcp_servers.get(id)?.name.as_str(),
-            Delete::Preset(id) => registry.presets.get(id)?.name.as_str(),
-        };
-        let discards = match item {
+        let mut references = Vec::new();
+        let (name, active) = match item {
             Delete::Server(id) => {
-                matches!(&self.page, Page::Server(active) if active == id) && self.dirty()
+                references.extend(
+                    registry
+                        .presets
+                        .iter()
+                        .filter(|(_, preset)| preset.mcps.contains(id))
+                        .map(|(key, preset)| (key.clone(), preset.name.clone())),
+                );
+                references.sort_by(|a, b| a.1.cmp(&b.1));
+                (
+                    &registry.mcp_servers.get(id)?.name,
+                    matches!(&self.page, Page::Server(active) if active == id),
+                )
             }
-            Delete::Preset(id) => self
-                .preset_draft
-                .as_ref()
-                .is_some_and(|(active, _)| active == id && self.preset_dirty()),
+            Delete::Preset(id) => (
+                &registry.presets.get(id)?.name,
+                self.preset_form(id).is_some(),
+            ),
         };
-        let draft = if discards {
-            " Unsaved edits will be discarded."
-        } else {
-            ""
-        };
-        Some(format!(
-            "Delete {name}? Projects may still reference it, and previously deployed entries may stay active after sync. Disable missing selections in affected projects to reconcile their deployments.{draft}"
-        ))
+        Some(Deletion {
+            name: name.clone(),
+            discards_draft: active && self.dirty(),
+            references,
+        })
     }
 
-    pub(crate) fn delete(&mut self, item: Delete) -> bool {
-        let (edit, selected) = match &item {
+    pub(crate) fn delete(&mut self, item: &Delete) -> bool {
+        let (edit, selected) = match item {
             Delete::Server(id) => (
                 Edit::DeleteServer(id),
                 matches!(&self.page, Page::Server(active) if active == id),
             ),
-            Delete::Preset(id) => (
-                Edit::DeletePreset(id),
-                self.preset_draft
-                    .as_ref()
-                    .is_some_and(|(active, _)| active == id),
-            ),
+            Delete::Preset(id) => (Edit::DeletePreset(id), self.preset_form(id).is_some()),
         };
         match self.save(edit) {
             Ok(_) => {
@@ -576,7 +583,7 @@ impl Editor {
                 if selected {
                     self.open(Page::Library);
                 }
-                selected && matches!(item, Delete::Preset(_))
+                true
             }
             Err(error) => {
                 self.error = Some(error);
@@ -590,6 +597,51 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::{Destination, RegistryPrompt, Workspace};
+
+    #[test]
+    fn server_deletion_rechecks_membership_changed_on_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("registry");
+        let mut editor = Editor::with_path(Ok(dir.clone()));
+        editor.add_server(McpTransportType::Stdio);
+        let target = Delete::Server("new-server".into());
+        assert!(editor.deletion(&target).unwrap().references.is_empty());
+        let mut other = Editor::with_path(Ok(dir.clone()));
+        let preset = other.add_preset().unwrap();
+        other.set_preset_member(&preset, PresetMember::Mcp("new-server"), true);
+        assert!(other.member_error.is_none());
+        let server = agent_env::registry::server_path(&dir, "new-server");
+        let before = std::fs::read(&server).unwrap();
+        assert!(!editor.delete(&target));
+        assert!(editor.stale);
+        editor.reload();
+        let preview = editor.deletion(&target).unwrap();
+        assert_eq!(preview.references, [(preset.clone(), preset)]);
+        assert!(!editor.delete(&target));
+        assert_eq!(std::fs::read(server).unwrap(), before);
+    }
+
+    #[test]
+    fn deleting_another_preset_keeps_the_current_draft() {
+        let home = tempfile::tempdir().unwrap();
+        let mut editor = Editor::with_path(Ok(home.path().join("registry")));
+        let other = editor.add_preset().unwrap();
+        let active = editor.add_preset().unwrap();
+        editor.preset_draft.as_mut().unwrap().1.name = "Uncommitted".into();
+        let target = Delete::Preset(other.clone());
+        let preview = editor.deletion(&target).unwrap();
+        assert_eq!(preview.name, other);
+        assert!(!preview.discards_draft);
+        assert!(editor.delete(&target));
+        assert!(!editor.registry().unwrap().presets.contains_key(&other));
+        assert_eq!(editor.preset_form(&active).unwrap().name, "Uncommitted");
+        let target = Delete::Preset(active.clone());
+        let preview = editor.deletion(&target).unwrap();
+        assert_eq!(preview.name, active);
+        assert!(preview.discards_draft);
+        assert!(editor.delete(&target));
+        assert!(editor.preset_draft.is_none());
+    }
 
     #[test]
     fn add_preset_waits_for_dirty_draft_confirmation() {

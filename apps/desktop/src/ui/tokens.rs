@@ -1,7 +1,7 @@
 //! Shared theme tokens backed by NSH's native `cssVars` theme (`nsh_base::theme`).
 
 use nsh_base::{Theme, theme};
-use nsh_core::prelude::AdaptiveColor;
+use nsh_core::prelude::{AdaptiveColor, rgb};
 
 /// Reactive color accessor backed by [`nsh_base::theme`].
 pub(crate) type ThemeColor = fn() -> AdaptiveColor;
@@ -41,6 +41,10 @@ pub(super) fn popover_foreground() -> AdaptiveColor {
 
 pub(crate) fn border() -> AdaptiveColor {
     theme().border
+}
+
+pub(super) fn switch_off() -> AdaptiveColor {
+    AdaptiveColor::new(rgb(0x80858c), rgb(0x808791))
 }
 
 pub(crate) fn primary() -> AdaptiveColor {
@@ -136,23 +140,43 @@ pub(crate) fn success_foreground() -> AdaptiveColor {
 }
 
 pub(crate) fn warning_surface() -> AdaptiveColor {
-    color("warning", |t| t.secondary)
+    color("warning", |_| {
+        AdaptiveColor::new(rgb(0xfefce8), rgb(0x2a2510))
+    })
 }
 
 pub(crate) fn warning_badge_surface() -> AdaptiveColor {
-    color("warning-badge", |t| t.accent)
+    color("warning-badge", |_| {
+        AdaptiveColor::new(rgb(0xfef08a), rgb(0x3d3512))
+    })
 }
 
 pub(crate) fn warning_border() -> AdaptiveColor {
-    color("warning-border", |t| t.border)
+    color("warning-border", |_| {
+        AdaptiveColor::new(rgb(0xca8a04), rgb(0xa16207))
+    })
 }
 
 pub(crate) fn warning_foreground() -> AdaptiveColor {
-    color("warning-foreground", |t| t.destructive)
+    color("warning-foreground", |_| {
+        AdaptiveColor::new(rgb(0x713f12), rgb(0xfde047))
+    })
 }
 
 pub(crate) fn error_surface() -> AdaptiveColor {
-    color("error", |t| t.destructive.opacity(0.14))
+    color("error", |_| {
+        AdaptiveColor::new(rgb(0xfef2f2), rgb(0x3b1518))
+    })
+}
+
+pub(crate) fn danger_border() -> AdaptiveColor {
+    color("danger-border", |t| t.destructive)
+}
+
+pub(crate) fn danger_foreground() -> AdaptiveColor {
+    color("danger-foreground", |_| {
+        AdaptiveColor::new(rgb(0x991b1b), rgb(0xfca5a5))
+    })
 }
 
 pub(crate) fn stdio_surface() -> AdaptiveColor {

@@ -25,7 +25,7 @@ const SPEC: FileMcpSpec = FileMcpSpec {
     is_connection_key,
 };
 
-const MCP_SUPPORTED_ON_PLATFORM: bool = cfg!(target_os = "linux");
+const MCP_SUPPORTED_ON_PLATFORM: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
 impl AgentAdapter for AntigravityAgent {
     fn key(&self) -> &'static str {
@@ -50,6 +50,10 @@ impl AgentAdapter for AntigravityAgent {
 
     fn supports_mcp(&self) -> bool {
         true
+    }
+
+    fn mcp_config_path(&self) -> Option<&'static str> {
+        Some(SPEC.relative_path)
     }
 
     fn mcp_capabilities(&self) -> Capabilities {
@@ -145,15 +149,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plain_stdio_requires_linux() {
+    fn plain_stdio_and_cleanup_supported_on_linux_and_macos() {
         let connection = Connection::Stdio {
             command: "fixture".into(),
             args: vec![],
             env: BTreeMap::new(),
         };
+        let supported = cfg!(any(target_os = "linux", target_os = "macos"));
+        let capabilities = AntigravityAgent.mcp_capabilities();
+        assert_eq!(capabilities.removal, supported);
+        assert_eq!(capabilities.recovery, supported);
         assert_eq!(
             matches!(render_connection(&connection), RenderOutcome::Rendered(_)),
-            cfg!(target_os = "linux")
+            supported
         );
     }
 }

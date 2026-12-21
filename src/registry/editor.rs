@@ -854,6 +854,7 @@ fn candidate(original: &Registry, edit: Edit<'_>) -> CandidateOutcome {
             enabled,
         } => {
             if let PresetMember::Mcp(server) = member
+                && enabled
                 && !registry.mcp_servers.contains_key(server)
             {
                 return CandidateOutcome::Stale;

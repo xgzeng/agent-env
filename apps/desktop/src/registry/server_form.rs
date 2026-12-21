@@ -1,53 +1,37 @@
 //! MCP server definition editor form and environment/header mapping table.
 
-use agent_env::mcp::{McpServer, McpTransportType};
+use agent_env::mcp::McpTransportType;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::editor::{Editor, Page, ServerForm, mapping_complete};
 use super::navigate;
-use super::probe::{probe_banner, record_probe_error, start_probe};
-use crate::{Destination, Ui, action, mcp_inspector, ui};
+use super::probe::{ProbeState, probe_banner, start_probe};
+use crate::{Destination, Ui, action, ui};
 
 fn update_field(
     ui: &Ui,
+    changed: Signal<u64>,
     f: impl Fn(&mut ServerForm, String) + Clone + 'static,
 ) -> impl Fn(&str) + Clone + 'static {
     let ui = ui.clone();
     move |value| {
         ui.edit_registry_text(|editor| {
+            editor.probe = None;
             if let Some(form) = editor.draft.as_mut() {
                 f(form, value.to_owned());
             }
-        })
+        });
+        changed.update(|n| *n += 1);
     }
 }
 
-fn with_parsed_server_draft(ui: &Ui, on_ok: impl FnOnce(&Ui, Option<String>, String, McpServer)) {
-    let parsed = {
-        let workspace = ui.workspace.borrow();
-        let server_id = match &workspace.registry.page {
-            Page::Server(id) => Some(id.clone()),
-            Page::Library => None,
-        };
-        workspace.registry.draft.as_ref().map(|draft| {
-            let name = if draft.name.trim().is_empty() {
-                "Unnamed server".to_owned()
-            } else {
-                draft.name.trim().to_owned()
-            };
-            (server_id, name, draft.server())
-        })
-    };
-    if let Some((server_id, name, result)) = parsed {
-        match result {
-            Ok(server) => on_ok(ui, server_id, name, server),
-            Err(err) => record_probe_error(ui, name, err),
-        }
-    }
-}
-
-fn mapping_rows(ui: &Ui, items: &[(String, String)], http: bool) -> impl IntoElement + use<> {
+fn mapping_rows(
+    ui: &Ui,
+    changed: Signal<u64>,
+    items: &[(String, String)],
+    http: bool,
+) -> impl IntoElement + use<> {
     use nsh_base::{table, table_body, table_cell, table_head, table_header, table_row};
 
     let title = if http { "Headers" } else { "Environment" };
@@ -99,10 +83,12 @@ fn mapping_rows(ui: &Ui, items: &[(String, String)], http: bool) -> impl IntoEle
                 let ui = ui.clone();
                 ui::mapping_input(label, value, placeholder, is_new_row, move |value: &str| {
                     let complete = ui.edit_registry_text(|editor| {
+                        editor.probe = None;
                         editor.draft.as_mut().is_some_and(|form| {
                             form.update_mapping(http, index, column, value.to_owned())
                         })
                     });
+                    changed.update(|n| *n += 1);
                     ready.set(complete);
                 })
             };
@@ -132,6 +118,7 @@ fn mapping_rows(ui: &Ui, items: &[(String, String)], http: bool) -> impl IntoEle
                                 let remove = remove.clone();
                                 ui::remove_mapping(index, move || {
                                     remove.edit(|w| {
+                                        w.registry.probe = None;
                                         if let Some(form) = w.registry.draft.as_mut() {
                                             form.mapping_rows_mut(http).remove(index);
                                         }
@@ -144,11 +131,13 @@ fn mapping_rows(ui: &Ui, items: &[(String, String)], http: bool) -> impl IntoEle
                             let ui = add.clone();
                             ui::add_mapping(ready, move || {
                                 let added = ui.edit_registry_text(|editor| {
+                                    editor.probe = None;
                                     editor
                                         .draft
                                         .as_mut()
                                         .is_some_and(|form| form.add_mapping(http))
                                 });
+                                changed.update(|n| *n += 1);
                                 if added {
                                     count.update(|count| *count += 1);
                                 }
@@ -178,10 +167,16 @@ fn mapping_rows(ui: &Ui, items: &[(String, String)], http: bool) -> impl IntoEle
                         .text_color(|| theme().muted_foreground),
                 ),
         )
+        .child(
+            text("Enter variable names only. Keep secret values in the environment.")
+                .text_xs()
+                .text_color(ui::muted_foreground),
+        )
         .child(table().accessibility_label(title).child(header).child(body))
 }
 
 pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl IntoElement + use<> {
+    let changed = signal(0u64);
     let breadcrumb_name = if form.name.trim().is_empty() {
         "Unnamed server".to_owned()
     } else {
@@ -206,12 +201,17 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
                 .flex_1()
                 .min_w_0()
                 .gap(px(2.0))
+                .child(
+                    text("Edit name and description")
+                        .text_xs()
+                        .text_color(ui::muted_foreground),
+                )
                 .child(ui::inline_header_input(
                     "Name",
                     form.name.clone(),
                     "Server name",
                     true,
-                    update_field(ui, |f, v| f.name = v),
+                    update_field(ui, changed, |f, v| f.name = v),
                     || (),
                     || (),
                 ))
@@ -220,7 +220,7 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
                     form.description.clone(),
                     "Add a description",
                     false,
-                    update_field(ui, |f, v| f.description = v),
+                    update_field(ui, changed, |f, v| f.description = v),
                     || (),
                     || (),
                 )),
@@ -244,17 +244,17 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
                         form.endpoint.clone(),
                         "https://example.com/mcp",
                         Some(McpTransportType::Http),
-                        update_field(ui, |f, v| f.endpoint = v),
+                        update_field(ui, changed, |f, v| f.endpoint = v),
                     ))
                     .child(ui::inline_row_field(
-                        "Bearer Token",
+                        "Bearer token variable",
                         form.bearer.clone(),
                         "Environment variable name",
                         None,
-                        update_field(ui, |f, v| f.bearer = v),
+                        update_field(ui, changed, |f, v| f.bearer = v),
                     )),
             )
-            .child(mapping_rows(ui, &form.headers, true));
+            .child(mapping_rows(ui, changed, &form.headers, true));
     } else {
         card = card
             .child(
@@ -268,7 +268,7 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
                     .child(ui::command_input(
                         "Command and arguments",
                         form.command_line.clone(),
-                        update_field(ui, |form, value| form.command_line = value),
+                        update_field(ui, changed, |form, value| form.command_line = value),
                     ))
                     .child(
                         text("Quote arguments that contain spaces.")
@@ -276,7 +276,7 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
                             .text_color(|| theme().muted_foreground),
                     ),
             )
-            .child(mapping_rows(ui, &form.env, false));
+            .child(mapping_rows(ui, changed, &form.env, false));
     }
 
     let mut content = view().px(px(28.0)).pt_5().pb_5().gap(px(14.0)).min_w_0();
@@ -292,23 +292,26 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
         );
     }
     content = content.child(breadcrumb).child(header);
-    if let Some(probe_state) = &editor.probe {
-        content = content.child(probe_banner(
-            probe_state,
-            Some(&form.name),
-            Some(ui.clone()),
-        ));
-    }
-    content = content.child(card);
+    let results = ui.clone();
+    content = content
+        .child(dynamic(move || {
+            changed.get();
+            let workspace = results.workspace.borrow();
+            view().child(workspace.registry.probe.as_ref().map(probe_banner))
+        }))
+        .child(card);
 
     let cancel = ui.clone();
-    let inspect_ui = ui.clone();
-    let check_ui = ui.clone();
-    let save = ui.clone();
-    let checking = editor.probe.as_ref().is_some_and(|p| p.running);
+    let controls = ui.clone();
+    let guidance = if form.transport == McpTransportType::Http {
+        "Testing contacts this endpoint without saving."
+    } else {
+        "Testing runs this command without saving."
+    };
     let footer = view()
         .flex_shrink_0()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap_3()
         .px(px(28.0))
@@ -316,82 +319,112 @@ pub(super) fn server_page(ui: &Ui, editor: &Editor, form: &ServerForm) -> impl I
         .border_t_1()
         .border_color(ui::border)
         .bg(ui::card_surface)
-        .child(ui::warning_icon())
         .child(
-            text("Keep secrets out of commands, arguments, and endpoints.")
+            text(guidance)
                 .flex_1()
                 .text_size(px(12.5))
-                .text_color(|| theme().muted_foreground),
+                .text_color(ui::muted_foreground),
         )
         .child(ui::secondary_button("Cancel", move || {
             cancel.edit(|w| w.request(Destination::Registry(Page::Library)))
         }))
-        .child(
-            nsh_base::button()
-                .app_class(ui::PRESSABLE)
-                .h(px(34.0))
-                .px(px(14.0))
+        .child(dynamic(move || {
+            changed.get();
+            let workspace = controls.workspace.borrow();
+            let editor = &workspace.registry;
+            let dirty = editor.dirty();
+            let running = matches!(editor.probe, Some(ProbeState::Running(_)));
+            let save = controls.clone();
+            let test = controls.clone();
+            view()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
-                .rounded_md()
-                .border_1()
-                .border_color(ui::border)
-                .bg(ui::card_surface)
-                .text_color(ui::primary)
-                .on_press(move || {
-                    with_parsed_server_draft(&inspect_ui, |ui, server_id, name, server| {
-                        mcp_inspector::open(
-                            ui,
-                            mcp_inspector::Origin::Server,
-                            server_id,
-                            name,
-                            server,
-                        );
-                    });
-                })
-                .child(ui::inspect_icon(14.0))
+                .gap_2()
+                .child(dirty.then(|| {
+                    text("Unsaved changes")
+                        .text_xs()
+                        .text_color(ui::muted_foreground)
+                }))
                 .child(
-                    text("Inspect")
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD),
-                ),
-        )
-        .child(
-            nsh_base::button()
-                .app_class(ui::PRESSABLE)
-                .disabled(checking)
-                .h(px(34.0))
-                .px(px(14.0))
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .border_1()
-                .border_color(ui::border)
-                .bg(ui::card_surface)
-                .text_color(ui::primary)
-                .on_press(move || {
-                    with_parsed_server_draft(&check_ui, |ui, server_id, name, server| {
-                        start_probe(ui, server_id, name, server);
-                    });
-                })
-                .child(
-                    text(if checking { "Checking…" } else { "Check" })
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD),
-                ),
-        )
-        .child(ui::primary_button(
-            "Save",
-            editor.stale || editor.snapshot.is_none(),
-            move || {
-                save.edit(|w| {
-                    if w.registry.save_server() {
-                        w.prune_health();
-                    }
-                })
-            },
-        ));
+                    nsh_base::button()
+                        .app_class(ui::PRESSABLE)
+                        .test_id("test-connection")
+                        .disabled(running)
+                        .h(px(34.0))
+                        .px_3()
+                        .rounded_md()
+                        .justify_center()
+                        .border_1()
+                        .border_color(ui::border)
+                        .bg(ui::card_surface)
+                        .on_press(move || start_probe(&test))
+                        .child(
+                            text(if running {
+                                "Testing…"
+                            } else {
+                                "Test connection"
+                            })
+                            .text_size(px(13.0)),
+                        ),
+                )
+                .child(ui::primary_button(
+                    "Save",
+                    !dirty || editor.stale || editor.snapshot.is_none(),
+                    move || {
+                        save.edit(|w| {
+                            if w.registry.dirty() && w.registry.save_server() {
+                                w.prune_health();
+                            }
+                        })
+                    },
+                ))
+        }));
+
+    let server_id = match &editor.page {
+        Page::Server(id) => id.as_str(),
+        Page::Library => "",
+    };
+    let usage_summary = ui.usage.get();
+    let matching_projects = usage_summary
+        .projects_for(agent_env::ResourceKind::McpServer, server_id)
+        .to_vec();
+    let preset_refs = crate::usage::registry_preset_references(
+        editor.registry(),
+        agent_env::ResourceKind::McpServer,
+        server_id,
+    );
+    let mut usage_card = ui::section_card("Usage").child(ui::kv_row(
+        "Recent projects",
+        136.0,
+        usage_summary.label(agent_env::ResourceKind::McpServer, server_id),
+    ));
+    if !matching_projects.is_empty() {
+        let mut links = view().flex_row().flex_wrap().items_center().gap_2();
+        for proj in matching_projects {
+            let nav_ui = ui.clone();
+            let root = proj.root.clone();
+            links = links.child(ui::secondary_button(proj.label, move || {
+                nav_ui.edit(|w| w.request(Destination::Project(root.clone())));
+            }));
+        }
+        usage_card = usage_card.child(ui::kv_custom_row("Matches", 136.0, false, links));
+    }
+    if !preset_refs.is_empty() {
+        let mut pills = view().flex_row().flex_wrap().items_center().gap_2();
+        for (preset_id, preset_name) in preset_refs {
+            let nav_ui = ui.clone();
+            pills = pills.child(ui::secondary_button(preset_name, move || {
+                nav_ui.edit(|w| w.request(Destination::Preset(preset_id.clone())));
+            }));
+        }
+        usage_card = usage_card.child(ui::kv_custom_row("Registry presets", 136.0, false, pills));
+    }
+    usage_card = usage_card.child(
+        text(usage_summary.advisory_note())
+            .text_size(px(11.5))
+            .text_color(ui::muted_foreground),
+    );
+    content = content.child(usage_card);
 
     view()
         .flex_1()

@@ -115,6 +115,18 @@ fn server_card(
             );
         }
     }
+    let usage_label = {
+        let usage = ui.usage.get();
+        (usage.checked_projects > 0 || usage.has_unknown())
+            .then(|| usage.label(agent_env::ResourceKind::McpServer, id))
+    };
+    if let Some(label) = usage_label {
+        footer = footer.child(
+            text(label)
+                .text_size(px(11.5))
+                .text_color(|| theme().muted_foreground),
+        );
+    }
     footer = footer.child(view().flex_1());
     if let Some(meta) = meta {
         footer = footer.child(
@@ -189,6 +201,7 @@ fn server_card(
         ));
 
     view()
+        .test_id(&format!("server-card/{id}"))
         .key(id.to_owned())
         .flex_1()
         .min_w_0()
@@ -288,50 +301,70 @@ pub(super) fn library_body(
                 ),
         );
     }
-    let header = header
-        .child(
-            nsh_base::button()
-                .app_class(ui::PRESSABLE)
-                .h(px(34.0))
-                .px(px(14.0))
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .rounded_md()
-                .border_1()
-                .border_color(ui::border)
-                .bg(ui::card_surface)
-                .on_press(move || {
-                    add_http_ui.edit(|w| w.registry.add_server(McpTransportType::Http))
-                })
-                .child(ui::transport_svg(McpTransportType::Http, 14.0))
-                .child(
-                    text("Add HTTP server")
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM),
-                ),
-        )
-        .child(
-            nsh_base::button()
-                .app_class(ui::PRESSABLE)
-                .h(px(34.0))
-                .px(px(14.0))
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .rounded_md()
-                .bg(ui::primary)
-                .text_color(ui::primary_foreground)
-                .on_press(move || {
-                    add_stdio_ui.edit(|w| w.registry.add_server(McpTransportType::Stdio))
-                })
-                .child(ui::transport_svg(McpTransportType::Stdio, 14.0))
-                .child(
-                    text("Add stdio server")
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD),
-                ),
-        );
+    let header = header.child(
+        nsh_base::menu()
+            .align(nsh_core::overlay::Align::End)
+            .margin(px(8.0))
+            .offset(px(4.0))
+            .popup_style(|style| {
+                style
+                    .p_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(ui::border)
+                    .bg(ui::card_surface)
+                    .shadow_md()
+            })
+            .trigger(
+                nsh_base::button()
+                    .test_id("mcp-add-server")
+                    .app_class(ui::PRESSABLE)
+                    .h(px(34.0))
+                    .px(px(14.0))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .rounded_md()
+                    .bg(ui::primary)
+                    .text_color(ui::primary_foreground)
+                    .child(ui::plus_icon(14.0))
+                    .child(
+                        text("Add server")
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
+            )
+            .child(
+                nsh_base::menu_item()
+                    .app_class(ui::PRESSABLE)
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py(px(6.0))
+                    .rounded_sm()
+                    .on_select(move || {
+                        add_stdio_ui.edit(|w| w.registry.add_server(McpTransportType::Stdio))
+                    })
+                    .child(ui::transport_svg(McpTransportType::Stdio, 14.0))
+                    .child(text("Add stdio server").text_size(px(13.0))),
+            )
+            .child(
+                nsh_base::menu_item()
+                    .app_class(ui::PRESSABLE)
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py(px(6.0))
+                    .rounded_sm()
+                    .on_select(move || {
+                        add_http_ui.edit(|w| w.registry.add_server(McpTransportType::Http))
+                    })
+                    .child(ui::transport_svg(McpTransportType::Http, 14.0))
+                    .child(text("Add HTTP server").text_size(px(13.0))),
+            ),
+    );
 
     let stdio_count = registry
         .mcp_servers

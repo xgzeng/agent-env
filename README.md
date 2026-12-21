@@ -58,7 +58,7 @@ and review any remaining requests for confirmation.
 
 ## Configure the per-user registry (optional)
 
-Open **MCP Library** in the desktop sidebar and choose **Add stdio server**
+Open **MCP Servers** in the desktop sidebar and choose **Add stdio server**
 or **Add HTTP server**. The app creates a named entry and opens its editor.
 Replace the placeholder command or endpoint. The plus button beside **Presets** creates an empty unified preset. Open it and use
 the **Enabled** switches to add skills and MCP servers. The editor stores these definitions
@@ -100,8 +100,11 @@ project keeps those members even if the registry preset changes or disappears.
 Review additions and removals with `agent-env preset list`, then run
 `agent-env preset enable Research` again to accept the changes.
 
-MCP deployment supports Codex and Claude Code on Linux and macOS, and
-Google Antigravity CLI on Linux. [Compatibility matrix](docs/02_DESIGN.md#94-target-verification-and-open-design-work)
+MCP deployment supports Codex, Claude Code, and Antigravity CLI (`agy`) on
+Linux and macOS. Antigravity CLI supports plain stdio and unauthenticated
+Streamable HTTP definitions (verified on both Linux and macOS); credential
+references remain unsupported for `agy`. Antigravity IDE support is deferred.
+[Compatibility matrix](docs/02_DESIGN.md#94-target-verification-and-open-design-work)
 
 ## Documentation
 

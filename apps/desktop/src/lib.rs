@@ -4,14 +4,18 @@ mod dialogs;
 mod inspector;
 mod library;
 mod mcp_inspector;
+mod paths;
+mod presentation;
 mod presets;
 #[cfg(test)]
 #[path = "project/tests.rs"]
 mod project_tests;
 mod registry;
+mod review_diff;
 mod sidebar;
 mod skills;
 mod ui;
+mod usage;
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -29,11 +33,12 @@ use nsh_core::desktop::WindowAttributes;
 use nsh_core::element::desktop::{
     cancel_quit_request, current_window, on_quit_request, quit, window,
 };
+use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 use nsh_core::storage::Storage;
 use ui::{
-    PRESSABLE, agent_toggle, border, card_surface, divider, project_mark, secondary_button,
-    selection_mark, styled_tooltip, workspace_surface,
+    PRESSABLE, agent_toggle, border, card_surface, divider, project_mark, selection_mark,
+    styled_tooltip, workspace_surface,
 };
 
 #[native_module("agent-env/native")]
@@ -59,7 +64,7 @@ pub(crate) enum ProjectPrompt {
 
 pub(crate) enum RegistryPrompt {
     Discard(Destination),
-    Delete(registry::Delete, String),
+    Delete(registry::Delete, registry::Deletion),
     Missing(agent_env::ResourceKind, BTreeSet<String>),
 }
 
@@ -94,6 +99,7 @@ pub(crate) struct Workspace {
     preset_import_notice: Option<String>,
     pub(crate) health: HealthMonitor,
     health_polling: bool,
+    pub(crate) usage_cache: usage::UsageCache,
 }
 
 impl Workspace {
@@ -229,10 +235,44 @@ impl Workspace {
 
     pub(crate) fn confirm_registry_delete(&mut self, item: registry::Delete) {
         if self.registry_prompt.is_none()
-            && let Some(message) = self.registry.delete_message(&item)
+            && self.prompt.is_none()
+            && !self.registry.stale
+            && let Some(preview) = self.registry.deletion(&item)
         {
-            self.registry_prompt = Some(RegistryPrompt::Delete(item, message));
+            self.registry_prompt = Some(RegistryPrompt::Delete(item, preview));
         }
+    }
+
+    pub(crate) fn commit_registry_delete(&mut self) -> bool {
+        let Some(RegistryPrompt::Delete(item, preview)) = &self.registry_prompt else {
+            return false;
+        };
+        if !preview.references.is_empty() {
+            return false;
+        }
+        let item = item.clone();
+        // A changed target or newly dirty draft needs fresh consent. Snapshot::save
+        // separately checks the files and server references under the registry lock.
+        let unchanged = self.registry.deletion(&item).as_ref() == Some(preview);
+        self.registry_prompt = None;
+        if !unchanged || !self.registry.delete(&item) {
+            self.message =
+                "The definition could not be deleted. Reload the registry and review it again."
+                    .into();
+            return false;
+        }
+        match item {
+            registry::Delete::Server(id) => self.health.invalidate(&id),
+            registry::Delete::Preset(id) => {
+                let from_preset = self.is_skills()
+                    && matches!(&self.skills.page,
+                    skills::Page::Skill { origin: skills::Origin::Preset(key), .. } if key == &id);
+                if self.active_preset_id() == Some(id.as_str()) || from_preset {
+                    self.navigate(Destination::Presets);
+                }
+            }
+        }
+        true
     }
 
     pub(crate) fn apply(&mut self, request: Request) {
@@ -264,7 +304,10 @@ impl Workspace {
 
     fn handle_apply(&mut self, result: Result<ApplyOutcome, String>) {
         match result {
-            Ok(ApplyOutcome::Applied) => self.message.clear(),
+            Ok(ApplyOutcome::Applied) => {
+                self.message.clear();
+                self.usage_cache.invalidate();
+            }
             Ok(ApplyOutcome::Confirm(confirmation)) => {
                 self.prompt = Some(ProjectPrompt::Apply(confirmation))
             }
@@ -274,6 +317,69 @@ impl Workspace {
 
     pub(crate) fn cancel(&mut self) {
         self.prompt = None;
+    }
+
+    /// Refreshes the active project from disk without applying any repairs.
+    ///
+    /// Preserves current filters/route, invalidates obsolete health entries, and routes a
+    /// disappeared manifest through the initialization open guard without writing to disk.
+    pub(crate) fn refresh_active_project(&mut self) {
+        let Some(root) = self.project().map(|p| p.root().to_path_buf()) else {
+            return;
+        };
+        match Manifest::exists_in(&root) {
+            Ok(false) => {
+                self.prompt = Some(ProjectPrompt::Initialize(root));
+                self.prune_health();
+                return;
+            }
+            Err(err) => {
+                self.message = err.to_string();
+                return;
+            }
+            Ok(true) => {}
+        }
+        if let Some(project) = self.project_mut() {
+            self.message = project.refresh().err().unwrap_or_default();
+        }
+        self.usage_cache.invalidate();
+        self.prune_health();
+    }
+
+    /// Saves the active dirty registry/preset draft for a Discard prompt and navigates once on success.
+    ///
+    /// Returns `true` when the save succeeded and navigation ran; returns `false` when save failed,
+    /// keeping the draft intact and staying on the current page.
+    pub(crate) fn save_and_continue_discard(&mut self) -> bool {
+        let Some(RegistryPrompt::Discard(destination)) = self.registry_prompt.take() else {
+            return false;
+        };
+        let saved = if self.is_preset() {
+            self.commit_preset_fields();
+            !self.registry.preset_dirty()
+        } else {
+            let ok = self.registry.save_server();
+            if ok {
+                self.prune_health();
+            }
+            ok
+        };
+        if saved {
+            self.usage_cache.invalidate();
+            self.navigate(destination);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Discards the active dirty draft and navigates to the pending destination.
+    pub(crate) fn discard_and_continue(&mut self) -> bool {
+        let Some(RegistryPrompt::Discard(destination)) = self.registry_prompt.take() else {
+            return false;
+        };
+        self.navigate(destination);
+        true
     }
 
     fn open(&mut self, path: PathBuf) {
@@ -307,6 +413,7 @@ impl Workspace {
                 self.registry.open(registry::Page::Library);
                 self.mcp_inspector = None;
                 self.preset_import_notice = None;
+                self.usage_cache.invalidate();
                 self.message = save_recent_projects(&self.recent).err().unwrap_or_default();
             }
             Err(e) => self.message = e,
@@ -328,9 +435,6 @@ impl Workspace {
             return;
         }
         self.recent = recent;
-        if self.project().is_some_and(|project| project.root() == path) {
-            self.route = ActiveRoute::Empty;
-        }
         self.message.clear();
     }
 
@@ -384,7 +488,10 @@ pub(crate) struct Ui {
     pub inspector_query: Signal<String>,
     pub inspector_expanded: Signal<BTreeSet<String>>,
     pub theme_pref: Signal<ui::ThemePreference>,
+    pub usage: Signal<usage::UsageSummary>,
     pub add_preset: ElementRef,
+    pub preset_row: ElementRef,
+    pub preset_menu_origin: Signal<Option<String>>,
     owner: Owner,
 }
 
@@ -466,7 +573,9 @@ impl Ui {
         self.set_timeout(Duration::from_millis(50), move || {
             let done = slot.lock().ok().and_then(|mut guard| guard.take());
             if let Some(value) = done {
-                ui.edit(move |w| on_done(w, value));
+                if still_active(&ui.workspace.borrow()) {
+                    ui.edit(move |w| on_done(w, value));
+                }
             } else if still_active(&ui.workspace.borrow()) {
                 ui.poll_slot(slot, still_active, on_done);
             }
@@ -509,6 +618,29 @@ impl Ui {
         });
     }
 
+    pub(crate) fn ensure_usage_loaded(&self) {
+        let scan = {
+            let mut w = self.workspace.borrow_mut();
+            let Some(gen_id) = w.usage_cache.begin_scan() else {
+                return;
+            };
+            let roots = w.recent.clone();
+            let reg = w.registry.registry().cloned();
+            (gen_id, roots, reg)
+        };
+        let (gen_id, roots, reg) = scan;
+        let usage_sig = self.usage;
+        self.spawn_blocking(
+            move || usage::scan_recent_usage(&roots, reg.as_ref()),
+            move |_| true,
+            move |w, summary| {
+                if w.usage_cache.finish_scan(gen_id, summary.clone()) {
+                    usage_sig.set(summary);
+                }
+            },
+        );
+    }
+
     pub(crate) fn edit(&self, f: impl FnOnce(&mut Workspace)) {
         let mut state = self.workspace.borrow_mut();
         let previous = state.project().map(|p| p.root().to_owned());
@@ -521,6 +653,7 @@ impl Ui {
         }
         self.revision.update(|n| *n += 1);
         self.ensure_health_polling();
+        self.ensure_usage_loaded();
     }
 
     pub(crate) fn edit_registry_text<T>(
@@ -637,41 +770,73 @@ fn project_page(ui: &Ui, p: &Project, health: &HealthMonitor) -> impl IntoElemen
                         .text_size(px(24.0))
                         .font_weight(FontWeight::SEMIBOLD),
                 )
-                .child(
-                    text(p.root().display().to_string())
-                        .text_size(px(13.0))
-                        .truncate()
-                        .text_color(|| theme().muted_foreground),
-                ),
+                .child(paths::row("project path", p.root(), None)),
         );
-    if p.reload_required() {
-        header = header.child(secondary_button("Reload", move || {
-            refresh.edit(|w| {
-                if let Some(p) = w.project_mut() {
-                    w.message = p.refresh().err().unwrap_or_default();
-                }
-                w.prune_health();
+    let refresh_label = if p.reload_required() {
+        "Reload"
+    } else {
+        "Refresh"
+    };
+    header = header.child(
+        button()
+            .test_id("project-refresh")
+            .app_class(PRESSABLE)
+            .h(px(34.0))
+            .px(px(12.0))
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .rounded_md()
+            .border_1()
+            .border_color(border)
+            .bg(card_surface)
+            .on_press(move || {
+                refresh.edit(Workspace::refresh_active_project);
             })
-        }));
-    }
+            .child(ui::refresh_icon(13.0))
+            .child(
+                text(refresh_label)
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM),
+            ),
+    );
     let mut body = view()
         .px(px(28.0))
         .py_5()
         .gap(px(14.0))
         .child(ui::breadcrumb(ui, "Projects", folder_name(p.root())))
         .child(header);
-    for warning in &p.status().warnings {
-        body = body.child(text(warning.clone()));
-    }
-    for blocker in &p.status().hard_blockers {
-        body = body.child(text(blocker.to_string()));
-    }
     if p.reload_required() {
+        for warning in &p.status().warnings {
+            body = body.child(text(warning.clone()));
+        }
+        for blocker in &p.status().hard_blockers {
+            body = body.child(text(blocker.to_string()));
+        }
         return view().flex_1().child(body);
     }
 
+    let rows = p.items();
+    let presentation = presentation::ProjectPresentation::from_project(p, &rows, health);
+    for warning in &p.status().warnings {
+        if !presentation.represents_header_warning(warning) {
+            body = body.child(text(warning.clone()));
+        }
+    }
+    for blocker in &p.status().hard_blockers {
+        let msg = blocker.to_string();
+        if !presentation.represents_header_warning(&msg) {
+            body = body.child(text(msg));
+        }
+    }
+
     let has_agents = !p.state().agents.is_empty();
-    let mut agents = view().flex_row().flex_wrap().items_center().gap_1();
+    let mut agents = view().flex_row().flex_wrap().items_center().gap_2().child(
+        text("Agents")
+            .text_size(px(12.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(|| theme().muted_foreground),
+    );
     for agent in &p.state().agents {
         let key = &agent.key;
         let enabled = !agent.project_disabled;
@@ -694,13 +859,20 @@ fn project_page(ui: &Ui, p: &Project, health: &HealthMonitor) -> impl IntoElemen
     if has_agents {
         git_controls = git_controls.child(view().w(px(1.0)).h(px(22.0)).bg(divider));
     }
-    git_controls = git_controls.child(choice(
-        ui,
-        "Git ignore skills",
-        "Automatically add agent-env managed skill symlinks and config files to this project's .gitignore.",
-        manifest.gitignore,
-        Request::set_gitignore(!manifest.gitignore),
-    ));
+    git_controls = git_controls
+        .child(
+            text("Git")
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(choice(
+            ui,
+            "Git ignore skills",
+            "Automatically add agent-env managed skill symlinks and config files to this project's .gitignore.",
+            manifest.gitignore,
+            Request::set_gitignore(!manifest.gitignore),
+        ));
     let mut settings = view()
         .flex_row()
         .flex_wrap()
@@ -720,6 +892,125 @@ fn project_page(ui: &Ui, p: &Project, health: &HealthMonitor) -> impl IntoElemen
     body = body.child(settings).child(library::panel(ui, p, health));
 
     view().flex_1().child(scroll().flex_1().child(body))
+}
+
+fn catalog_count_label(available: Option<usize>, singular: &str, plural_noun: &str) -> String {
+    match available {
+        Some(count) => ui::plural(count, singular, plural_noun),
+        None => "Unavailable".to_owned(),
+    }
+}
+
+fn empty_workspace(ui: &Ui, state: &Workspace) -> impl IntoElement + use<> {
+    let open_ui = ui.clone();
+    let skills_count = state.skills.catalog().map(|c| c.skills.len());
+    let servers_count = state.registry.registry().map(|r| r.mcp_servers.len());
+    let presets_count = state.registry.registry().map(|r| r.presets.len());
+
+    let mut card = view()
+        .test_id("empty-workspace")
+        .w(px(540.0))
+        .max_w(percentage(0.92))
+        .p_6()
+        .gap_4()
+        .rounded_lg()
+        .border_1()
+        .border_color(border)
+        .bg(card_surface)
+        .child(
+            view()
+                .gap_1()
+                .child(
+                    text("Open a project to view its Resources.")
+                        .text_size(px(18.0))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(
+                    text("Choose a project folder or jump directly to your shared libraries.")
+                        .text_size(px(13.0))
+                        .text_color(|| theme().muted_foreground),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(ui::primary_button("Open project…", false, move || {
+                    let ui = open_ui.clone();
+                    spawn(async move {
+                        if let Ok(Some(paths)) =
+                            pick_paths(OpenDialog::folders().button_label("Open Project")).await
+                            && let Some(path) = paths.into_iter().next()
+                        {
+                            ui.edit(|w| w.request(Destination::Project(path)));
+                        }
+                    });
+                })),
+        );
+
+    if !state.recent.is_empty() {
+        let mut recents = view().gap_2().child(
+            text("Recent projects")
+                .text_size(px(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(|| theme().muted_foreground),
+        );
+        let mut chips = view().flex_row().flex_wrap().items_center().gap_2();
+        for path in state.recent.iter().take(6) {
+            let nav_ui = ui.clone();
+            let target = path.clone();
+            chips = chips.child(ui::secondary_button(folder_name(path), move || {
+                nav_ui.edit(|w| w.request(Destination::Project(target.clone())));
+            }));
+        }
+        recents = recents.child(chips);
+        card = card.child(recents);
+    }
+
+    let skills_ui = ui.clone();
+    let servers_ui = ui.clone();
+    let presets_ui = ui.clone();
+    let summary_row = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(ui::secondary_button(
+            format!(
+                "Skills · {}",
+                catalog_count_label(skills_count, "skill", "skills")
+            ),
+            move || {
+                skills_ui.edit(|w| w.request(Destination::Skills(skills::Page::Library)));
+            },
+        ))
+        .child(ui::secondary_button(
+            format!(
+                "MCP Servers · {}",
+                catalog_count_label(servers_count, "server", "servers")
+            ),
+            move || {
+                servers_ui.edit(|w| w.request(Destination::Registry(registry::Page::Library)));
+            },
+        ))
+        .child(ui::secondary_button(
+            format!(
+                "Presets · {}",
+                catalog_count_label(presets_count, "preset", "presets")
+            ),
+            move || {
+                presets_ui.edit(|w| w.request(Destination::Presets));
+            },
+        ));
+    card = card.child(summary_row);
+
+    view()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .p_6()
+        .child(card)
 }
 
 fn workspace(ui: &Ui) -> impl IntoElement + use<> {
@@ -751,12 +1042,7 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
                 ));
             }
             ActiveRoute::Preset(id) => {
-                right = right.child(presets::detail_page(
-                    ui,
-                    &state.registry,
-                    state.skills.catalog(),
-                    id,
-                ));
+                right = right.child(presets::detail_page(ui, &state.registry, id));
             }
             ActiveRoute::Skills => {
                 right = right.child(skills::page(ui, &state.skills, state.registry.registry()));
@@ -788,25 +1074,9 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
                             })),
                     );
                 }
-                right = right.child(
-                    view()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .child(text("Open a project to view its Library.")),
-                );
+                right = right.child(empty_workspace(ui, &state));
             }
         }
-    }
-
-    if let Some(confirmation) = &state.prompt {
-        right = right.child(dialogs::apply_prompt(ui, &state, confirmation));
-    }
-    if let Some(prompt) = &state.registry_prompt {
-        right = right.child(dialogs::registry_prompt(ui, prompt));
-    }
-    if let Some(session) = &state.preset_import {
-        right = right.child(presets::import_dialog(ui, &state, session));
     }
 
     let key_ui = ui.clone();
@@ -826,7 +1096,19 @@ fn workspace(ui: &Ui) -> impl IntoElement + use<> {
     if sidebar_visible {
         root = root.child(sidebar::view(ui, &state));
     }
-    root.child(right)
+    root = root.child(right);
+
+    // Mount modal dialogs above the entire window so the backdrop dims the sidebar too.
+    if let Some(confirmation) = &state.prompt {
+        root = root.child(dialogs::apply_prompt(ui, &state, confirmation));
+    }
+    if let Some(prompt) = &state.registry_prompt {
+        root = root.child(dialogs::registry_prompt(ui, prompt));
+    }
+    if let Some(session) = &state.preset_import {
+        root = root.child(presets::import_dialog(ui, &state, session));
+    }
+    root
 }
 
 /// Root window for the native desktop app.
@@ -856,9 +1138,13 @@ pub fn App() -> impl IntoElement + use<> {
         inspector_query: signal(String::new()),
         inspector_expanded: signal(BTreeSet::new()),
         theme_pref: signal(saved_theme),
+        usage: signal(usage::UsageSummary::default()),
         add_preset: element_ref(),
+        preset_row: element_ref(),
+        preset_menu_origin: signal(None),
         owner: Owner::current(),
     };
+    ui.ensure_usage_loaded();
     let quit_ui = ui.clone();
     on_quit_request(move || {
         cancel_quit_request();
@@ -1027,5 +1313,78 @@ mod tests {
             Some(Availability::Available)
         );
         assert!(ws.health.get("disabled_srv", &disabled_conn).is_none());
+    }
+
+    #[test]
+    fn refresh_active_project_detects_disk_edits_and_handles_missing_manifest_without_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("proj");
+        let skill_src = temp.path().join("skill-a");
+        let reg_dir = temp.path().join("reg");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&skill_src).unwrap();
+        std::fs::write(skill_src.join("SKILL.md"), "original").unwrap();
+
+        let catalog = agent_env::registry::Registry {
+            skills: agent_env::registry::Registry::index_skills([agent_env::skill::Skill {
+                name: "skill-a".into(),
+                path: skill_src,
+                description: None,
+                tags: vec![],
+                source_type: None,
+                source_ref: None,
+            }]),
+            ..agent_env::registry::Registry::default()
+        };
+        let mut project = Project::with_registry(&root, catalog, reg_dir).unwrap();
+        let req = Request::batch([
+            Request::disable_agents(["codex", "claude_code", "antigravity"]),
+            project.item_request(agent_env::ResourceKind::Skill, "skill-a".into(), true),
+        ]);
+        let ApplyOutcome::Confirm(confirm) = project.apply(req).unwrap() else {
+            panic!("expected init confirmation");
+        };
+        assert!(matches!(
+            project.confirm(confirm).unwrap(),
+            ApplyOutcome::Applied
+        ));
+
+        let mut ws = Workspace {
+            route: ActiveRoute::Project {
+                project: Box::new(project),
+                detail: None,
+            },
+            ..Workspace::default()
+        };
+
+        // Edit deployed skill on disk; refresh detects modification without applying repair.
+        let local_file = root.join(".agents/skills/skill-a/SKILL.md");
+        std::fs::write(&local_file, "edited-on-disk").unwrap();
+        ws.refresh_active_project();
+        assert_eq!(
+            std::fs::read_to_string(&local_file).unwrap(),
+            "edited-on-disk"
+        );
+        assert!(ws.prompt.is_none());
+
+        // Remove manifest; refresh routes through initialization open guard without creating it.
+        std::fs::remove_file(Manifest::path_in(&root)).unwrap();
+        ws.refresh_active_project();
+        assert!(matches!(ws.prompt, Some(ProjectPrompt::Initialize(_))));
+        assert!(!Manifest::path_in(&root).exists());
+    }
+
+    #[test]
+    fn catalog_count_label_distinguishes_unavailable_from_empty() {
+        assert_eq!(catalog_count_label(None, "skill", "skills"), "Unavailable");
+        assert_eq!(catalog_count_label(Some(0), "skill", "skills"), "0 skills");
+        assert_eq!(
+            catalog_count_label(Some(1), "server", "servers"),
+            "1 server"
+        );
+        assert_eq!(
+            catalog_count_label(Some(3), "preset", "presets"),
+            "3 presets"
+        );
     }
 }

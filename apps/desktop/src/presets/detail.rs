@@ -8,7 +8,7 @@ use agent_env::project::items::{PresetData, ProjectItem, ProjectItems};
 use agent_env::registry::Registry;
 use agent_env::registry::editor::PresetMember;
 use agent_env::skill::Skill;
-use nsh_base::{button, theme};
+use nsh_base::{button, checkbox, theme};
 use nsh_core::prelude::*;
 
 use crate::inspector::Detail;
@@ -49,6 +49,19 @@ fn blur_fields(ui: &Ui) -> impl Fn() + 'static {
     }
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct MemberFilter {
+    preset: String,
+    query: String,
+    included: bool,
+}
+
+impl MemberFilter {
+    fn matches(&self, name: &str, selected: bool) -> bool {
+        (!self.included || selected) && name.to_lowercase().contains(&self.query)
+    }
+}
+
 fn header_section(
     ui: &Ui,
     preset_id: &str,
@@ -69,6 +82,11 @@ fn header_section(
                 .flex_1()
                 .min_w_0()
                 .gap(px(2.0))
+                .child(
+                    text("Edit name and description")
+                        .text_xs()
+                        .text_color(ui::muted_foreground),
+                )
                 .child(ui::inline_header_input(
                     "Name",
                     form.name.clone(),
@@ -129,6 +147,7 @@ fn skills_card(
     ui: &Ui,
     editor: &Editor,
     preset_id: &str,
+    filter: &MemberFilter,
     selected_skills: &BTreeSet<String>,
     catalog: Option<&Registry>,
     editable: bool,
@@ -157,7 +176,7 @@ fn skills_card(
     }
     entries.sort_by(|a, b| a.name().cmp(b.name()));
 
-    let enabled_count = entries
+    let included_count = entries
         .iter()
         .filter(|entry| selected_skills.contains(entry.name()))
         .count();
@@ -183,13 +202,13 @@ fn skills_card(
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(ui::pill_badge(
-                    format!("{enabled_count} of {total_count} enabled"),
+                    format!("{included_count} of {total_count} included"),
                     ui::success_surface,
                     ui::success_foreground,
                 ))
                 .child(view().flex_1())
                 .child(
-                    text("Enabled")
+                    text("Included")
                         .text_size(px(12.0))
                         .text_color(|| theme().muted_foreground),
                 ),
@@ -227,10 +246,14 @@ fn skills_card(
         );
     }
 
+    entries.retain(|entry| filter.matches(entry.name(), selected_skills.contains(entry.name())));
+    if entries.is_empty() && total_count > 0 {
+        card = card.child(text("No matching skills.").p_4());
+    }
     let len = entries.len();
     for (idx, entry) in entries.into_iter().enumerate() {
         let skill_name = entry.name().to_owned();
-        let enabled = selected_skills.contains(&skill_name);
+        let included = selected_skills.contains(&skill_name);
         let error_key = format!("skill:{skill_name}");
         let (description, is_missing) = match entry {
             SkillEntry::Available(skill) => (
@@ -265,7 +288,7 @@ fn skills_card(
                     }))
                 });
             })
-            .child(ui::skill_tile(32.0, 16.0, enabled && !is_missing))
+            .child(ui::skill_tile(32.0, 16.0, included && !is_missing))
             .child(
                 view()
                     .flex_1()
@@ -274,12 +297,12 @@ fn skills_card(
                     .child(
                         text(skill_name.clone())
                             .text_size(px(13.5))
-                            .font_weight(if enabled {
+                            .font_weight(if included {
                                 FontWeight::SEMIBOLD
                             } else {
                                 FontWeight::MEDIUM
                             })
-                            .when(!enabled, |t| t.text_color(|| theme().muted_foreground))
+                            .when(!included, |t| t.text_color(|| theme().muted_foreground))
                             .truncate(),
                     )
                     .child(
@@ -297,13 +320,14 @@ fn skills_card(
             );
 
         let mut row = view()
+            .app_class("hover:bg-accent")
             .flex_row()
             .items_center()
             .gap_3()
             .px_4()
             .py_3()
             .bg(move || {
-                if enabled {
+                if included {
                     ui::row_enabled_surface()
                 } else {
                     ui::card_surface()
@@ -326,8 +350,8 @@ fn skills_card(
         row = if editable {
             row.child(ui::enable_switch(
                 &format!("preset-skill/{skill_name}"),
-                format!("Enable skill {skill_name}"),
-                enabled,
+                format!("Include skill {skill_name}"),
+                included,
                 move |value| {
                     event_ui.edit(|w| {
                         w.registry.set_preset_member(
@@ -339,7 +363,7 @@ fn skills_card(
                 },
             ))
         } else {
-            row.child(text(if enabled { "Enabled" } else { "Disabled" }).text_sm())
+            row.child(text(if included { "Included" } else { "Not included" }).text_sm())
         };
 
         card = card.child(row);
@@ -362,16 +386,20 @@ fn mcps_card(
     ui: &Ui,
     editor: &Editor,
     preset_id: &str,
+    filter: &MemberFilter,
     selected_mcps: &BTreeSet<String>,
     editable: bool,
 ) -> impl IntoElement + use<> {
-    let total_count = editor.registry().map_or(0, |r| r.mcp_servers.len());
-    let enabled_count = editor.registry().map_or(0, |r| {
-        r.mcp_servers
-            .keys()
-            .filter(|server_id| selected_mcps.contains(*server_id))
-            .count()
-    });
+    let missing: Vec<_> = selected_mcps
+        .iter()
+        .filter(|key| {
+            editor
+                .registry()
+                .is_none_or(|r| !r.mcp_servers.contains_key(*key))
+        })
+        .collect();
+    let total_count = editor.registry().map_or(0, |r| r.mcp_servers.len()) + missing.len();
+    let included_count = selected_mcps.len();
 
     let mut card = view()
         .rounded_lg()
@@ -393,20 +421,20 @@ fn mcps_card(
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(ui::pill_badge(
-                    format!("{enabled_count} of {total_count} enabled"),
+                    format!("{included_count} of {total_count} included"),
                     ui::stdio_surface,
                     ui::stdio_foreground,
                 ))
                 .child(view().flex_1())
                 .child(
-                    text("Enabled")
+                    text("Included")
                         .text_size(px(12.0))
                         .text_color(|| theme().muted_foreground),
                 ),
         );
 
     if let Some(registry) = editor.registry() {
-        if registry.mcp_servers.is_empty() {
+        if total_count == 0 {
             card = card.child(
                 view().p_4().child(
                     text("Add a server in MCP Library to include it in this preset.")
@@ -417,30 +445,72 @@ fn mcps_card(
         }
         let mut servers: Vec<_> = registry.mcp_servers.iter().collect();
         servers.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name));
+        servers.retain(|(key, server)| filter.matches(&server.name, selected_mcps.contains(*key)));
+        let mut visible = servers.len();
+        for key in missing.into_iter().filter(|key| filter.matches(key, true)) {
+            visible += 1;
+            let target = preset_id.to_owned();
+            let member = key.clone();
+            let event_ui = ui.clone();
+            let mut row = view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .p_4()
+                .bg(ui::warning_badge_surface)
+                .app_class("hover:bg-accent")
+                .child(text(format!("{key} · Missing from MCP library")).flex_1());
+            if editable {
+                row = row.child(ui::enable_switch(
+                    &format!("preset-mcp/{key}"),
+                    format!("Include {key}"),
+                    true,
+                    move |value| {
+                        event_ui.edit(|w| {
+                            w.registry.set_preset_member(
+                                &target,
+                                PresetMember::Mcp(&member),
+                                *value,
+                            )
+                        });
+                    },
+                ));
+            }
+            card = card.child(row);
+            if let Some((error, message)) = &editor.member_error
+                && error == &format!("mcp:{key}")
+            {
+                card = card.child(text(message.clone()).role(AccessibilityRole::Alert));
+            }
+        }
+        if visible == 0 && total_count > 0 {
+            card = card.child(text("No matching servers.").p_4());
+        }
         let len = servers.len();
         for (idx, (server_id, server)) in servers.into_iter().enumerate() {
             let name = server.name.as_str();
-            let enabled = selected_mcps.contains(server_id);
+            let included = selected_mcps.contains(server_id);
             let transport = server.connection.transport();
             let event_ui = ui.clone();
             let target_preset = preset_id.to_owned();
             let item_id = server_id.clone();
             let error_key = format!("mcp:{server_id}");
             let mut row = view()
+                .app_class("hover:bg-accent")
                 .flex_row()
                 .items_center()
                 .gap_3()
                 .px_4()
                 .py_3()
                 .bg(move || {
-                    if enabled {
+                    if included {
                         ui::row_enabled_surface()
                     } else {
                         ui::card_surface()
                     }
                 })
                 .when(idx + 1 < len, |r| r.border_b_1().border_color(ui::divider))
-                .child(ui::transport_tile(transport, 32.0, 16.0, enabled))
+                .child(ui::transport_tile(transport, 32.0, 16.0, included))
                 .child(
                     view()
                         .flex_1()
@@ -449,12 +519,12 @@ fn mcps_card(
                         .child(
                             text(name.to_owned())
                                 .text_size(px(13.5))
-                                .font_weight(if enabled {
+                                .font_weight(if included {
                                     FontWeight::SEMIBOLD
                                 } else {
                                     FontWeight::MEDIUM
                                 })
-                                .when(!enabled, |t| t.text_color(|| theme().muted_foreground))
+                                .when(!included, |t| t.text_color(|| theme().muted_foreground))
                                 .truncate(),
                         )
                         .child(
@@ -464,12 +534,12 @@ fn mcps_card(
                                 .truncate(),
                         ),
                 )
-                .child(ui::transport_badge(transport, enabled));
+                .child(ui::transport_badge(transport, included));
             row = if editable {
                 row.child(ui::enable_switch(
                     &format!("preset-mcp/{server_id}"),
-                    format!("Enable {name}"),
-                    enabled,
+                    format!("Include {name}"),
+                    included,
                     move |value| {
                         event_ui.edit(|w| {
                             w.registry.set_preset_member(
@@ -481,7 +551,7 @@ fn mcps_card(
                     },
                 ))
             } else {
-                row.child(text(if enabled { "Enabled" } else { "Disabled" }).text_sm())
+                row.child(text(if included { "Included" } else { "Not included" }).text_sm())
             };
             card = card.child(row);
             if let Some((key, message)) = &editor.member_error
@@ -503,7 +573,6 @@ fn mcps_card(
 pub(crate) fn page(
     ui: &Ui,
     editor: &Editor,
-    catalog: Option<&Registry>,
     preset_id: &str,
 ) -> impl IntoElement + use<> {
     let mut body = view().px(px(28.0)).py_5().gap(px(14.0)).min_w_0();
@@ -536,10 +605,23 @@ pub(crate) fn page(
     };
 
     let editable = !editor.stale && editor.registry().is_some();
-    let preset = editor.registry().and_then(|r| r.presets.get(preset_id));
-    let empty_set = BTreeSet::new();
-    let selected_skills = preset.map_or(&empty_set, |p| &p.skills);
-    let selected_mcps = preset.map_or(&empty_set, |p| &p.mcps);
+    let filters = ui.presets_filter;
+    let target = preset_id.to_owned();
+    let current = move |state: &super::Filter| {
+        if state.members.preset == target {
+            state.members.clone()
+        } else {
+            MemberFilter {
+                preset: target.clone(),
+                ..Default::default()
+            }
+        }
+    };
+    let read = current.clone();
+    let write = current.clone();
+    let toggle = current.clone();
+    let host = ui.clone();
+    let id = preset_id.to_owned();
 
     let breadcrumb_name = if form.name.trim().is_empty() {
         "Preset".to_owned()
@@ -556,15 +638,73 @@ pub(crate) fn page(
             breadcrumb_name,
         ))
         .child(header_section(ui, preset_id, form, editable))
-        .child(skills_card(
-            ui,
-            editor,
-            preset_id,
-            selected_skills,
-            catalog,
-            editable,
-        ))
-        .child(mcps_card(ui, editor, preset_id, selected_mcps, editable));
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(ui::search_input(
+                    "Search members",
+                    "Search skills and servers",
+                    Some("member-search"),
+                    ui::card_surface,
+                    Some(360.0),
+                    move || read(&filters.get()).query,
+                    move |value| {
+                        filters.update(|state| {
+                            state.members = write(state);
+                            state.members.query = value.to_owned();
+                        })
+                    },
+                ))
+                .child(dynamic(move || {
+                    let checked = toggle(&filters.get()).included;
+                    let toggle = toggle.clone();
+                    checkbox()
+                        .checked(checked)
+                        .accessibility_label("Included only")
+                        .app_class(ui::PRESSABLE)
+                        .on_change(move |v: &bool| {
+                            filters.update(|state| {
+                                state.members = toggle(state);
+                                state.members.included = *v;
+                            })
+                        })
+                        .child(text(if checked {
+                            "✓ Included only"
+                        } else {
+                            "○ Included only"
+                        }))
+                })),
+        )
+        .child(dynamic(move || {
+            let mut filter = current(&filters.get());
+            filter.query = filter.query.trim().to_lowercase();
+            let workspace = host.workspace.borrow();
+            let editor = &workspace.registry;
+            let Some(preset) = editor.registry().and_then(|r| r.presets.get(&id)) else {
+                return view();
+            };
+            view()
+                .gap_3()
+                .child(skills_card(
+                    &host,
+                    editor,
+                    &id,
+                    &filter,
+                    &preset.skills,
+                    workspace.skills.catalog(),
+                    editable,
+                ))
+                .child(mcps_card(
+                    &host,
+                    editor,
+                    &id,
+                    &filter,
+                    &preset.mcps,
+                    editable,
+                ))
+        }));
 
     scroll().flex_1().child(body)
 }
@@ -1062,7 +1202,7 @@ pub(crate) fn project_preset_page(
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(
-                text("Item is no longer in the Library.")
+                text("This item is no longer in project Resources.")
                     .text_size(px(13.0))
                     .text_color(|| theme().muted_foreground),
             );

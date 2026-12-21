@@ -19,7 +19,6 @@ use crate::{Ui, folder_name, ui};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Origin {
     Library,
-    Server,
     Project { root: PathBuf },
 }
 
@@ -100,13 +99,20 @@ fn start_inspection(
 
     let connection = server.connection.clone();
     ui.spawn_blocking(
-        move || probe::inspect_server(&server, probe::INSPECT_TIMEOUT),
+        move || inspect(&server),
         move |w| {
             w.mcp_inspector
                 .as_ref()
                 .is_some_and(|s| s.run_id == run_id && s.running)
         },
         move |w, report| {
+            if !w
+                .mcp_inspector
+                .as_ref()
+                .is_some_and(|s| s.run_id == run_id && s.running)
+            {
+                return;
+            }
             if let Some(id) = &server_id {
                 w.health
                     .record_outcome(id, connection, report.to_probe_outcome());
@@ -121,17 +127,31 @@ fn start_inspection(
     );
 }
 
+// Never send process stderr, command arguments or endpoint query strings to a failure banner.
+fn failure_hint(message: &str) -> &'static str {
+    if message.starts_with("Missing environment variable") {
+        "A required variable is missing. Set it in the app environment and retry."
+    } else if message.starts_with("Timed out") {
+        "The server timed out. Check that it is running and reachable, then retry."
+    } else if message.starts_with("Failed to start") {
+        "The command could not start. Check the executable path and permissions."
+    } else {
+        "The MCP handshake failed. Check the command or endpoint and authentication settings."
+    }
+}
+
+pub(crate) fn inspect(server: &McpServer) -> InspectionReport {
+    let mut report = probe::inspect_server(server, probe::INSPECT_TIMEOUT);
+    if !report.ok {
+        report.message = failure_hint(&report.message).into();
+    }
+    report
+}
+
 fn connection_subtitle(server: &McpServer) -> String {
     match &server.connection {
-        Connection::Stdio { .. } => format!(
-            "$ {}",
-            server
-                .connection
-                .summary()
-                .strip_prefix("stdio: ")
-                .unwrap_or_default()
-        ),
-        Connection::Http { url, .. } => url.clone(),
+        Connection::Stdio { .. } => "Stdio command".into(),
+        Connection::Http { .. } => "Streamable HTTP endpoint".into(),
     }
 }
 
@@ -216,12 +236,6 @@ pub(crate) fn page(ui: &Ui, session: &Session) -> impl IntoElement + use<> {
             "Back to MCP Library",
             format!("{} · Inspect", session.server_name),
         ),
-        Origin::Server => (
-            "Library",
-            session.server_name.clone(),
-            "Back to server configuration",
-            "Inspect".to_owned(),
-        ),
         Origin::Project { root } => (
             "Projects",
             folder_name(root),
@@ -301,6 +315,31 @@ pub(crate) fn page(ui: &Ui, session: &Session) -> impl IntoElement + use<> {
         .child(header)
         .child(status_banner(session));
 
+    if session.report.as_ref().is_some_and(|report| !report.ok) {
+        let mut inactive = view().flex_row().flex_wrap().gap_3();
+        for label in ["Overview", "Tools", "Resources", "Prompts"] {
+            inactive = inactive.child(
+                button()
+                    .disabled(true)
+                    .child(text(label).text_color(ui::muted_foreground)),
+            );
+        }
+        body = body.child(inactive);
+        if let Some(id) = session.server_id.clone() {
+            let edit = ui.clone();
+            body = body.child(view().items_start().child(ui::secondary_button(
+                "Edit server",
+                move || {
+                    edit.edit(|w| {
+                        w.request(crate::Destination::Registry(crate::registry::Page::Server(
+                            id.clone(),
+                        )))
+                    });
+                },
+            )));
+        }
+    }
+
     if let Some(report) = &session.report
         && report.ok
     {
@@ -362,4 +401,21 @@ pub(crate) fn page(ui: &Ui, session: &Session) -> impl IntoElement + use<> {
     }
 
     scroll().flex_1().child(body)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn inspection_failures_omit_untrusted_output() {
+        for message in [
+            "Missing environment variable",
+            "Timed out",
+            "Failed to start",
+            "MCP handshake failed",
+        ] {
+            let hint = super::failure_hint(&format!("{message}: SECRET"));
+            assert!(!hint.contains("SECRET"));
+            assert!(hint.contains(". "));
+        }
+    }
 }

@@ -105,7 +105,9 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 impl Connection {
-    pub(crate) fn validation_error(&self) -> Option<&'static str> {
+    /// Returns a credential-free explanation for an invalid connection, if any.
+    #[must_use]
+    pub fn validation_error(&self) -> Option<&'static str> {
         match self {
             Connection::Stdio { command, args, env } => {
                 if command.trim().is_empty()

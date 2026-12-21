@@ -52,15 +52,6 @@ fn skill_card(ui: &Ui, skill: &Skill, presets: &[String]) -> impl IntoElement + 
         },
     );
 
-    let mut badges = view().flex_row().items_center().gap(px(6.0));
-    if let Some(src) = source.as_deref().filter(|s| !s.trim().is_empty()) {
-        badges = badges.child(ui::pill_badge(
-            src.to_uppercase(),
-            ui::muted_surface,
-            ui::muted_foreground,
-        ));
-    }
-
     let top_row = button()
         .app_class(ui::PRESSABLE)
         .flex_row()
@@ -87,10 +78,16 @@ fn skill_card(ui: &Ui, skill: &Skill, presets: &[String]) -> impl IntoElement + 
                         .text_color(|| theme().muted_foreground)
                         .truncate(),
                 ),
-        )
-        .child(badges);
+        );
 
     let mut footer = view().flex_row().flex_wrap().items_center().gap(px(6.0));
+    if let Some(src) = source.as_deref().filter(|s| !s.trim().is_empty()) {
+        footer = footer.child(ui::pill_badge(
+            src.to_uppercase(),
+            ui::muted_surface,
+            ui::muted_foreground,
+        ));
+    }
     if presets.is_empty() {
         footer = footer.child(
             text("Not in any preset")
@@ -143,7 +140,20 @@ fn skill_card(ui: &Ui, skill: &Skill, presets: &[String]) -> impl IntoElement + 
                 ),
         );
     }
+    let usage_label = {
+        let usage = ui.usage.get();
+        (usage.checked_projects > 0 || usage.has_unknown())
+            .then(|| usage.label(agent_env::ResourceKind::Skill, &name))
+    };
+    if let Some(label) = usage_label {
+        footer = footer.child(
+            text(label)
+                .text_size(px(11.5))
+                .text_color(ui::muted_foreground),
+        );
+    }
     view()
+        .test_id(&format!("skill-card/{name}"))
         .key(name)
         .flex_1()
         .min_w_0()

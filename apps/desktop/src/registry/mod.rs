@@ -8,7 +8,7 @@ mod server_form;
 use agent_env::mcp::health::HealthMonitor;
 use nsh_core::prelude::*;
 
-pub(crate) use editor::{Delete, Editor, Filter, Page, PresetForm};
+pub(crate) use editor::{Delete, Deletion, Editor, Filter, Page, PresetForm};
 pub(crate) use library_view::server_summary;
 
 use crate::{Destination, Ui, action, ui};

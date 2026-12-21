@@ -25,6 +25,7 @@ pub(crate) enum CompositionFilter {
 pub(crate) struct Filter {
     pub query: String,
     pub composition: CompositionFilter,
+    members: detail::MemberFilter,
 }
 
 impl Filter {
@@ -121,6 +122,7 @@ mod tests {
         let by_comp = |composition| Filter {
             query: String::new(),
             composition,
+            ..Default::default()
         };
         assert!(by_comp(CompositionFilter::All).matches(&combined, &reg));
         assert!(by_comp(CompositionFilter::Combined).matches(&combined, &reg));
@@ -133,6 +135,7 @@ mod tests {
         let by_query = |q: &str| Filter {
             query: q.into(),
             composition: CompositionFilter::All,
+            ..Default::default()
         };
         assert!(by_query("toolchain").matches(&combined, &reg));
         assert!(by_query("rust-best").matches(&combined, &reg));

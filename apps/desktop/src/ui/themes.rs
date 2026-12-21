@@ -63,7 +63,12 @@ impl ThemePreset {
 
     pub(crate) fn theme(self) -> Theme {
         match self {
-            Self::Default => Theme::default(),
+            Self::Default => {
+                let mut theme = Theme::default();
+                theme.set_color("ring", theme.primary);
+                theme.set_color("sidebar-ring", theme.primary);
+                theme
+            }
             Self::Graphite | Self::Nord => {
                 Theme::from_json(self.json()).expect("bundled theme preset JSON must be valid")
             }
@@ -308,7 +313,67 @@ mod tests {
             assert!(parsed.radius > px(0.0));
             assert_eq!(ThemePreset::from_id(preset.id()), Some(preset));
         }
-        assert_eq!(ThemePreset::Default.theme(), Theme::default());
+        let default = ThemePreset::Default.theme();
+        assert_eq!(default.ring, default.primary);
+        assert_eq!(default.sidebar_ring, default.primary);
+    }
+
+    #[test]
+    fn bundled_contrast_in_both_appearances() {
+        use super::super::tokens::switch_off;
+        use nsh_core::prelude::rgb;
+        for preset in ThemePreset::ALL {
+            let t = preset.theme();
+            let warning = t
+                .color("warning-foreground")
+                .unwrap_or(AdaptiveColor::new(rgb(0x713f12), rgb(0xfde047)));
+            let badge = t
+                .color("warning-badge")
+                .unwrap_or(AdaptiveColor::new(rgb(0xfef08a), rgb(0x3d3512)));
+            let danger = t
+                .color("destructive-foreground")
+                .unwrap_or(t.primary_foreground);
+            for (name, fg, bg, min) in [
+                ("warning", warning, badge, 4.5),
+                ("destructive", danger, t.destructive, 4.5),
+                ("primary", t.primary_foreground, t.primary, 4.5),
+                ("accent", t.primary, t.card, 4.5),
+                ("focus", t.ring, t.background, 3.0),
+                ("off", switch_off(), t.card, 3.0),
+                ("on", t.primary, t.card, 3.0),
+            ] {
+                for (a, b) in [(fg.light, bg.light), (fg.dark, bg.dark)] {
+                    let ratio = a.contrast_ratio(b);
+                    assert!(ratio >= min, "{preset:?} {name} {ratio}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn semantic_warning_and_danger_tokens_are_distinct_from_graphite_accent() {
+        let graphite = ThemePreset::Graphite.theme();
+        let warning_fg = graphite
+            .color("warning-foreground")
+            .expect("graphite warning-foreground");
+        let warning_badge = graphite
+            .color("warning-badge")
+            .expect("graphite warning-badge");
+        let danger_fg = graphite
+            .color("danger-foreground")
+            .expect("graphite danger-foreground");
+        let danger_border = graphite
+            .color("danger-border")
+            .expect("graphite danger-border");
+
+        assert_ne!(warning_fg.light, graphite.primary.light);
+        assert_ne!(warning_fg.dark, graphite.primary.dark);
+        assert_ne!(warning_badge.light, graphite.primary.light);
+        assert_ne!(warning_badge.dark, graphite.primary.dark);
+        assert_ne!(danger_fg.light, graphite.primary.light);
+        assert_ne!(danger_fg.dark, graphite.primary.dark);
+        assert_ne!(danger_fg, warning_fg);
+        assert_ne!(danger_border, warning_fg);
     }
 
     #[test]

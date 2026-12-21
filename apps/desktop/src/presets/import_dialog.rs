@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 use agent_env::registry::Registry;
 use agent_env::registry::editor::ImportConflict;
 use agent_env::registry::{ImportedPreset, importable_presets};
-use nsh_base::{button, checkbox, dialog, theme};
+use nsh_base::{button, checkbox, theme};
 use nsh_core::prelude::*;
 
-use crate::{Ui, Workspace, ui};
+use crate::{Ui, Workspace, dialogs, ui};
 
 const MAX_SKILL_PREVIEW: usize = 3;
 
@@ -323,90 +323,64 @@ pub(crate) fn dialog_view(
     session: &ImportSession,
 ) -> impl IntoElement + use<> {
     let title = "Import presets from Skills Manager";
-    let mut panel = view()
-        .test_id("import-presets-dialog")
-        .w(px(520.0))
-        .max_h(px(580.0))
-        .p_5()
-        .gap(px(14.0))
-        .rounded_lg()
-        .border_1()
-        .border_color(ui::border)
-        .bg(ui::card_surface)
-        .shadow_md()
-        .child(
-            view()
-                .gap_1()
-                .child(
-                    text(title)
-                        .text_size(px(16.0))
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(
-                    text("Copy presets into agent-env. Skills Manager is not modified.")
-                        .text_size(px(12.5))
-                        .text_color(|| theme().muted_foreground),
-                ),
-        );
+    let consequence = "Copy presets into agent-env. Skills Manager is not modified.";
+    let dismiss_ui = ui.clone();
 
-    match &session.load {
+    let (body, footer): (Option<AnyElement>, AnyElement) = match &session.load {
         ImportLoad::Loading => {
             let cancel_ui = ui.clone();
-            panel = panel
+            let body = view()
+                .py_6()
+                .items_center()
                 .child(
-                    view().py_6().items_center().child(
-                        text("Loading presets from Skills Manager…")
-                            .text_size(px(13.0))
-                            .text_color(|| theme().muted_foreground),
-                    ),
+                    text("Loading presets from Skills Manager…")
+                        .text_size(px(13.0))
+                        .text_color(|| theme().muted_foreground),
                 )
-                .child(
-                    view()
-                        .flex_row()
-                        .justify_end()
-                        .child(ui::secondary_button("Cancel", move || close(&cancel_ui))),
-                );
+                .into_element();
+            let footer =
+                dialogs::dialog_footer([
+                    ui::secondary_button("Cancel", move || close(&cancel_ui)).into_element()
+                ]);
+            (Some(body), footer)
         }
         ImportLoad::Failed(message) => {
             let retry_ui = ui.clone();
             let close_ui = ui.clone();
-            panel = panel
+            let safe = dialogs::safe_unknown_failure(message);
+            let body = view()
+                .gap_2()
                 .child(ui::alert_banner(
                     ui::error_surface,
                     ui::destructive,
-                    message.clone(),
+                    format!("{} {}", safe.summary, safe.recovery),
                 ))
-                .child(
-                    view()
-                        .flex_row()
-                        .justify_end()
-                        .gap_2()
-                        .child(ui::secondary_button("Retry", move || open(&retry_ui)))
-                        .child(ui::secondary_button("Close", move || close(&close_ui))),
-                );
+                .into_element();
+            let footer = dialogs::dialog_footer(vec![
+                ui::secondary_button("Close", move || close(&close_ui)).into_element(),
+                ui::primary_button("Retry", false, move || open(&retry_ui)).into_element(),
+            ]);
+            (Some(body), footer)
         }
         ImportLoad::Ready(presets) if presets.is_empty() => {
             let close_ui = ui.clone();
-            panel = panel
+            let body = view()
+                .p_4()
+                .rounded_md()
+                .border_1()
+                .border_color(ui::border)
+                .bg(ui::card_surface)
                 .child(
-                    view()
-                        .p_4()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(ui::border)
-                        .bg(ui::card_surface)
-                        .child(
-                            text("No presets found in Skills Manager.")
-                                .text_size(px(13.0))
-                                .text_color(|| theme().muted_foreground),
-                        ),
+                    text("No presets found in Skills Manager.")
+                        .text_size(px(13.0))
+                        .text_color(|| theme().muted_foreground),
                 )
-                .child(
-                    view()
-                        .flex_row()
-                        .justify_end()
-                        .child(ui::secondary_button("Close", move || close(&close_ui))),
-                );
+                .into_element();
+            let footer =
+                dialogs::dialog_footer([
+                    ui::secondary_button("Close", move || close(&close_ui)).into_element()
+                ]);
+            (Some(body), footer)
         }
         ImportLoad::Ready(presets) => {
             let empty_registry = Registry::default();
@@ -415,10 +389,11 @@ pub(crate) fn dialog_view(
                 .iter()
                 .any(|item| registry.find_preset(&item.name).is_some());
 
+            let mut content = view().gap(px(14.0));
             if has_conflicts {
                 let merge_enabled = session.conflict == ImportConflict::MergeSkills;
                 let conflict_ui = ui.clone();
-                panel = panel.child(
+                content = content.child(
                     checkbox()
                         .test_id("import-merge-toggle")
                         .checked(merge_enabled)
@@ -469,7 +444,7 @@ pub(crate) fn dialog_view(
             let selected_count = session.selected_actionable(registry).len();
             let all_selected = actionable_total > 0 && selected_count == actionable_total;
             let select_toggle_ui = ui.clone();
-            panel = panel.child(
+            content = content.child(
                 view()
                     .flex_row()
                     .items_center()
@@ -518,7 +493,7 @@ pub(crate) fn dialog_view(
                 let checked = session.selected.contains(&item.name);
                 list = list.child(preset_row(ui, item, status, checked, idx + 1 < len));
             }
-            panel = panel.child(
+            content = content.child(
                 view()
                     .rounded_md()
                     .border_1()
@@ -529,10 +504,11 @@ pub(crate) fn dialog_view(
             );
 
             if let Some(error) = &session.error {
-                panel = panel.child(ui::alert_banner(
+                let safe = dialogs::safe_unknown_failure(error);
+                content = content.child(ui::alert_banner(
                     ui::error_surface,
                     ui::destructive,
-                    error.clone(),
+                    format!("{} {}", safe.summary, safe.recovery),
                 ));
             }
 
@@ -591,29 +567,24 @@ pub(crate) fn dialog_view(
                         .font_weight(FontWeight::SEMIBOLD),
                 );
 
-            panel = panel.child(
-                view()
-                    .flex_row()
-                    .justify_end()
-                    .gap_2()
-                    .child(ui::secondary_button("Cancel", move || close(&cancel_ui)))
-                    .child(import_button),
-            );
+            let footer = dialogs::dialog_footer(vec![
+                ui::secondary_button("Cancel", move || close(&cancel_ui)).into_element(),
+                import_button.into_element(),
+            ]);
+            (Some(content.into_element()), footer)
         }
-    }
+    };
 
-    let dismiss_ui = ui.clone();
-    dialog()
-        .label(title)
-        .on_cancel(move || close(&dismiss_ui))
-        .child(
-            view()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .bg(move || theme().foreground.opacity(0.25))
-                .child(panel),
-        )
+    dialogs::modal_shell(
+        "import-presets-dialog",
+        title,
+        consequence,
+        520.0,
+        false,
+        move || close(&dismiss_ui),
+        body,
+        footer,
+    )
 }
 
 #[cfg(test)]

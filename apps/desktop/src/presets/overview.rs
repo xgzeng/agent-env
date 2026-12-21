@@ -185,6 +185,7 @@ fn preset_card(ui: &Ui, card: &PresetCardData, stale: bool) -> impl IntoElement 
         .child(ui::preset_actions(
             &card.name,
             stale,
+            None,
             move || {
                 edit_ui.edit(|w| w.request(Destination::Preset(edit_id.clone())));
             },
@@ -239,6 +240,7 @@ fn preset_card(ui: &Ui, card: &PresetCardData, stale: bool) -> impl IntoElement 
     }
 
     view()
+        .test_id(&format!("preset-card/{}", card.id))
         .key(card.id.clone())
         .flex_1()
         .min_w_0()

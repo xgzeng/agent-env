@@ -945,7 +945,7 @@ fn mcp_created_and_adopted_entries_preserve_tool_settings_and_confirm_manual_con
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn canonical_agents_keep_mcp_deployments_after_uninstall() {
     let tmp = TempDir::new().unwrap();
@@ -1031,7 +1031,7 @@ fn canonical_agents_keep_mcp_deployments_after_uninstall() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn antigravity_cli_respects_installation_mapping_and_ownership() {
     use agent_env::agent;
@@ -1085,8 +1085,10 @@ fn antigravity_cli_respects_installation_mapping_and_ownership() {
             &[],
         )
         .unwrap();
-    let mut manifest = Manifest::default();
-    manifest.agents = ["codex".into(), "claude_code".into(), "antigravity".into()].into();
+    let mut manifest = Manifest {
+        agents: ["codex".into(), "claude_code".into(), "antigravity".into()].into(),
+        ..Manifest::default()
+    };
     manifest.mcps.enable("example");
     manifest.save(&project, &[]).unwrap();
 

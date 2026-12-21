@@ -52,6 +52,10 @@ impl AgentAdapter for CodexAgent {
         true
     }
 
+    fn mcp_config_path(&self) -> Option<&'static str> {
+        Some(SPEC.relative_path)
+    }
+
     fn mcp_capabilities(&self) -> Capabilities {
         Capabilities {
             removal: MCP_SUPPORTED_ON_PLATFORM,
